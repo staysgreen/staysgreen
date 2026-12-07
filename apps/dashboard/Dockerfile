@@ -21,6 +21,7 @@ ENV HOSTNAME=0.0.0.0
 
 COPY --from=builder /repo/apps/dashboard/.next/standalone ./
 COPY --from=builder /repo/apps/dashboard/.next/static ./apps/dashboard/.next/static
+COPY --from=builder /repo/apps/dashboard/public ./apps/dashboard/public
 
 EXPOSE 3001
 CMD ["node", "apps/dashboard/server.js"]
