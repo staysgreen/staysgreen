@@ -15,8 +15,6 @@ brand/
   logo/
     wordmark.svg               "stays" ink + "green" green
     wordmark-inverse.svg       for dark surfaces
-    logo-primary.svg           lockup, light
-    logo-primary-inverse.svg   lockup, dark
     logo-mark.svg              sg mark, light
     logo-mark-inverse.svg      sg mark, dark
     github/                    social preview + generator
@@ -30,28 +28,27 @@ brand/
 
 ## Usage
 
-| Context | Asset |
-|---|---|
-| Website header, docs, decks | `logo-primary.svg` / `-inverse.svg` |
-| Favicon, app icon, avatar | `logo-mark.svg` or `favicon/favicon.ico` |
-| README, signature, tight space | `wordmark.svg` / `-inverse.svg` |
-| Dark UI | the `-inverse` variants; green lifts to `#4ADE80` |
+| Context                                                        | Asset                                             |
+| -------------------------------------------------------------- | ------------------------------------------------- |
+| Favicon, app icon, avatar, header, docs, decks, website header | `logo-mark.svg` or `favicon/favicon.ico`          |
+| README, signature, tight space                                 | `wordmark.svg` / `-inverse.svg`                   |
+| Dark UI                                                        | the `-inverse` variants; green lifts to `#4ADE80` |
 
 Clear space ≥ 0.5 × cap height. Minimum width 96px full, 64px compact, mark
 only below 16px.
 
 ## Tokens
 
-| Token | Value |
-|---|---|
-| Ink | `#0B0F0E` |
-| Paper | `#FAFAF7` |
-| Sand | `#F4F4EF` |
-| Green | `#16A34A` |
-| Green on ink | `#4ADE80` |
-| Amber | `#F59E0B` |
-| Red | `#EF4444` |
-| Type | Inter — 600 for the wordmark, 400/500 for text |
+| Token        | Value                                          |
+| ------------ | ---------------------------------------------- |
+| Ink          | `#0B0F0E`                                      |
+| Paper        | `#FAFAF7`                                      |
+| Sand         | `#F4F4EF`                                      |
+| Green        | `#16A34A`                                      |
+| Green on ink | `#4ADE80`                                      |
+| Amber        | `#F59E0B`                                      |
+| Red          | `#EF4444`                                      |
+| Type         | Inter — 600 for the wordmark, 400/500 for text |
 
 ## Trademark
 
