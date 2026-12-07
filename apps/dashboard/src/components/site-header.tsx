@@ -5,7 +5,7 @@ import { NotificationBell } from "./notification-bell";
 import { MobileNav } from "./mobile-nav";
 import { UserMenu } from "./user-menu";
 import { WorkspaceSwitcher } from "./workspace-switcher";
-import { BrandLockup } from "./brand";
+import { BrandHeaderLockup } from "./brand";
 import { apiFetch, normalizeWorkspaces } from "@/lib/api";
 import { getWorkspaceId } from "@/lib/session";
 
@@ -27,7 +27,7 @@ export async function SiteHeader() {
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-4 md:gap-6">
           <MobileNav workspaces={workspaces} activeId={active?.id ?? null} />
           <Link href="/" className="flex shrink-0 items-center gap-2.5">
-            <BrandLockup />
+            <BrandHeaderLockup />
           </Link>
           <TopNav />
           <WorkspaceSwitcher

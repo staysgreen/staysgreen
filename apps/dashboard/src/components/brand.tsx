@@ -67,3 +67,53 @@ export function BrandLockup({
     </span>
   );
 }
+
+/**
+ * Dashboard header logo: the mark alone on narrow screens, the full wordmark
+ * from `sm` up.
+ *
+ * Each variant ships a light and an inverse SVG (copies of `brand/logo/*.svg`
+ * — keep them in sync when the brand set is regenerated) and is toggled with
+ * `dark:`. The theme toggle is class-based on <html>, so a
+ * `prefers-color-scheme` media query here would desync from an explicit
+ * light/dark choice; `display: none` also keeps the unused asset out of the
+ * accessibility tree.
+ */
+export function BrandHeaderLockup({ className = "" }: { className?: string }) {
+  return (
+    <span className={`inline-flex items-center ${className}`}>
+      <span className="sm:hidden">
+        <img
+          src="/brand/logo-mark.svg"
+          alt="StaysGreen"
+          width={22}
+          height={22}
+          className="h-[22px] w-[22px] dark:hidden"
+        />
+        <img
+          src="/brand/logo-mark-inverse.svg"
+          alt="StaysGreen"
+          width={22}
+          height={22}
+          className="hidden h-[22px] w-[22px] dark:block"
+        />
+      </span>
+      <span className="hidden sm:block">
+        <img
+          src="/brand/wordmark.svg"
+          alt="StaysGreen"
+          width={101}
+          height={20}
+          className="h-5 w-auto dark:hidden"
+        />
+        <img
+          src="/brand/wordmark-inverse.svg"
+          alt="StaysGreen"
+          width={101}
+          height={20}
+          className="hidden h-5 w-auto dark:block"
+        />
+      </span>
+    </span>
+  );
+}

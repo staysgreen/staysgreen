@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="brand/logo/logo-primary.svg" alt="StaysGreen" width="300" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/logo/wordmark-inverse.svg" />
+  <img src="brand/logo/wordmark.svg" alt="StaysGreen" width="300" />
+</picture>
 
 **Self-hosted uptime monitoring and public status pages.**
 
@@ -19,7 +22,10 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 > service. The only official hosted service is **StaysGreen Cloud** at
 > <https://staysgreen.com>.
 
-![StaysGreen dashboard](docs/screenshots/dark-mode/home-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png" />
+  <img src="docs/screenshots/home-light.png" alt="StaysGreen dashboard: monitor list with up, down and paused checks" />
+</picture>
 
 ## Features
 
@@ -77,11 +83,11 @@ cp .env.example .env
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-| Service | URL |
-|---|---|
-| Dashboard | http://localhost:3001 |
+| Service      | URL                   |
+| ------------ | --------------------- |
+| Dashboard    | http://localhost:3001 |
 | Status pages | http://localhost:3002 |
-| API | http://localhost:3000 |
+| API          | http://localhost:3000 |
 
 Open the dashboard and create the first account. See the
 [self-hosting guide](docs/self-hosting.md) for reverse proxy, TLS, custom
