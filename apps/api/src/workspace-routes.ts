@@ -17,7 +17,7 @@ const createInviteSchema = z.object({
 const updateMemberSchema = z.object({ role: z.enum(["owner", "admin", "member", "viewer"]) });
 const acceptInviteSchema = z.object({ token: z.string().min(10).max(200) });
 const deleteWorkspaceSchema = z.object({ name: z.string().trim().min(1).max(100) });
-const transferOwnershipSchema = z.object({ userId: z.string().uuid() });
+const transferOwnershipSchema = z.object({ userId: z.guid() });
 // Weekly digest settings; 0–6 follows getUTCDay() (0 = Sunday … 6 = Saturday).
 const updateWorkspaceSchema = z
   .object({

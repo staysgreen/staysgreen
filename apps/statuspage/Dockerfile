@@ -1,7 +1,7 @@
 # Production image for apps/statuspage (Next.js standalone output).
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 
-RUN corepack enable && corepack prepare pnpm@12.23.0 --activate
+RUN npm install --global pnpm@12.26.0
 
 WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -12,7 +12,7 @@ RUN pnpm install --frozen-lockfile --filter @staysgreen/statuspage...
 COPY apps/statuspage apps/statuspage
 RUN pnpm --filter @staysgreen/statuspage build
 
-FROM node:22-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 ENV NODE_ENV=production

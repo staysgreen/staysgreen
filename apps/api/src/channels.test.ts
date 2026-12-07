@@ -4,6 +4,12 @@ import { createApp, createChannelTestSender } from "./app";
 import type { Database, NotificationChannel } from "@staysgreen/db";
 import type { Repos } from "./repositories";
 
+// Hoisted by Vitest: must stay at module top level (see Vitest 5 mock rules).
+vi.mock("@staysgreen/notifications", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("@staysgreen/notifications")>();
+  return { ...mod, deliverWithRetry: vi.fn().mockResolvedValue(true) };
+});
+
 const JWT_SECRET = "unit-test-secret-0123456789abcdef";
 const USER_ID = "11111111-1111-1111-1111-111111111111";
 const MONITOR_ID = "33333333-3333-3333-3333-333333333333";
@@ -485,11 +491,6 @@ describe("channel test-send", () => {
 });
 
 describe("default channel test sender", () => {
-  vi.mock("@staysgreen/notifications", async (importOriginal) => {
-    const mod = await importOriginal<typeof import("@staysgreen/notifications")>();
-    return { ...mod, deliverWithRetry: vi.fn().mockResolvedValue(true) };
-  });
-
   it("posts to the slack webhook via deliverWithRetry", async () => {
     const { deliverWithRetry } = await import("@staysgreen/notifications");
     const sender = createChannelTestSender(null, null);
