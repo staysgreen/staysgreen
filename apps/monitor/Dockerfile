@@ -2,9 +2,9 @@
 #
 # The worker uses a PostgreSQL-backed scheduler and does not need Redis.
 # busybox ping (included in Alpine) is used for ICMP checks.
-FROM node:22-alpine
+FROM node:26-alpine
 
-RUN corepack enable && corepack prepare pnpm@12.23.0 --activate
+RUN npm install --global pnpm@12.26.0
 
 WORKDIR /repo
 

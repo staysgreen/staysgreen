@@ -2,7 +2,7 @@
  * SMTP e-mail notifications. Self-host friendly: when SMTP_HOST is not set,
  * e-mail is disabled and nothing is sent.
  */
-import nodemailer from "nodemailer";
+import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
 
 export interface EmailConfig {
   host: string;
@@ -27,8 +27,8 @@ export function loadEmailConfig(env: Record<string, string | undefined>): EmailC
   };
 }
 
-export function createTransport(config: EmailConfig): nodemailer.Transporter {
-  return nodemailer.createTransport({
+export function createTransport(config: EmailConfig): Transporter {
+  return createNodemailerTransport({
     host: config.host,
     port: config.port,
     secure: config.secure,

@@ -2,9 +2,9 @@
 #
 # The API applies Drizzle migrations on startup, so this container is the
 # source of truth for schema upgrades. See docker-compose.prod.yml.
-FROM node:22-alpine
+FROM node:26-alpine
 
-RUN corepack enable && corepack prepare pnpm@12.23.0 --activate
+RUN npm install --global pnpm@12.26.0
 
 WORKDIR /repo
 

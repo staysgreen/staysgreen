@@ -11,9 +11,9 @@
   "bugs": {
     "url": "https://github.com/staysgreen/staysgreen/issues"
   },
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "pnpm -r --parallel run dev",

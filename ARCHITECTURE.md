@@ -175,7 +175,7 @@ not used by the apps.
   - pino for structured logs; no `console.log`.
   - Caches are bounded (LRU/TTL); no unbounded `Map`s.
   - Check results are persisted and pruned; no unbounded in-memory history.
-  - Images use `node:22-alpine` and `NODE_ENV=production`.
+  - Images use `node:26-alpine` and `NODE_ENV=production`.
   - Workers are separate processes from the API and scale independently.
 - Target: an idle API process stays well under ~60 MB RSS.
 

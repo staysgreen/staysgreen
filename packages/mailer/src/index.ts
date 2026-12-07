@@ -2,7 +2,7 @@
  * Shared SMTP mailer. Self-host friendly: when SMTP_HOST is not configured,
  * loadMailerConfig returns null and callers treat e-mail as disabled.
  */
-import nodemailer from "nodemailer";
+import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
 
 export interface MailerConfig {
   host: string;
@@ -27,8 +27,8 @@ export function loadMailerConfig(env: Record<string, string | undefined>): Maile
   };
 }
 
-export function createTransport(config: MailerConfig): nodemailer.Transporter {
-  return nodemailer.createTransport({
+export function createTransport(config: MailerConfig): Transporter {
+  return createNodemailerTransport({
     host: config.host,
     port: config.port,
     secure: config.secure,

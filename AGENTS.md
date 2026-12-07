@@ -5,7 +5,7 @@ Self-hosted uptime monitoring (Hono + Drizzle/PostgreSQL + Next.js). Source-avai
 ## Commands
 
 ```bash
-pnpm install                        # pnpm 12, Node >= 22
+pnpm install                        # pnpm 12, Node >= 26
 pnpm typecheck                      # all 6 workspace projects
 pnpm test                           # unit/integration + coverage thresholds (CI-enforced)
 pnpm build                          # all apps (next build included)

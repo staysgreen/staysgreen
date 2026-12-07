@@ -142,7 +142,7 @@ export const createMonitorSchema = z
     ...createKeywordSchema,
     // relational notification channels (workspace-scoped); validated for
     // ownership in the route (channel_not_owned → 403)
-    notificationChannelIds: z.array(z.string().uuid()).max(20).optional(),
+    notificationChannelIds: z.array(z.guid()).max(20).optional(),
     ...createDnsSchema,
     ...createHttpSchema,
   })
@@ -238,7 +238,7 @@ export const updateMonitorSchema = z
     graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
     ...updateKeywordSchema,
     // present (even empty array) = replace the channel selection
-    notificationChannelIds: z.array(z.string().uuid()).max(20).optional(),
+    notificationChannelIds: z.array(z.guid()).max(20).optional(),
     ...updateDnsSchema,
     ...updateHttpSchema,
   })
@@ -255,7 +255,7 @@ export const updateMonitorSchema = z
 
 export const bulkMonitorActionSchema = z.object({
   action: z.enum(["pause", "resume", "delete"]),
-  ids: z.array(z.string().uuid()).min(1).max(100),
+  ids: z.array(z.guid()).min(1).max(100),
 });
 
 export const createStatusPageSchema = z.object({
@@ -264,13 +264,13 @@ export const createStatusPageSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{2,62}$/, "slug must be 3-63 chars: lowercase letters, digits, dashes")
     .optional(),
-  monitorIds: z.array(z.string().uuid()).max(50).default([]),
+  monitorIds: z.array(z.guid()).max(50).default([]),
 });
 
 export const updateStatusPageSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
-    monitorIds: z.array(z.string().uuid()).max(50).optional(),
+    monitorIds: z.array(z.guid()).max(50).optional(),
     /**
      * Component-group assignment per monitor (rides the page save). Every
      * monitorId must be on the page after the monitorIds update; a groupId
@@ -279,8 +279,8 @@ export const updateStatusPageSchema = z
     assignments: z
       .array(
         z.object({
-          monitorId: z.string().uuid(),
-          groupId: z.string().uuid().nullable(),
+          monitorId: z.guid(),
+          groupId: z.guid().nullable(),
         }),
       )
       .max(50)
@@ -291,7 +291,7 @@ export const updateStatusPageSchema = z
      * sequence positions both tables and lets groups and loose monitors
      * interleave on the public page.
      */
-    order: z.array(z.string().uuid()).max(200).optional(),
+    order: z.array(z.guid()).max(200).optional(),
     accentColor: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/, "accentColor must be a hex color like #1a7f4b")
@@ -326,7 +326,7 @@ export const updateStatusPageGroupSchema = z
  * 0-based display position. Groups not listed are rejected (400).
  */
 export const reorderStatusPageGroupsSchema = z.object({
-  groupIds: z.array(z.string().uuid()).min(1).max(50),
+  groupIds: z.array(z.guid()).min(1).max(50),
 });
 
 export const createStatusPageDomainSchema = z.object({
@@ -464,7 +464,7 @@ export const createMaintenanceWindowSchema = z
     endsAt: instantSchema,
     recurrence: z.enum(["none", "weekly"]).default("none"),
     // null/omitted = all monitors in the workspace
-    monitorIds: z.array(z.string().uuid()).min(1).max(200).nullable().optional(),
+    monitorIds: z.array(z.guid()).min(1).max(200).nullable().optional(),
   })
   .refine(
     (w) => Date.parse(w.endsAt) > Date.parse(w.startsAt),
@@ -486,7 +486,7 @@ export const updateMaintenanceWindowSchema = z
     startsAt: instantSchema.optional(),
     endsAt: instantSchema.optional(),
     recurrence: z.enum(["none", "weekly"]).optional(),
-    monitorIds: z.array(z.string().uuid()).min(1).max(200).nullable().optional(),
+    monitorIds: z.array(z.guid()).min(1).max(200).nullable().optional(),
   })
   .refine((w) => Object.keys(w).length > 0, { message: "no fields to update" });
 /** PATCH /v1/monitors/:monitorId/incidents/:incidentId — notes only. */

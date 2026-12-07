@@ -234,6 +234,13 @@ The API applies pending migrations automatically on startup. Migrations are
 forward-only — take a backup before upgrading, especially across minor
 versions. The worker waits for the API health check before starting.
 
+> **PostgreSQL 17 → 19:** the stack now ships `postgres:19-alpine` and keeps
+> its volume at `/var/lib/postgresql` (the layout the official image expects
+> since PostgreSQL 18). A major-version bump cannot read an existing 17 data
+> directory in place: take a dump with the backup command above, recreate the
+> `pgdata` volume, start the new stack, then restore the dump. Node 26 (current
+> LTS) or newer is required to run the services outside Docker.
+
 ## 10. Scaling
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
