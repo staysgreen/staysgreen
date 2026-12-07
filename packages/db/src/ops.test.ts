@@ -1,0 +1,540 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  AUTO_RESOLVE_UPDATE_MESSAGE,
+  auditRetentionCutoff,
+  bucketizeDays,
+  bucketizeWindow,
+  claimDueMonitors,
+  claimLatePushMonitors,
+  getMonitorDailyUptime,
+  getMonitorUptimeWindows,
+  getUptimeBuckets,
+  listHoursToRollup,
+  recordPushPing,
+  pruneOldAuditLogs,
+  resolveOpenIncidents,
+} from "./ops";
+import { incidents, incidentUpdates } from "./schema";
+import type { Database } from "./index";
+
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+
+describe("listHoursToRollup", () => {
+  const now = new Date("2026-03-01T14:23:45Z"); // current hour: 14:00
+
+  it("returns the last complete hour when nothing was rolled up yet", () => {
+    const hours = listHoursToRollup(null, now, 48);
+    expect(hours).toHaveLength(48);
+    expect(hours[hours.length - 1]!.toISOString()).toBe("2026-03-01T13:00:00.000Z");
+  });
+
+  it("continues right after the watermark", () => {
+    const lastHour = new Date("2026-03-01T11:00:00Z");
+    const hours = listHoursToRollup(lastHour, now);
+    expect(hours).toEqual([
+      new Date("2026-03-01T12:00:00Z"),
+      new Date("2026-03-01T13:00:00Z"),
+    ]);
+  });
+
+  it("is empty when up to date (current hour is never rolled up)", () => {
+    const lastHour = new Date("2026-03-01T13:00:00Z");
+    expect(listHoursToRollup(lastHour, now)).toEqual([]);
+  });
+
+  it("never rolls the current (incomplete) hour", () => {
+    const hours = listHoursToRollup(null, now, 3);
+    for (const h of hours) {
+      expect(h.getTime()).toBeLessThan(new Date("2026-03-01T14:00:00Z").getTime());
+    }
+  });
+});
+
+describe("auditRetentionCutoff", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+
+  it("is exactly now minus the retention window", () => {
+    expect(auditRetentionCutoff(90, now).toISOString()).toBe("2026-09-03T12:00:00.000Z");
+  });
+
+  it("handles other windows (30/7/1 days)", () => {
+    expect(auditRetentionCutoff(30, now).toISOString()).toBe("2026-11-02T12:00:00.000Z");
+    expect(auditRetentionCutoff(7, now).toISOString()).toBe("2026-11-25T12:00:00.000Z");
+    expect(auditRetentionCutoff(1, now).toISOString()).toBe("2026-12-01T12:00:00.000Z");
+  });
+
+  it("0 days keeps nothing older than now", () => {
+    expect(auditRetentionCutoff(0, now).getTime()).toBe(now.getTime());
+  });
+
+  it("survives DST-ish month boundaries (Feb → Mar)", () => {
+    const feb = new Date("2026-02-20T00:00:00.000Z");
+    expect(auditRetentionCutoff(28, feb).toISOString()).toBe("2026-01-23T00:00:00.000Z");
+  });
+});
+
+describe("pruneOldAuditLogs", () => {
+  it("deletes with the computed cutoff and returns rowCount", async () => {
+    const db = {
+      execute: vi.fn().mockResolvedValue({ rowCount: 7 }),
+    } as unknown as Database["db"];
+    const deleted = await pruneOldAuditLogs(db, 90, new Date("2026-12-02T12:00:00.000Z"));
+    expect(deleted).toBe(7);
+    // the DELETE must target audit_logs with the fake-clock cutoff baked in
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("audit_logs");
+    expect(call).toContain("2026-09-03T12:00:00.000Z");
+  });
+
+  it("returns 0 when the driver reports no rowCount", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
+    expect(await pruneOldAuditLogs(db, 90)).toBe(0);
+  });
+});
+
+function fakeDbWithRows(rows: Record<string, unknown>[]) {
+  return {
+    execute: vi.fn().mockResolvedValue({ rows }),
+  } as unknown as Database["db"];
+}
+
+const MONITOR_ID = "11111111-1111-1111-1111-111111111111";
+const USER_ID = "22222222-2222-2222-2222-222222222222";
+
+/** Raw SQL RETURNING m.* yields snake_case columns — exactly as pg does. */
+const snakeRow = {
+  id: MONITOR_ID,
+  user_id: USER_ID,
+  name: "site",
+  type: "http",
+  target: "https://example.com",
+  port: null,
+  interval_seconds: 60,
+  timeout_seconds: 30,
+  status: "up",
+  failure_threshold: 3,
+  consecutive_failures: 2,
+  webhook_url: null,
+  notify_email: null,
+  slack_webhook_url: null,
+  telegram_chat_id: null,
+  last_checked_at: new Date("2026-01-01T00:00:00Z"),
+  created_at: new Date("2026-01-01T00:00:00Z"),
+};
+
+describe("claimDueMonitors", () => {
+  it("maps snake_case SQL rows to camelCase Monitor objects", async () => {
+    const monitors = await claimDueMonitors(fakeDbWithRows([snakeRow]));
+    expect(monitors).toHaveLength(1);
+    const m = monitors[0]!;
+    expect(m.id).toBe(MONITOR_ID);
+    expect(m.userId).toBe(USER_ID);
+    expect(m.intervalSeconds).toBe(60);
+    // critical: a NaN or undefined timeout would abort every check instantly
+    expect(m.timeoutSeconds).toBe(30);
+    expect(Number.isFinite(m.timeoutSeconds * 1000)).toBe(true);
+    expect(m.webhookUrl).toBeNull();
+    // threshold/counter survive the raw-SQL → camelCase hop (worker restarts rely on this)
+    expect(m.failureThreshold).toBe(3);
+    expect(m.consecutiveFailures).toBe(2);
+  });
+
+  it("never yields a NaN timeout even when a column is missing", async () => {
+    const brokenRow = { ...snakeRow, timeout_seconds: undefined };
+    const monitors = await claimDueMonitors(fakeDbWithRows([brokenRow]));
+    const timeoutMs = monitors[0]!.timeoutSeconds * 1000;
+    expect(Number.isFinite(timeoutMs)).toBe(true);
+  });
+
+  it("passes the batch limit as a parameter", async () => {
+    const db = fakeDbWithRows([]);
+    await claimDueMonitors(db, 17);
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("17");
+  });
+
+  it("excludes push monitors from the due-claim (they are never executed)", async () => {
+    const db = fakeDbWithRows([]);
+    await claimDueMonitors(db);
+    const sqlText = sqlChunksToString((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
+    expect(sqlText).toContain("type <> 'push'");
+  });
+});
+
+/** Drizzle sql`` objects aren't strings; join the query chunks for assertions. */
+function sqlChunksToString(query: unknown): string {
+  const chunks = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
+  return chunks
+    .map((c) => {
+      if (typeof c === "string") return c;
+      const value = (c as { value?: unknown }).value;
+      if (typeof value === "string") return value;
+      if (Array.isArray(value)) return value.filter((v) => typeof v === "string").join("");
+      return "";
+    })
+    .join("");
+}
+
+describe("claimLatePushMonitors", () => {
+  /** Same snake_case shape as claimDueMonitors' rows. */
+  const pushRow = {
+    ...snakeRow,
+    type: "push",
+    push_token: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    last_pushed_at: new Date("2026-01-01T00:05:00Z"),
+    grace_seconds: null,
+  };
+
+  it("maps snake_case SQL rows to camelCase Monitor objects", async () => {
+    const monitors = await claimLatePushMonitors(fakeDbWithRows([pushRow]));
+    expect(monitors).toHaveLength(1);
+    const m = monitors[0]!;
+    expect(m.type).toBe("push");
+    expect(m.pushToken).toBe("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    expect(m.lastPushedAt).toEqual(new Date("2026-01-01T00:05:00Z"));
+    expect(m.graceSeconds).toBeNull();
+    expect(m.intervalSeconds).toBe(60);
+    expect(Number.isFinite(m.timeoutSeconds * 1000)).toBe(true);
+  });
+
+  it("claims only push monitors and tolerates silence via interval + grace", async () => {
+    const db = fakeDbWithRows([]);
+    await claimLatePushMonitors(db);
+    const sqlText = sqlChunksToString((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
+    expect(sqlText).toContain("type = 'push'");
+    expect(sqlText).toContain("coalesce(last_pushed_at, created_at)");
+    expect(sqlText).toContain("coalesce(grace_seconds, interval_seconds)");
+  });
+
+  it("passes the batch limit as a parameter", async () => {
+    const db = fakeDbWithRows([]);
+    await claimLatePushMonitors(db, 3);
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("3");
+  });
+});
+
+describe("recordPushPing", () => {
+  function fakePingDb() {
+    const values = vi.fn().mockResolvedValue(undefined);
+    const set = vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) }));
+    const insert = vi.fn(() => ({ values }));
+    const update = vi.fn(() => ({ set }));
+    return {
+      db: { insert, update } as unknown as Database["db"],
+      insert,
+      update,
+      values,
+      set,
+    };
+  }
+
+  it("records an ok check row (no response time) and stamps last_pushed_at", async () => {
+    const fake = fakePingDb();
+    const pushedAt = new Date("2026-06-01T01:00:00Z");
+    await recordPushPing(fake.db, MONITOR_ID, "nightly import done", pushedAt);
+
+    expect(fake.insert).toHaveBeenCalledTimes(1);
+    expect(fake.values).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: MONITOR_ID, ok: true, responseTimeMs: null, message: "nightly import done" }),
+    );
+    expect(fake.update).toHaveBeenCalledTimes(1);
+    expect(fake.set).toHaveBeenCalledWith({ lastPushedAt: pushedAt });
+  });
+
+  it("stores a null message when no ?msg= was supplied", async () => {
+    const fake = fakePingDb();
+    await recordPushPing(fake.db, MONITOR_ID, null);
+    expect(fake.values).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: MONITOR_ID, ok: true, message: null }),
+    );
+  });
+});
+
+describe("bucketizeWindow", () => {
+  const now = new Date("2026-03-01T14:23:45Z");
+
+  it("returns 24 hourly buckets ending at the current hour for 24h", () => {
+    const buckets = bucketizeWindow("24h", now);
+    expect(buckets).toHaveLength(24);
+    expect(buckets[buckets.length - 1]!.toISOString()).toBe("2026-03-01T14:00:00.000Z");
+    expect(buckets[0]!.toISOString()).toBe("2026-02-28T15:00:00.000Z");
+    for (let i = 1; i < buckets.length; i++) {
+      expect(buckets[i]!.getTime() - buckets[i - 1]!.getTime()).toBe(HOUR);
+    }
+  });
+
+  it("returns 7 daily buckets ending at UTC midnight for 7d", () => {
+    const buckets = bucketizeWindow("7d", now);
+    expect(buckets).toHaveLength(7);
+    expect(buckets[buckets.length - 1]!.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+    expect(buckets[0]!.toISOString()).toBe("2026-02-23T00:00:00.000Z");
+    for (let i = 1; i < buckets.length; i++) {
+      expect(buckets[i]!.getTime() - buckets[i - 1]!.getTime()).toBe(DAY);
+    }
+  });
+
+  it("returns 30 daily buckets for 30d", () => {
+    const buckets = bucketizeWindow("30d", now);
+    expect(buckets).toHaveLength(30);
+    expect(buckets[0]!.toISOString()).toBe("2026-01-31T00:00:00.000Z");
+    expect(buckets[buckets.length - 1]!.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+  });
+
+  it("never produces NaN or a bucket after the current one", () => {
+    for (const window of ["24h", "7d", "30d"] as const) {
+      for (const b of bucketizeWindow(window, now)) {
+        expect(Number.isFinite(b.getTime())).toBe(true);
+        expect(b.getTime()).toBeLessThanOrEqual(now.getTime());
+      }
+    }
+  });
+});
+
+function fakeDbWithSequentialRows(rowSets: Record<string, unknown>[][]) {
+  const execute = vi.fn();
+  for (const rows of rowSets) execute.mockResolvedValueOnce({ rows });
+  return { execute } as unknown as Database["db"];
+}
+
+describe("getUptimeBuckets", () => {
+  const now = new Date("2026-03-01T14:23:45Z");
+
+  it("fills empty buckets, maps rollup rows and merges raw checks (24h)", async () => {
+    const db = fakeDbWithSequentialRows([
+      [
+        { bucket: new Date("2026-02-28T15:00:00Z"), total: 3, ok: 2 }, // 67%
+        { bucket: new Date("2026-02-28T16:00:00Z"), total: 4, ok: 4 }, // 100%
+      ],
+      [{ total: 2, ok: 1 }], // partial current hour from raw checks
+    ]);
+    const buckets = await getUptimeBuckets(db, MONITOR_ID, "24h", now);
+
+    expect(buckets).toHaveLength(24);
+    expect(buckets[0]).toEqual({ start: "2026-02-28T15:00:00.000Z", total: 3, ok: 2, uptime: 67 });
+    expect(buckets[1]!.uptime).toBe(100);
+    // bucket without rollups: zero checks, null uptime (never NaN)
+    expect(buckets[2]).toEqual({ start: "2026-02-28T17:00:00.000Z", total: 0, ok: 0, uptime: null });
+    // last bucket is the current hour, fed by raw checks
+    expect(buckets[buckets.length - 1]).toEqual({
+      start: "2026-03-01T14:00:00.000Z",
+      total: 2,
+      ok: 1,
+      uptime: 50,
+    });
+    for (const b of buckets) {
+      expect(Number.isFinite(b.total)).toBe(true);
+      expect(b.uptime === null || Number.isFinite(b.uptime)).toBe(true);
+    }
+  });
+
+  it("groups hourly rollups into daily buckets via day_index (7d)", async () => {
+    const dayIndex = Math.floor(new Date("2026-02-23T00:00:00Z").getTime() / DAY);
+    const db = fakeDbWithSequentialRows([
+      [{ day_index: dayIndex, total: 10, ok: 9 }],
+      [{ total: 5, ok: 5 }],
+    ]);
+    const buckets = await getUptimeBuckets(db, MONITOR_ID, "7d", now);
+
+    expect(buckets).toHaveLength(7);
+    expect(buckets[0]).toEqual({ start: "2026-02-23T00:00:00.000Z", total: 10, ok: 9, uptime: 90 });
+    expect(buckets[buckets.length - 1]).toEqual({
+      start: "2026-03-01T00:00:00.000Z",
+      total: 5,
+      ok: 5,
+      uptime: 100,
+    });
+  });
+
+  it("returns all-null buckets when there is no data at all (30d)", async () => {
+    const db = fakeDbWithSequentialRows([[], [{ total: 0, ok: 0 }]]);
+    const buckets = await getUptimeBuckets(db, MONITOR_ID, "30d", now);
+    expect(buckets).toHaveLength(30);
+    for (const b of buckets) expect(b.uptime).toBeNull();
+  });
+
+  // pg hands timestamptz back as a string in raw queries — this is what
+  // production actually returns (a Date cast here crashed the endpoint).
+  it("parses bucket values that arrive as ISO strings from pg (24h)", async () => {
+    const db = fakeDbWithSequentialRows([
+      [{ bucket: "2026-02-28T15:00:00.000Z", total: 2, ok: 1 }],
+      [{ total: 4, ok: 4 }],
+    ]);
+    const buckets = await getUptimeBuckets(db, MONITOR_ID, "24h", now);
+    expect(buckets[0]).toEqual({ start: "2026-02-28T15:00:00.000Z", total: 2, ok: 1, uptime: 50 });
+  });
+});
+
+describe("getMonitorUptimeWindows", () => {
+  it("aggregates bucket totals into window percentages", async () => {
+    const execute = vi
+      .fn()
+      // rollup queries run first for all three windows (Promise.all),
+      // then the raw-check queries for the partial current buckets
+      .mockResolvedValueOnce({ rows: [{ bucket: new Date("2026-02-28T15:00:00Z"), total: 3, ok: 3 }] }) // h24 rollups
+      .mockResolvedValueOnce({ rows: [] }) // d7 rollups
+      .mockResolvedValueOnce({ rows: [] }) // d30 rollups
+      .mockResolvedValueOnce({ rows: [{ total: 1, ok: 0 }] }) // h24 raw
+      .mockResolvedValueOnce({ rows: [{ total: 0, ok: 0 }] }) // d7 raw
+      .mockResolvedValueOnce({ rows: [{ total: 0, ok: 0 }] }); // d30 raw
+    const db = { execute } as unknown as Database["db"];
+
+    const windows = await getMonitorUptimeWindows(db, MONITOR_ID, new Date("2026-03-01T14:23:45Z"));
+    expect(windows).toEqual({ h24: 75, d7: null, d30: null });
+  });
+});
+
+describe("bucketizeDays", () => {
+  const now = new Date("2026-03-01T14:23:45Z"); // current day: 2026-03-01 UTC
+
+  it("returns UTC-midnight-aligned days ending at the current day", () => {
+    const days = bucketizeDays(3, now);
+    expect(days.map((d) => d.toISOString())).toEqual([
+      "2026-02-27T00:00:00.000Z",
+      "2026-02-28T00:00:00.000Z",
+      "2026-03-01T00:00:00.000Z",
+    ]);
+  });
+
+  it("includes the current (incomplete) day as the last bucket", () => {
+    const days = bucketizeDays(90, now);
+    expect(days).toHaveLength(90);
+    expect(days[days.length - 1]!.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+  });
+});
+
+describe("getMonitorDailyUptime", () => {
+  const now = new Date("2026-03-01T14:23:45Z");
+
+  function fakeMonitorDb(rowSets: Record<string, unknown>[][]) {
+    const execute = vi.fn();
+    for (const rows of rowSets) execute.mockResolvedValueOnce({ rows });
+    return {
+      execute,
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([{ id: MONITOR_ID, name: "site" }]),
+          }),
+        }),
+      }),
+    } as unknown as Database["db"];
+  }
+
+  it("groups rollups into daily buckets and merges the partial current day", async () => {
+    const dayIndex = Math.floor(new Date("2026-02-28T00:00:00Z").getTime() / DAY);
+    const db = fakeMonitorDb([
+      [{ day_index: dayIndex, total: 10, ok: 9 }],
+      [{ total: 2, ok: 1 }],
+    ]);
+    const { name, daily } = await getMonitorDailyUptime(db, MONITOR_ID, 90, now);
+
+    expect(name).toBe("site");
+    expect(daily).toHaveLength(90);
+    expect(daily[0]).toEqual({ date: "2025-12-02T00:00:00.000Z", total: 0, ok: 0, uptime: null });
+    // 2026-02-28 comes from hourly rollups grouped by day index
+    expect(daily[daily.length - 2]).toEqual({ date: "2026-02-28T00:00:00.000Z", total: 10, ok: 9, uptime: 90 });
+    // current day comes from raw checks
+    expect(daily[daily.length - 1]).toEqual({ date: "2026-03-01T00:00:00.000Z", total: 2, ok: 1, uptime: 50 });
+  });
+
+  it("coerces string day_index/counts exactly as pg returns them", async () => {
+    const dayIndex = Math.floor(new Date("2026-02-28T00:00:00Z").getTime() / DAY);
+    const db = fakeMonitorDb([
+      [{ day_index: String(dayIndex), total: "24", ok: "23" }],
+      [{ total: "3", ok: "3" }],
+    ]);
+    const { daily } = await getMonitorDailyUptime(db, MONITOR_ID, 2, now);
+    expect(daily[0]).toEqual({ date: "2026-02-28T00:00:00.000Z", total: 24, ok: 23, uptime: 96 });
+    expect(daily[1]).toEqual({ date: "2026-03-01T00:00:00.000Z", total: 3, ok: 3, uptime: 100 });
+  });
+
+  it("returns all-null buckets for an unknown monitor", async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({ limit: () => Promise.resolve([]) }),
+        }),
+      }),
+    } as unknown as Database["db"];
+    const { name, daily } = await getMonitorDailyUptime(db, MONITOR_ID, 3, now);
+    expect(name).toBe("unknown");
+    expect(daily).toHaveLength(3);
+    for (const d of daily) expect(d.uptime).toBeNull();
+  });
+});
+
+describe("resolveOpenIncidents", () => {
+  const INC_ID = "33333333-3333-3333-3333-333333333333";
+
+  /**
+   * Chainable fake db for resolveOpenIncidents' drizzle calls:
+   * select({id}).from(incidents).where()  → openRows (thenable)
+   * select({status}).from(incidentUpdates).where().orderBy().limit(1) → lastUpdateRows
+   */
+  function fakeResolveDb(openRows: { id: string }[], lastUpdateRows: { status: string }[]) {
+    const inserted: Record<string, unknown>[] = [];
+    let updated = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const rows = table === incidents ? openRows : lastUpdateRows;
+            return Object.assign(Promise.resolve(rows), {
+              orderBy: () => ({ limit: async () => rows }),
+            });
+          },
+        }),
+      }),
+      insert: () => ({
+        values: (v: Record<string, unknown>) => {
+          inserted.push(v);
+          return { returning: async () => [{ id: "44444444-4444-4444-4444-444444444444" }] };
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => {
+            updated += 1;
+          },
+        }),
+      }),
+    } as unknown as Database["db"];
+    return { db, inserted, wasUpdated: () => updated };
+  }
+
+  it("appends a synthetic resolved update (user null) when a timeline exists", async () => {
+    const { db, inserted, wasUpdated } = fakeResolveDb([{ id: INC_ID }], [{ status: "investigating" }]);
+    await resolveOpenIncidents(db, MONITOR_ID);
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toEqual({
+      incidentId: INC_ID,
+      userId: null,
+      status: "resolved",
+      message: AUTO_RESOLVE_UPDATE_MESSAGE,
+    });
+    expect(wasUpdated()).toBe(1);
+  });
+
+  it("adds no noise for incidents without updates", async () => {
+    const { db, inserted, wasUpdated } = fakeResolveDb([{ id: INC_ID }], []);
+    await resolveOpenIncidents(db, MONITOR_ID);
+    expect(inserted).toHaveLength(0);
+    expect(wasUpdated()).toBe(1);
+  });
+
+  it("does not duplicate when the latest update is already resolved", async () => {
+    const { db, inserted, wasUpdated } = fakeResolveDb([{ id: INC_ID }], [{ status: "resolved" }]);
+    await resolveOpenIncidents(db, MONITOR_ID);
+    expect(inserted).toHaveLength(0);
+    expect(wasUpdated()).toBe(1);
+  });
+
+  it("only resolves (no insert) when there are no open incidents", async () => {
+    const { db, inserted, wasUpdated } = fakeResolveDb([], []);
+    await resolveOpenIncidents(db, MONITOR_ID);
+    expect(inserted).toHaveLength(0);
+    expect(wasUpdated()).toBe(1);
+  });
+});

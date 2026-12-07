@@ -1,0 +1,109 @@
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: monitoring
+          POSTGRES_PASSWORD: monitoring
+          POSTGRES_DB: monitoring
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U monitoring"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all apps
+        run: pnpm build
+
+      - name: Start API
+        run: |
+          nohup pnpm --filter @staysgreen/api start \
+            > /tmp/api.log 2>&1 &
+          echo "Started API (pid $!)"
+          curl -fsS --retry 60 --retry-delay 2 --retry-connrefused --retry-all-errors \
+            http://localhost:3000/health > /dev/null
+          echo "API is ready on :3000"
+        env:
+          DATABASE_URL: postgres://monitoring:monitoring@localhost:5432/monitoring
+          JWT_SECRET: e2e-only-jwt-secret-0123456789
+          REDIS_URL: redis://localhost:6379
+          PORT: "3000"
+
+      - name: Start dashboard
+        run: |
+          nohup pnpm --filter @staysgreen/dashboard start \
+            > /tmp/dashboard.log 2>&1 &
+          echo "Started dashboard (pid $!)"
+          curl -fsS --retry 60 --retry-delay 2 --retry-connrefused --retry-all-errors \
+            http://localhost:3001/login > /dev/null
+          echo "Dashboard is ready on :3001"
+        env:
+          API_URL: http://localhost:3000
+          COOKIE_SECURE: "false"
+          NODE_ENV: production
+
+      - name: Start statuspage
+        run: |
+          nohup pnpm --filter @staysgreen/statuspage start \
+            > /tmp/statuspage.log 2>&1 &
+          echo "Started statuspage (pid $!)"
+          curl -fsS --retry 60 --retry-delay 2 --retry-connrefused --retry-all-errors \
+            http://localhost:3002/ > /dev/null
+          echo "Statuspage is ready on :3002"
+        env:
+          API_URL: http://localhost:3000
+          NODE_ENV: production
+
+      - name: Install Playwright chromium
+        run: pnpm --filter @staysgreen/dashboard exec playwright install --with-deps chromium
+
+      - name: Run e2e tests
+        run: pnpm --filter @staysgreen/dashboard test:e2e
+        env:
+          E2E_DASHBOARD_URL: http://localhost:3001
+          E2E_STATUSPAGE_URL: http://localhost:3002
+
+      - name: Dump API logs
+        if: failure()
+        run: tail -n 200 /tmp/api.log || true
+
+      - name: Dump dashboard logs
+        if: failure()
+        run: tail -n 200 /tmp/dashboard.log || true
+
+      - name: Dump statuspage logs
+        if: failure()
+        run: tail -n 200 /tmp/statuspage.log || true

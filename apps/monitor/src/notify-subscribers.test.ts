@@ -1,0 +1,115 @@
+/**
+ * Unit tests for subscriber incident notifications: fan-out to confirmed
+ * status-page subscribers with fake mailer/lookup (no SMTP, no PostgreSQL).
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { Mailer } from "@staysgreen/mailer";
+import type { SubscriberTarget } from "@staysgreen/db";
+import { createSubscriberNotifier } from "./notify-subscribers";
+
+const TARGETS: SubscriberTarget[] = [
+  {
+    email: "a@example.com",
+    token: "11111111-1111-1111-1111-111111111111",
+    statusPageId: "44444444-4444-4444-4444-444444444444",
+    slug: "api",
+    pageName: "API",
+  },
+  {
+    email: "b@example.com",
+    token: "22222222-2222-2222-2222-222222222222",
+    statusPageId: "44444444-4444-4444-4444-444444444444",
+    slug: "api",
+    pageName: "API",
+  },
+];
+
+const MONITOR = { id: "33333333-3333-3333-3333-333333333333", name: "site" };
+
+function fakeLogger() {
+  return { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
+}
+
+function fakeMailer(send: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(true)) {
+  return { send } as unknown as Mailer;
+}
+
+function notifier(overrides: Partial<Parameters<typeof createSubscriberNotifier>[0]> = {}) {
+  const mailer = overrides.mailer ?? fakeMailer();
+  const lookup = vi.fn().mockResolvedValue(TARGETS);
+  const logger = fakeLogger();
+  const notify = createSubscriberNotifier({
+    db: {} as never,
+    mailer,
+    publicUrlBase: "https://status.example.com",
+    lookup,
+    logger: logger as never,
+    ...overrides,
+  });
+  return { mailer, lookup, logger, notify };
+}
+
+describe("createSubscriberNotifier", () => {
+  it("sends one e-mail per (subscriber, page) on open", async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const { notify } = notifier({ mailer: { send } as unknown as Mailer });
+    await notify(MONITOR, "opened", "connection refused");
+    expect(send).toHaveBeenCalledTimes(2);
+    const [to, subject, text] = send.mock.calls[0] as unknown as [string, string, string];
+    expect(to).toBe("a@example.com");
+    expect(subject).toBe("[DOWN] site — API status page");
+    expect(text).toContain("connection refused");
+    expect(text).toContain("https://status.example.com/api");
+    expect(text).toContain("https://status.example.com/unsubscribe/11111111-1111-1111-1111-111111111111");
+  });
+
+  it("announces resolution with no error line", async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const { notify } = notifier({ mailer: { send } as unknown as Mailer });
+    await notify(MONITOR, "resolved", null);
+    const [, subject, text] = send.mock.calls[0] as unknown as [string, string, string];
+    expect(subject).toBe("[UP] site — API status page");
+    expect(text).not.toContain("Error:");
+  });
+
+  it("skips silently with ONE warn when SMTP is unconfigured (repeat calls)", async () => {
+    const mailer = null;
+    const lookup = vi.fn();
+    const logger = fakeLogger();
+    const notify = createSubscriberNotifier({ db: {} as never, mailer, publicUrlBase: "https://status.example.com", lookup, logger: logger as never });
+    await notify(MONITOR, "opened", null);
+    await notify(MONITOR, "resolved", null);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith("SMTP_HOST not set — status page subscriber notifications disabled");
+  });
+
+  it("skips sends when STATUSPAGE_PUBLIC_URL is unset (e-mails would have no links)", async () => {
+    const lookup = vi.fn();
+    const logger = fakeLogger();
+    const notify = createSubscriberNotifier({ db: {} as never, mailer: fakeMailer(), publicUrlBase: null, lookup, logger: logger as never });
+    await notify(MONITOR, "opened", null);
+    await notify(MONITOR, "opened", null);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "STATUSPAGE_PUBLIC_URL not set — subscriber incident e-mails have no links, sending skipped",
+    );
+  });
+
+  it("warns (and keeps going) when the SMTP send fails", async () => {
+    const { mailer, logger, notify } = notifier({ mailer: fakeMailer(vi.fn().mockResolvedValue(false)) });
+    await notify(MONITOR, "opened", null);
+    expect(mailer.send).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { to: "a@example.com", slug: "api", monitorId: MONITOR.id },
+      "subscriber incident e-mail could not be sent",
+    );
+  });
+
+  it("queries the fan-out list with the monitor id", async () => {
+    const { lookup, notify } = notifier();
+    await notify(MONITOR, "opened", null);
+    expect(lookup).toHaveBeenCalledWith(MONITOR.id);
+  });
+});

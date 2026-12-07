@@ -1,0 +1,526 @@
+import { z } from "zod";
+import { isValidExpectedStatus } from "@staysgreen/db";
+
+export const registerSchema = z.object({
+  email: z.string().email().max(255),
+  password: z.string().min(8).max(200),
+  name: z.string().min(1).max(100).optional(),
+});
+
+export const loginSchema = z.object({
+  email: z.string().email().max(255),
+  password: z.string().min(1).max(200),
+});
+
+const targetSchema = z.string().min(1).max(2000);
+
+/** Slack incoming-webhook URL: https://hooks.slack.com/<path>. */
+export const slackWebhookUrlSchema = z
+  .string()
+  .max(2000)
+  .refine(isSlackWebhookUrl, {
+    message: "must be an https://hooks.slack.com/... incoming-webhook URL",
+  });
+
+/** Telegram chat id: numeric, optional leading minus (groups/supergroups). */
+export const telegramChatIdSchema = z
+  .string()
+  .regex(/^-?\d{1,19}$/, "must be a numeric Telegram chat id (optional leading -)");
+
+function isSlackWebhookUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "hooks.slack.com" && url.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hostname only (no scheme, port or path) — used for ssl monitors whose target
+ * is the TLS host. Keeps the target shape consistent with tcp/ping monitors.
+ */
+export function isValidHostname(value: string): boolean {
+  if (value.length === 0 || value.length > 253) return false;
+  if (value.includes("/") || value.includes(":") || value.includes("@") || value.includes(" ")) return false;
+  return value
+    .split(".")
+    .every((label) => /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label) && label.length > 0);
+}
+
+/**
+ * http-only keyword assertion fields.
+ * Create: defaulted explicitly (keyword null, invertKeyword false).
+ * Update: plain nullish — absent keys mean "don't touch", never defaults.
+ */
+const createKeywordSchema = {
+  keyword: z.string().min(1).max(500).nullish().default(null),
+  invertKeyword: z.boolean().nullish().default(false),
+};
+const updateKeywordSchema = {
+  keyword: z.string().min(1).max(500).nullish(),
+  invertKeyword: z.boolean().nullish(),
+};
+
+/** dns-only record assertion fields (mirrors the keyword field pattern). */
+export const dnsRecordTypeSchema = z.enum(["A", "AAAA", "CNAME", "MX", "TXT", "NS"]);
+const createDnsSchema = {
+  dnsRecordType: dnsRecordTypeSchema.nullish().default(null),
+  dnsExpectedValue: z.string().min(1).max(2000).nullish().default(null),
+};
+const updateDnsSchema = {
+  dnsRecordType: dnsRecordTypeSchema.nullish(),
+  dnsExpectedValue: z.string().min(1).max(2000).nullish(),
+};
+
+/**
+ * http-only advanced request fields (method/headers/body/expected status).
+ * Null = default behavior (method GET, no headers/body, expected "2xx"); the
+ * "default GET" is applied at insert time (repositories.ts), matching the
+ * keyword/dns pattern of leaving non-http rows null in the database.
+ *
+ * - Header names: RFC 7230 token chars only (no spaces/colons/control chars).
+ * - Body: forbidden with GET and HEAD — the fetch spec (and undici) rejects
+ *   request bodies on those methods outright.
+ * - expectedStatus grammar: comma-separated tokens of single codes ("200"),
+ *   class wildcards ("2xx", case-insensitive) and inclusive ranges
+ *   ("200-299"); validated by the shared parser in
+ *   packages/db/src/http-status.ts.
+ */
+const httpMethodSchema = z.enum(["GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "DELETE"]);
+const headerNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "header name must be a valid HTTP token (no spaces or colons)");
+export const httpHeadersSchema = z
+  .record(headerNameSchema, z.string().max(512, "header value too long (max 512 chars)"))
+  .refine((headers) => Object.keys(headers).length <= 15, {
+    message: "too many headers (max 15)",
+  });
+export const httpExpectedStatusSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((spec) => isValidExpectedStatus(spec), {
+    message:
+      'invalid expected status spec — use a code ("200"), a class ("2xx"), an inclusive range ("200-299") or a comma mix ("204,301")',
+  });
+const createHttpSchema = {
+  httpMethod: httpMethodSchema.nullish().default(null),
+  httpHeaders: httpHeadersSchema.nullish().default(null),
+  httpBody: z.string().max(8192, "http body too long (max 8192 chars)").nullish().default(null),
+  httpExpectedStatus: httpExpectedStatusSchema.nullish().default(null),
+};
+const updateHttpSchema = {
+  httpMethod: httpMethodSchema.nullish(),
+  httpHeaders: httpHeadersSchema.nullish(),
+  httpBody: z.string().max(8192, "http body too long (max 8192 chars)").nullish(),
+  httpExpectedStatus: httpExpectedStatusSchema.nullish(),
+};
+
+export const createMonitorSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    type: z.enum(["http", "tcp", "ping", "ssl", "dns", "push"]).default("http"),
+    // push monitors have no target: the target reports in itself (optional
+    // field is rejected for the active types by the refine below)
+    target: targetSchema.optional(),
+    port: z.number().int().min(1).max(65535).nullable().optional(),
+    intervalSeconds: z.number().int().min(10).max(86400).default(60),
+    timeoutSeconds: z.number().int().min(1).max(60).default(30),
+    failureThreshold: z.number().int().min(1).max(10).default(1),
+    webhookUrl: z.string().url().max(2000).nullable().optional(),
+    notifyEmail: z.string().email().max(255).nullable().optional(),
+    slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
+    telegramChatId: telegramChatIdSchema.nullable().optional(),
+    // ssl-only options (other types ignore them)
+    expiryReminderDays: z.number().int().min(1).max(365).nullable().optional(),
+    ignoreTlsErrors: z.boolean().nullable().optional(),
+    // push-only: extra tolerance on top of intervalSeconds; null = interval
+    graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+    ...createKeywordSchema,
+    // relational notification channels (workspace-scoped); validated for
+    // ownership in the route (channel_not_owned → 403)
+    notificationChannelIds: z.array(z.string().uuid()).max(20).optional(),
+    ...createDnsSchema,
+    ...createHttpSchema,
+  })
+  .refine((m) => m.type !== "tcp" || m.port != null, {
+    message: "tcp monitors require a port",
+    path: ["port"],
+  })
+  .refine((m) => m.type === "push" || (m.target != null && m.target.length > 0), {
+    message: "target is required for http/tcp/ping/ssl monitors",
+    path: ["target"],
+  })
+  .refine(
+    (m) => m.type !== "http" || isValidHttpUrl(m.target ?? ""),
+    { message: "http monitors require a valid URL", path: ["target"] },
+  )
+  .refine(
+    (m) => m.type !== "ssl" || isValidHostname(m.target ?? ""),
+    { message: "ssl monitors require a hostname (e.g. example.com)", path: ["target"] },
+  )
+  .refine(
+    (m) => m.type !== "dns" || isValidHostname(m.target ?? ""),
+    { message: "dns monitors require a hostname (e.g. example.com)", path: ["target"] },
+  )
+  .refine((m) => m.type !== "dns" || m.dnsRecordType != null, {
+    message: "dns monitors require a record type",
+    path: ["dnsRecordType"],
+  })
+  .refine(
+    (m) => m.type === "dns" || (m.dnsRecordType == null && m.dnsExpectedValue == null),
+    {
+      message: "dns fields are only valid for dns monitors",
+      path: ["dnsRecordType"],
+    },
+  )
+  .refine((m) => m.type === "http" || (m.keyword == null && !m.invertKeyword), {
+    message: "keyword fields are only valid for http monitors",
+    path: ["keyword"],
+  })
+  .refine(
+    (m) =>
+      m.type === "http" ||
+      (m.httpMethod == null && m.httpHeaders == null && m.httpBody == null && m.httpExpectedStatus == null),
+    {
+      message: "http fields are only valid for http monitors",
+      path: ["httpMethod"],
+    },
+  )
+  .refine(
+    (m) =>
+      m.type !== "http" || m.httpBody == null || !["GET", "HEAD"].includes(m.httpMethod ?? "GET"),
+    {
+      message: "a request body is not allowed for GET/HEAD requests",
+      path: ["httpBody"],
+    },
+  )
+  .refine((m) => m.type === "push" || m.graceSeconds == null, {
+    message: "graceSeconds is only valid for push monitors",
+    path: ["graceSeconds"],
+  })
+  .refine(
+    (m) =>
+      m.type === "http" ||
+      (m.httpMethod == null && m.httpHeaders == null && m.httpBody == null && m.httpExpectedStatus == null),
+    {
+      message: "http fields are only valid for http monitors",
+      path: ["httpMethod"],
+    },
+  )
+  .refine(
+    (m) => (m.httpMethod !== "GET" && m.httpMethod !== "HEAD") || m.httpBody == null,
+    {
+      message: "a request body is not allowed for GET/HEAD requests",
+      path: ["httpBody"],
+    },
+  );
+
+export const updateMonitorSchema = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    target: targetSchema.optional(),
+    port: z.number().int().min(1).max(65535).nullable().optional(),
+    intervalSeconds: z.number().int().min(10).max(86400).optional(),
+    timeoutSeconds: z.number().int().min(1).max(60).optional(),
+    failureThreshold: z.number().int().min(1).max(10).optional(),
+    status: z.enum(["up", "down", "paused", "pending"]).optional(),
+    webhookUrl: z.string().url().max(2000).nullable().optional(),
+    notifyEmail: z.string().email().max(255).nullable().optional(),
+    slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
+    telegramChatId: telegramChatIdSchema.nullable().optional(),
+    expiryReminderDays: z.number().int().min(1).max(365).nullable().optional(),
+    ignoreTlsErrors: z.boolean().optional(),
+    // push-only; other types reject it (same pattern as the keyword fields)
+    graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+    ...updateKeywordSchema,
+    // present (even empty array) = replace the channel selection
+    notificationChannelIds: z.array(z.string().uuid()).max(20).optional(),
+    ...updateDnsSchema,
+    ...updateHttpSchema,
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" })
+  .refine(
+    (m) => (m.httpMethod !== "GET" && m.httpMethod !== "HEAD") || m.httpBody == null,
+    {
+      message: "a request body is not allowed for GET/HEAD requests",
+      path: ["httpBody"],
+    },
+  );
+
+// ---- bulk monitor actions ----
+
+export const bulkMonitorActionSchema = z.object({
+  action: z.enum(["pause", "resume", "delete"]),
+  ids: z.array(z.string().uuid()).min(1).max(100),
+});
+
+export const createStatusPageSchema = z.object({
+  name: z.string().min(1).max(100),
+  slug: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{2,62}$/, "slug must be 3-63 chars: lowercase letters, digits, dashes")
+    .optional(),
+  monitorIds: z.array(z.string().uuid()).max(50).default([]),
+});
+
+export const updateStatusPageSchema = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    monitorIds: z.array(z.string().uuid()).max(50).optional(),
+    /**
+     * Component-group assignment per monitor (rides the page save). Every
+     * monitorId must be on the page after the monitorIds update; a groupId
+     * must reference a group of this page (null = ungroup).
+     */
+    assignments: z
+      .array(
+        z.object({
+          monitorId: z.string().uuid(),
+          groupId: z.string().uuid().nullable(),
+        }),
+      )
+      .max(50)
+      .optional(),
+    /**
+     * Flattened display order of the page: group ids and monitor ids in the
+     * order they render. A group is followed by its member monitors, so one
+     * sequence positions both tables and lets groups and loose monitors
+     * interleave on the public page.
+     */
+    order: z.array(z.string().uuid()).max(200).optional(),
+    accentColor: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/, "accentColor must be a hex color like #1a7f4b")
+      .nullable()
+      .optional(),
+    backgroundColor: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/, "backgroundColor must be a hex color like #0b0f19")
+      .nullable()
+      .optional(),
+    // plain text shown on the public page; null clears it
+    announcement: z.string().max(500).nullable().optional(),
+    // toggles the "Scheduled maintenance" section on the public page
+    showUpcomingMaintenance: z.boolean().optional(),
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
+
+// ---- status page component groups ----
+
+export const createStatusPageGroupSchema = z.object({
+  name: z.string().min(1).max(60),
+});
+
+export const updateStatusPageGroupSchema = z
+  .object({
+    name: z.string().min(1).max(60).optional(),
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
+
+/**
+ * Full permutation of the page's groups; array index becomes the new
+ * 0-based display position. Groups not listed are rejected (400).
+ */
+export const reorderStatusPageGroupsSchema = z.object({
+  groupIds: z.array(z.string().uuid()).min(1).max(50),
+});
+
+export const createStatusPageDomainSchema = z.object({
+  domain: z.string().min(4).max(255),
+});
+
+// ---- notification channels ----
+
+/** Recipient e-mail for a channel (channel-level, not SMTP). */
+export const channelEmailSchema = z.string().email().max(255);
+
+/** Generic webhook endpoint: any HTTPS URL (self-host friendly, not vendor-locked). */
+export const channelWebhookUrlSchema = z
+  .string()
+  .max(2048)
+  .startsWith("https://", "webhookUrl must be an https URL");
+
+/** Optional HMAC secret for the generic webhook channel (sent as sha256 signature). */
+export const channelWebhookSecretSchema = z.string().min(1).max(256);
+
+/** Discord incoming webhooks are URL-only; format is fixed by Discord. */
+export const channelDiscordWebhookUrlSchema = z
+  .string()
+  .max(2048)
+  .regex(/^https:\/\/(canary\.|ptb\.)?discord\.com\/api\/webhooks\//, {
+    message: "discordWebhookUrl must be a Discord webhook URL (https://discord.com/api/webhooks/...)",
+  });
+
+/** Which incident lifecycle events a channel receives. Default 'all'. */
+export const notifyOnSchema = z.enum(["all", "down_only", "recovery_only"]);
+
+export const createNotificationChannelSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    type: z.enum(["slack", "telegram", "email", "webhook", "discord"]),
+    slackWebhookUrl: slackWebhookUrlSchema.nullish(),
+    telegramChatId: telegramChatIdSchema.nullish(),
+    emailTo: channelEmailSchema.nullish(),
+    webhookUrl: channelWebhookUrlSchema.nullish(),
+    webhookSecret: channelWebhookSecretSchema.nullish(),
+    discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
+    notifyOn: notifyOnSchema.optional().default("all"),
+  })
+  .superRefine((channel, ctx) => {
+    // Per-type config: exactly the field matching `type` is required; others
+    // must not be set (explicit columns, one source of truth).
+    const require = (
+      field: "slackWebhookUrl" | "telegramChatId" | "emailTo" | "webhookUrl" | "discordWebhookUrl",
+      present: boolean,
+      message: string,
+    ) => {
+      if (present) return;
+      ctx.addIssue({ code: "custom", path: [field], message });
+    };
+    const forbid = (
+      field: "slackWebhookUrl" | "telegramChatId" | "emailTo" | "webhookUrl" | "discordWebhookUrl",
+      present: boolean,
+    ) => {
+      if (present) {
+        ctx.addIssue({ code: "custom", path: [field], message: `not used by ${channel.type} channels` });
+      }
+    };
+    const slack = typeof channel.slackWebhookUrl === "string" && channel.slackWebhookUrl.length > 0;
+    const telegram = typeof channel.telegramChatId === "string" && channel.telegramChatId.length > 0;
+    const email = typeof channel.emailTo === "string" && channel.emailTo.length > 0;
+    const webhook = typeof channel.webhookUrl === "string" && channel.webhookUrl.length > 0;
+    const discord = typeof channel.discordWebhookUrl === "string" && channel.discordWebhookUrl.length > 0;
+    if (channel.type === "slack") {
+      require("slackWebhookUrl", slack, "slack channels require a slackWebhookUrl (https://hooks.slack.com/...)");
+      forbid("telegramChatId", telegram);
+      forbid("emailTo", email);
+      forbid("webhookUrl", webhook);
+      forbid("discordWebhookUrl", discord);
+    } else if (channel.type === "telegram") {
+      require("telegramChatId", telegram, "telegram channels require a numeric telegramChatId");
+      forbid("slackWebhookUrl", slack);
+      forbid("emailTo", email);
+      forbid("webhookUrl", webhook);
+      forbid("discordWebhookUrl", discord);
+    } else if (channel.type === "email") {
+      require("emailTo", email, "email channels require an emailTo address");
+      forbid("slackWebhookUrl", slack);
+      forbid("telegramChatId", telegram);
+      forbid("webhookUrl", webhook);
+      forbid("discordWebhookUrl", discord);
+    } else if (channel.type === "webhook") {
+      require("webhookUrl", webhook, "webhook channels require an https webhookUrl");
+      forbid("slackWebhookUrl", slack);
+      forbid("telegramChatId", telegram);
+      forbid("emailTo", email);
+      forbid("discordWebhookUrl", discord);
+    } else {
+      require(
+        "discordWebhookUrl",
+        discord,
+        "discord channels require a discordWebhookUrl (https://discord.com/api/webhooks/...)",
+      );
+      forbid("slackWebhookUrl", slack);
+      forbid("telegramChatId", telegram);
+      forbid("emailTo", email);
+      forbid("webhookUrl", webhook);
+    }
+  });
+
+/**
+ * PATCH: every field optional; the route merges with the stored channel and
+ * re-runs the per-type config check (type is immutable, like monitor types).
+ */
+export const updateNotificationChannelSchema = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    slackWebhookUrl: slackWebhookUrlSchema.nullish(),
+    telegramChatId: telegramChatIdSchema.nullish(),
+    emailTo: channelEmailSchema.nullish(),
+    webhookUrl: channelWebhookUrlSchema.nullish(),
+    webhookSecret: channelWebhookSecretSchema.nullish(),
+    discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
+    notifyOn: notifyOnSchema.optional(),
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
+
+// ---- maintenance windows ----
+
+/** ISO 8601 instant; stored as UTC timestamptz (timezone-free). */
+const instantSchema = z
+  .string()
+  .min(10)
+  .max(64)
+  .refine((v) => !Number.isNaN(Date.parse(v)), { message: "must be an ISO 8601 datetime" });
+
+export const createMaintenanceWindowSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    startsAt: instantSchema,
+    endsAt: instantSchema,
+    recurrence: z.enum(["none", "weekly"]).default("none"),
+    // null/omitted = all monitors in the workspace
+    monitorIds: z.array(z.string().uuid()).min(1).max(200).nullable().optional(),
+  })
+  .refine(
+    (w) => Date.parse(w.endsAt) > Date.parse(w.startsAt),
+    { message: "endsAt must be after startsAt", path: ["endsAt"] },
+  )
+  .refine(
+    (w) => w.recurrence !== "weekly" || Date.parse(w.endsAt) - Date.parse(w.startsAt) < 604_800_000,
+    { message: "a weekly window must be shorter than 7 days", path: ["endsAt"] },
+  )
+  .transform((w) => ({
+    ...w,
+    startsAt: new Date(w.startsAt),
+    endsAt: new Date(w.endsAt),
+  }));
+
+export const updateMaintenanceWindowSchema = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    startsAt: instantSchema.optional(),
+    endsAt: instantSchema.optional(),
+    recurrence: z.enum(["none", "weekly"]).optional(),
+    monitorIds: z.array(z.string().uuid()).min(1).max(200).nullable().optional(),
+  })
+  .refine((w) => Object.keys(w).length > 0, { message: "no fields to update" });
+/** PATCH /v1/monitors/:monitorId/incidents/:incidentId — notes only. */
+export const updateIncidentSchema = z
+  .object({
+    notes: z.string().max(5000).nullable(),
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
+
+/** POST /v1/monitors/:monitorId/incidents/:incidentId/updates — timeline update. */
+export const createIncidentUpdateSchema = z.object({
+  status: z.enum(["investigating", "identified", "monitoring", "resolved"]),
+  message: z.string().min(1).max(2000),
+});
+
+/**
+ * POST /v1/monitors/import envelope: max 100 entries per call. Each entry is
+ * validated separately with createMonitorSchema (same rules as monitor
+ * creation; unknown keys such as `version`/`exportedAt` are ignored).
+ */
+export const importMonitorsSchema = z.object({
+  monitors: z.array(z.unknown()).max(100),
+});
+
+/** POST /v1/public/status-pages/:slug/subscribe — anonymous subscriber e-mail. */
+export const subscribeSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(255),
+});
+
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "monitors" ADD COLUMN "notify_email" text;

@@ -1,0 +1,153 @@
+<div align="center">
+
+<img src="brand/logo/logo-primary.svg" alt="StaysGreen" width="300" />
+
+**Self-hosted uptime monitoring and public status pages.**
+
+HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · status pages
+
+[Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [Architecture](ARCHITECTURE.md)
+
+</div>
+
+---
+
+> [!NOTE]
+> StaysGreen is **source-available** under the [Elastic License 2.0](LICENSE).
+> You can use, modify and self-host it for free, including for commercial
+> purposes. You may **not** offer it to third parties as a hosted or managed
+> service. The only official hosted service is **StaysGreen Cloud** at
+> <https://staysgreen.com>.
+
+![StaysGreen dashboard](docs/screenshots/dark-mode/home-dark.png)
+
+## Features
+
+**Monitoring**
+
+- HTTP(S) checks with custom method, headers, body, status-code assertions
+  (`200`, `2xx`, `200-299`, …), keyword matching and redirect following
+- TCP port, ICMP ping, DNS record and SSL-certificate expiry checks
+- Push / heartbeat monitors (dead-man's switch) for cron jobs and background
+  workers
+- Per-monitor intervals, timeouts, failure thresholds and grace periods
+- Import / export, bulk actions, search, filters and a command palette
+
+**Incidents and alerting**
+
+- Automatic incident detection, timeline updates, acknowledgement notes and
+  resolution
+- Maintenance windows that suppress alerts while work is in progress
+- E-mail, Slack, Telegram, Discord and generic webhook channels
+- Per-channel delivery preference (`all`, `down_only`, `recovery_only`)
+- HMAC-SHA256 signed webhooks (`X-Monitoring-Signature`)
+- Weekly digest e-mails
+
+**Public status pages**
+
+- Server-side rendered, fast and SEO-friendly
+- Component groups, incident history, announcements and maintenance notices
+- Custom domains with DNS verification
+- Logo and colour branding
+- RSS feeds for incident updates
+- E-mail subscriptions with double opt-in and one-click unsubscribe
+- Embeddable status badges
+
+**Teams and operations**
+
+- Workspaces with owner / admin / member / viewer roles
+- E-mail invites, GitHub OAuth login, revocable sessions
+- Audit log, workspace lifecycle and ownership transfer
+- Database-driven scheduler (no Redis/BullMQ required for checks)
+- Migrations applied automatically on API startup
+- Dark mode and responsive UI
+
+## Quick start (Docker)
+
+Requirements: Docker with Compose v2.
+
+```bash
+git clone https://github.com/staysgreen/staysgreen.git
+cd staysgreen
+
+cp .env.example .env
+# Set at least POSTGRES_PASSWORD and JWT_SECRET in .env:
+#   openssl rand -hex 32
+
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+| Service | URL |
+|---|---|
+| Dashboard | http://localhost:3001 |
+| Status pages | http://localhost:3002 |
+| API | http://localhost:3000 |
+
+Open the dashboard and create the first account. See the
+[self-hosting guide](docs/self-hosting.md) for reverse proxy, TLS, custom
+domains, SMTP, OAuth, backups and upgrades.
+
+## Development
+
+Requirements: Node.js ≥ 22 and pnpm 12.
+
+```bash
+pnpm install
+docker compose up -d          # local PostgreSQL + Redis
+cp .env.example .env
+pnpm dev                      # API :3000, dashboard :3001, statuspage :3002
+```
+
+Useful commands:
+
+```bash
+pnpm typecheck                # all workspace projects
+pnpm test                     # unit/integration tests + coverage thresholds
+pnpm build                    # production builds
+pnpm db:generate              # generate SQL after schema changes
+pnpm --filter @staysgreen/api test
+```
+
+## Configuration
+
+Everything is configured through environment variables; every integration is
+optional and degrades gracefully when unset. Copy [`.env.example`](.env.example)
+and see [docs/self-hosting.md](docs/self-hosting.md) for the full reference.
+
+Highlights:
+
+- `DATABASE_URL`, `JWT_SECRET` — required
+- `STATUSPAGE_PUBLIC_URL` — absolute public URL of the status-page app
+- `SMTP_*` — e-mail notifications, invites, digests and subscriptions
+- `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` — GitHub OAuth login
+- `R2_*` — status-page logo uploads (Cloudflare R2 / S3-compatible)
+- `TELEGRAM_BOT_TOKEN` — Telegram notifications
+- `PRIMARY_STATUSPAGE_DOMAINS` — hosts served by the status-page app itself
+
+## Architecture
+
+The monorepo contains four apps (`api`, `monitor`, `dashboard`, `statuspage`)
+and shared packages (`db`, `mailer`, `notifications`). The API is a Hono
+service; the worker uses a PostgreSQL-backed scheduler with
+`FOR UPDATE SKIP LOCKED`; both frontends are Next.js apps with standalone
+output. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions and
+[AGENTS.md](AGENTS.md) for contributor conventions.
+
+## Contributing
+
+Bug reports, feature requests and pull requests are welcome. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) first — the first pull request requires a
+one-line [CLA](CLA.md) sign-off.
+
+## Security
+
+Please do not open public issues for security problems. See
+[SECURITY.md](SECURITY.md).
+
+## License and trademark
+
+- **Code:** [Elastic License 2.0](LICENSE). Free to self-host; hosted/managed
+  service rights are reserved by the licensor, Uğur Demirel.
+- **Name and logo:** the StaysGreen name and logo are trademarks of the
+  licensor. See [TRADEMARK.md](TRADEMARK.md) for what you may and may not do.
+- **Official hosted service:** [StaysGreen Cloud](https://staysgreen.com).

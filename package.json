@@ -1,0 +1,26 @@
+{
+  "name": "staysgreen",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Elastic-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/staysgreen/staysgreen.git"
+  },
+  "homepage": "https://staysgreen.com",
+  "bugs": {
+    "url": "https://github.com/staysgreen/staysgreen/issues"
+  },
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel run dev",
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r run typecheck",
+    "db:generate": "pnpm --filter @staysgreen/db generate",
+    "db:migrate": "pnpm --filter @staysgreen/db migrate"
+  }
+}

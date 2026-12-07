@@ -1,0 +1,481 @@
+/* Branding theme vars — overridden inline by status page settings */
+.sp-container {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 40px 16px 80px;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1a2233;
+  background: var(--sp-bg, transparent);
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.sp-header {
+  margin-bottom: 28px;
+}
+
+.sp-logo {
+  display: block;
+  max-height: 64px;
+  max-width: 240px;
+  object-fit: contain;
+  margin-bottom: 10px;
+}
+
+.sp-title {
+  font-size: 1.35rem;
+  margin: 0 0 14px;
+}
+
+.sp-banner {
+  padding: 14px 20px;
+  border-radius: 10px;
+  font-weight: 600;
+  margin-bottom: 16px;
+}
+
+.sp-banner-ok {
+  background: #e7f8ee;
+  color: #157a43;
+  border: 1px solid #bcead0;
+}
+
+.sp-banner-down {
+  background: #fdeaea;
+  color: #a52a1d;
+  border: 1px solid #f3c2bd;
+}
+
+.sp-banner-maintenance {
+  background: #eef2ff;
+  color: #3b4fc0;
+  border: 1px solid #ccd6f6;
+}
+
+/* info banner (operator announcement) — deliberately a different hue and
+   weight than the status/maintenance banners so each reads uniquely */
+.sp-banner-info {
+  background: #eefbfd;
+  color: #0f766e;
+  border: 1px solid #b8e7e2;
+  font-weight: 500;
+}
+
+/* announcement: teal info tone — deliberately unlike the indigo maintenance banner */
+.sp-banner-info {
+  background: #e6f6f9;
+  color: #0b6e7f;
+  border: 1px solid #bfe3ea;
+  font-weight: 500;
+}
+
+.sp-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sp-row {
+  border: 1px solid #e3e8f0;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  background: #fff;
+}
+
+.sp-row-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sp-name {
+  font-weight: 600;
+  flex: 1;
+}
+
+.sp-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #fff;
+}
+
+.sp-badge.sp-ok {
+  background: var(--sp-accent, #1db584);
+}
+
+.sp-badge.sp-down {
+  background: #e5484d;
+}
+
+.sp-badge.sp-other {
+  background: #94a3b8;
+}
+
+.sp-badge.sp-maintenance {
+  background: #6478f0;
+}
+
+.sp-uptime {
+  color: #5b6473;
+  font-size: 0.85rem;
+}
+
+.sp-bars {
+  display: flex;
+  gap: 2px;
+  margin-top: 10px;
+  height: 26px;
+}
+
+.sp-bar {
+  flex: 1;
+  border-radius: 2px;
+  min-width: 4px;
+}
+
+.sp-bar.sp-ok {
+  background: var(--sp-accent, #1db584);
+}
+
+.sp-bar.sp-fail {
+  background: #e5484d;
+}
+
+.sp-bar.sp-none {
+  background: #e3e8f0;
+}
+
+.sp-last {
+  margin-top: 6px;
+  font-size: 0.78rem;
+}
+
+.sp-muted {
+  color: #7a8496;
+  font-size: 0.85rem;
+}
+
+/* ---- 90-day history ---- */
+
+.sp-banner-sub {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-top: 4px;
+  opacity: 0.85;
+}
+
+/* daily strips: 90 bars — smaller minimum so they fit narrow screens */
+.sp-bars90 {
+  margin-top: 6px;
+  gap: 2px;
+}
+
+.sp-bars90 .sp-bar {
+  min-width: 1px;
+}
+
+.sp-bar.sp-degraded {
+  background: #f5a623;
+}
+
+/* scheduled maintenance windows */
+.sp-upcoming .sp-window-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sp-upcoming .sp-window {
+  border: 1px solid #e3e8f0;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  background: #fff;
+}
+
+/* recurrence pill: outlined, accent-tinted — not a status badge */
+.sp-chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--sp-accent, #1db584);
+  border: 1px solid var(--sp-accent, #1db584);
+  background: transparent;
+}
+
+.sp-section-title {
+  font-size: 1.05rem;
+  margin: 34px 0 12px;
+}
+
+.sp-incident-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sp-incident {
+  border: 1px solid #e3e8f0;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  background: #fff;
+}
+
+.sp-incident-msg {
+  margin-top: 6px;
+  font-size: 0.88rem;
+  color: #3a4356;
+}
+
+/* incident timeline (updates embedded by the history endpoint, oldest -> newest) */
+.sp-updates {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+
+.sp-update {
+  position: relative;
+  padding: 0 0 10px 18px;
+  border-left: 2px solid #e3e8f0;
+  font-size: 0.82rem;
+  color: #3a4356;
+}
+
+.sp-update:last-child {
+  padding-bottom: 0;
+  border-left-color: transparent;
+}
+
+.sp-update-chip {
+  position: absolute;
+  left: -11px;
+  top: 0;
+  font-size: 0.62rem;
+  padding: 2px 7px;
+}
+
+.sp-update-time {
+  margin-left: 16px;
+  color: #5b6473;
+  font-size: 0.74rem;
+}
+
+.sp-update-author {
+  margin-left: 8px;
+  color: #5b6473;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.sp-update-msg {
+  margin-top: 4px;
+  font-size: 0.84rem;
+}
+
+.sp-pagination {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 12px;
+  min-height: 1.4rem;
+}
+
+.sp-page-link {
+  color: var(--sp-accent, #1db584);
+  font-weight: 600;
+  font-size: 0.88rem;
+  text-decoration: none;
+}
+
+.sp-page-link:hover {
+  text-decoration: underline;
+}
+
+/* ---- subscribe to updates (double opt-in) ---- */
+
+.sp-subscribe {
+  margin-top: 34px;
+  padding: 16px 18px;
+  border: 1px solid #e3e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.sp-subscribe .sp-section-title {
+  margin: 0 0 8px;
+}
+
+.sp-subscribe-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sp-subscribe-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid #e3e8f0;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+
+.sp-subscribe-input:focus {
+  outline: 2px solid var(--sp-accent, #1db584);
+  outline-offset: 1px;
+}
+
+.sp-subscribe-button {
+  padding: 9px 18px;
+  border: none;
+  border-radius: 8px;
+  background: var(--sp-accent, #1db584);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sp-subscribe-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.sp-subscribe-success {
+  margin: 4px 0 0;
+  color: #157a43;
+  font-weight: 600;
+}
+
+.sp-subscribe-error {
+  margin: 8px 0 0;
+  color: #a52a1d;
+}
+
+/* confirm / unsubscribe result pages */
+.sp-result {
+  padding: 26px 20px;
+  border: 1px solid #e3e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.sp-result-ok {
+  border-color: #bcead0;
+  background: #e7f8ee;
+}
+
+.sp-result .sp-title {
+  margin: 0 0 8px;
+}
+
+/* ---- dark mode (public pages follow the OS preference) ---- */
+
+@media (prefers-color-scheme: dark) {
+  .sp-subscribe,
+  .sp-result,
+  .sp-incident,
+  .sp-row {
+    background: #1b2230;
+    border-color: #2c3648;
+  }
+
+  .sp-bar.sp-none {
+    background: #2c3648;
+  }
+
+  .sp-subscribe-input {
+    border-color: #2c3648;
+    color: #e6eaf2;
+  }
+
+  .sp-banner-ok {
+    background: #10261a;
+    color: #4fd18d;
+    border-color: #1f4a33;
+  }
+
+  .sp-banner-down {
+    background: #2a1214;
+    color: #f08d85;
+    border-color: #5c2b28;
+  }
+
+  .sp-banner-maintenance {
+    background: #171d3a;
+    color: #93a2f5;
+    border-color: #2c3672;
+  }
+
+  .sp-subscribe-success {
+    color: #4fd18d;
+  }
+
+  .sp-subscribe-error {
+    color: #f08d85;
+  }
+
+  .sp-incident-msg {
+    color: #c3cbda;
+  }
+}
+
+/* ---- component groups ---- */
+
+.sp-group {
+  border: 1px solid #e3e8f0;
+  border-radius: 12px;
+  padding: 12px 12px 4px;
+  margin-bottom: 12px;
+  background: #f7f9fc;
+}
+
+.sp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px 10px;
+}
+
+.sp-group-name {
+  font-weight: 700;
+  font-size: 0.95rem;
+  flex: 1;
+}
+
+.sp-group-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sp-badge.sp-degraded {
+  background: #f5a623;
+}
+
+/* narrow screens: name owns the first line, badge + uptime share the second */
+@media (max-width: 480px) {
+  .sp-row-top {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .sp-name {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .sp-uptime {
+    flex: 1 1 auto;
+  }
+}

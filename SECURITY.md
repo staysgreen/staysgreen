@@ -1,0 +1,54 @@
+# Security Policy
+
+## Supported versions
+
+StaysGreen is pre-1.0. Security fixes are applied to the latest release on
+`main`; older tags are not maintained. Self-hosters should track `main` or the
+latest release.
+
+## Reporting a vulnerability
+
+**Please do not open a public issue for a security problem.**
+
+Report it privately to **security@staysgreen.com**. Include:
+
+- A description of the issue and its impact
+- Steps to reproduce (proof of concept if possible)
+- Affected version or commit
+- Any suggested fix or mitigation
+
+You can expect an acknowledgement within a few business days. We will
+investigate, keep you informed, and credit you in the advisory unless you ask
+us not to. Please give us a reasonable window to release a fix before any
+public disclosure.
+
+## Scope
+
+In scope:
+
+- Authentication and session handling (JWT, cookies, OAuth, invites)
+- Workspace isolation and authorization bypasses
+- SQL injection, XSS, SSRF and command injection
+- Secret leakage, unsafe defaults and Docker image issues
+- Status-page data exposure
+
+Out of scope:
+
+- Vulnerabilities in dependencies without a demonstrated impact on StaysGreen
+  (report them upstream; we still appreciate a heads-up)
+- Denial of service through intentionally expensive monitor configurations
+- Issues that require a compromised host, database or SMTP server
+- Missing security headers on deployments that are not behind a reverse proxy
+  (see the self-hosting guide)
+
+## Hardening checklist for self-hosters
+
+- Set a strong, unique `JWT_SECRET` (at least 32 random bytes).
+- Use a strong `POSTGRES_PASSWORD`; do not expose PostgreSQL or Redis ports
+  publicly.
+- Terminate TLS at a reverse proxy and set `COOKIE_SECURE=true` (the default
+  in production).
+- Keep `STATUSPAGE_PUBLIC_URL` on HTTPS.
+- Restrict `PRIMARY_STATUSPAGE_DOMAINS` to hosts you control.
+- Back up the database and test restores.
+- Keep the images and dependencies up to date.

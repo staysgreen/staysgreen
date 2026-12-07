@@ -1,0 +1,337 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Design system: "Geist" (Vercel-inspired), light-first.
+ * - Grayscale hierarchy: #fafafa canvas, white surfaces, hairline #eaeaea borders
+ * - Black is the only accent (primary buttons, active states); semantic
+ *   colors (green/red/amber) appear exclusively as meaning (status).
+ * - Monospace for every machine-produced value (targets, timestamps, ms).
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Geist surface scale */
+  --background: #fafafa;
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-foreground: #171717;
+  --popover: #ffffff;
+  --popover-foreground: #171717;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --brand-green: #16a34a;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #666666;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
+  --destructive: #e5484d;
+  --destructive-foreground: #ffffff;
+  --border: #eaeaea;
+  --input: #e5e5e5;
+  --ring: #171717;
+
+  /* Semantic status — used only for meaning */
+  --status-up: #30a46c;
+  --status-up-text: #218358;
+  --status-down: #e5484d;
+  --status-down-text: #ce2c31;
+  --status-paused: #999999;
+  --status-pending: #d97706;
+  --status-pending-text: #9a5b00;
+  --status-maintenance: #6478f0;
+  --status-maintenance-text: #4655cc;
+
+  /* Uptime bar scale (detail page strip) */
+  --bar-ok: #30a46c;
+  --bar-warn: #d97706;
+  --bar-bad: #ea7a28;
+  --bar-crit: #e5484d;
+  --bar-none: #f0f0f0;
+
+  --chart-1: #171717;
+  --chart-2: #666666;
+  --chart-3: #999999;
+  --chart-4: #444444;
+  --chart-5: #222222;
+
+  --radius: 0.375rem;
+
+  --sidebar: #ffffff;
+  --sidebar-foreground: #171717;
+  --sidebar-primary: #171717;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #f5f5f5;
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #eaeaea;
+  --sidebar-ring: #171717;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #0a0a0a;
+  --foreground: #ededed;
+  --card: #111111;
+  --card-foreground: #ededed;
+  --popover: #111111;
+  --popover-foreground: #ededed;
+  --primary: #ededed;
+  --primary-foreground: #171717;
+  --brand-green: #4ade80;
+  --secondary: #1c1c1c;
+  --secondary-foreground: #ededed;
+  --muted: #1c1c1c;
+  --muted-foreground: #a1a1a1;
+  --accent: #1c1c1c;
+  --accent-foreground: #ededed;
+  --destructive: #e5484d;
+  --destructive-foreground: #ffffff;
+  --border: #262626;
+  --input: #2b2b2b;
+  --ring: #ededed;
+
+  --status-up: #3cb179;
+  --status-up-text: #4cc38a;
+  --status-down: #e5484d;
+  --status-down-text: #ec5d5e;
+  --status-paused: #666666;
+  --status-pending: #d97706;
+  --status-pending-text: #f5a623;
+  --status-maintenance: #8b9af5;
+  --status-maintenance-text: #a5b1f7;
+
+  --bar-ok: #3cb179;
+  --bar-warn: #d97706;
+  --bar-bad: #ea7a28;
+  --bar-crit: #e5484d;
+  --bar-none: #1e1e1e;
+
+  --chart-1: #ededed;
+  --chart-2: #a1a1a1;
+  --chart-3: #666666;
+  --chart-4: #b3b3b3;
+  --chart-5: #e5e5e5;
+
+  --sidebar: #111111;
+  --sidebar-foreground: #ededed;
+  --sidebar-primary: #ededed;
+  --sidebar-primary-foreground: #171717;
+  --sidebar-accent: #1c1c1c;
+  --sidebar-accent-foreground: #ededed;
+  --sidebar-border: #262626;
+  --sidebar-ring: #ededed;
+}
+
+/* sonner toasts — map onto the design tokens */
+[data-sonner-toaster] {
+  --normal-bg: var(--popover);
+  --normal-text: var(--popover-foreground);
+  --normal-border: var(--border);
+  --success-bg: var(--popover);
+  --success-text: var(--popover-foreground);
+  --success-border: var(--border);
+  --error-bg: var(--popover);
+  --error-text: var(--popover-foreground);
+  --error-border: var(--border);
+  --border-radius: var(--radius);
+}
+
+[data-sonner-toast] {
+  font-size: 13px;
+}
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+
+  /* semantic status */
+  --color-up: var(--status-up);
+  --color-up-text: var(--status-up-text);
+  --color-down: var(--status-down);
+  --color-down-text: var(--status-down-text);
+  --color-paused: var(--status-paused);
+  --color-pending: var(--status-pending);
+  --color-pending-text: var(--status-pending-text);
+  --color-maintenance: var(--status-maintenance);
+  --color-maintenance-text: var(--status-maintenance-text);
+
+  /* uptime bars */
+  --color-bar-ok: var(--bar-ok);
+  --color-bar-warn: var(--bar-warn);
+  --color-bar-bad: var(--bar-bad);
+  --color-bar-crit: var(--bar-crit);
+  --color-bar-none: var(--bar-none);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    /* Tailwind v4 defaults borders to currentColor; pin them to the hairline
+       token so bare border-* utilities stay subtle in both themes. */
+    border-color: var(--color-border);
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans), ui-sans-serif, -apple-system, "Segoe UI",
+      Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  h1 {
+    letter-spacing: -0.02em;
+  }
+}
+
+/*
+ * Skeleton shimmer (Suspense loading states).
+ * Muted block with a soft white sweep; animates under 1.5s, disabled for
+ * prefers-reduced-motion users. Skeleton components live in
+ * src/components/skeletons.tsx.
+ */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background-color: var(--muted);
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.6),
+    transparent
+  );
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+}
+.dark .skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.07),
+    transparent
+  );
+}
+@keyframes skeleton-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    animation: none;
+  }
+}
+
+/* Micro-labels: 11px uppercase, letter-spaced (stat captions, section headers) */
+@utility micro-label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/* Uptime bar strip (monitor detail) — hairline gridlines, Geist bars */
+@utility bar-strip {
+  display: flex;
+  gap: 2px;
+  align-items: stretch;
+}
+@utility bar-cell {
+  flex: 1;
+  min-width: 2px;
+  height: 28px;
+  border-radius: 2px;
+  transition: background-color 150ms ease;
+}
+
+/* Uptime chips (24h / 7d / 30d segmented control) */
+@utility chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: var(--card);
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+@utility chip-active {
+  border-color: var(--foreground);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.chip:hover {
+  color: var(--foreground);
+  border-color: var(--input);
+}
+.chip strong {
+  color: var(--foreground);
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 400;
+}
+.chip-active strong {
+  font-weight: 500;
+}

@@ -1,0 +1,1902 @@
+import { sql } from "drizzle-orm";
+import { Hono } from "hono";
+import type {
+  Database,
+  Monitor,
+  NotificationChannel,
+  PublicMonitorStatus,
+  Workspace,
+} from "@staysgreen/db";
+import { backfillLegacyNotificationChannels, isWindowActive } from "@staysgreen/db";
+import { getPublicMonitorStatus } from "@staysgreen/db";
+import type { Mailer } from "@staysgreen/mailer";
+import {
+  SIGNATURE_HEADER,
+  deliverWithRetry,
+  testDiscordPayload,
+  testWebhookPayload,
+  webhookSignatureHeader,
+} from "@staysgreen/notifications";
+import {
+  hashPassword,
+  signSession,
+  verifyPassword,
+  verifySessionDetails,
+} from "./auth";
+import { audit } from "./audit";
+import { notify } from "./notify";
+import type { Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import {
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_TTL_SECONDS,
+  authorizeEntryPoint,
+  buildAuthorizeUrl,
+  createState,
+  exchangeCode,
+  fetchGithubAccount,
+  githubEnabled,
+  verifyState,
+  type OAuthConfig,
+} from "./oauth";
+import {
+  checkDomainOwnership,
+  defaultResolver,
+  generateVerificationToken,
+  normalizeDomain,
+} from "./domains";
+import { canWrite } from "./roles";
+import { createRepositories, type Repos } from "./repositories";
+import { FEED_LIMIT, buildStatusFeedRss } from "./rss";
+import {
+  aggregateBadgeStatus,
+  averageUptime,
+  badgeUptimePercent,
+  buildStatusBadgeSvg,
+  parseBadgeStyle,
+  parseBadgeUptime,
+  type BadgeUptime,
+} from "./badge";
+import { createWorkspaceRoutes } from "./workspace-routes";
+import { createAccountRoutes } from "./account-routes";
+import {
+  createMaintenanceWindowSchema,
+  createMonitorSchema,
+  createNotificationChannelSchema,
+  createStatusPageDomainSchema,
+  createStatusPageGroupSchema,
+  createStatusPageSchema,
+  importMonitorsSchema,
+  loginSchema,
+  registerSchema,
+  reorderStatusPageGroupsSchema,
+  updateMaintenanceWindowSchema,
+  updateMonitorSchema,
+  updateIncidentSchema,
+  createIncidentUpdateSchema,
+  updateNotificationChannelSchema,
+  updateStatusPageGroupSchema,
+  updateStatusPageSchema,
+  bulkMonitorActionSchema,
+  subscribeSchema,
+} from "./validation";
+import { buildExportPayload, summarizeIssues } from "./monitor-transfer";
+import { keyFromUrl, logoKey, publicUrlFor, type FileStorage, type R2Config } from "./storage";
+import {
+  createRateLimiter,
+  publicPageUrl,
+  sendSubscriptionConfirmation,
+  subscribeEmailMessage,
+  subscriptionUrl,
+  type RateLimiter,
+} from "./subscriptions";
+import pino from "pino";
+
+/** Route-level logger (public endpoints have no injected logger). */
+const routeLogger = pino({ level: process.env.LOG_LEVEL ?? "info" });
+
+/** Max accepted logo upload size. */
+const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Supported `window` values for GET /v1/monitors/:id/checks, in ms. */
+const CHECK_WINDOWS: Record<string, number> = {
+  "1h": 3_600_000,
+  "24h": 86_400_000,
+  "7d": 604_800_000,
+};
+/** History window served to public status pages (daily buckets). */
+const HISTORY_DAYS = 90;
+/** Incidents per page on the public history endpoint. */
+const HISTORY_PAGE_SIZE = 10;
+
+export interface AppDeps {
+  db: Database;
+  jwtSecret: string;
+  /** Redis ping for /ready; null when REDIS_URL is not configured. */
+  redisPing?: (() => Promise<boolean>) | null;
+  repos?: Repos;
+  publicStatus?: (monitorId: string) => Promise<PublicMonitorStatus>;
+  /** DNS resolver for domain verification (injectable in tests). */
+  dnsResolver?: typeof defaultResolver;
+  /** Optional SMTP mailer (workspace invites). */
+  mailer?: Mailer | null;
+  /** File storage (Cloudflare R2) for status page logos; null = uploads disabled. */
+  storage?: FileStorage | null;
+  /** R2 config used to build public logo URLs; null = files proxied through the API. */
+  r2Config?: R2Config | null;
+  /** Telegram bot token; when set the dashboard shows Telegram as available. */
+  telegramBotToken?: string | null;
+  /**
+   * Sends a test message through a channel (POST .../test). Injectable in
+   * tests; defaults to the shared senders in @staysgreen/notifications
+   * (Slack/Telegram webhook POSTs) and the workspace-invite mailer (e-mail).
+   */
+  channelTestSender?: (channel: NotificationChannel) => Promise<{ ok: boolean; error?: string }>;
+  /** OAuth login config; github = null keeps the feature off (self-host default). */
+  oauth?: OAuthConfig;
+  /** Absolute base URL of the statuspage app (STATUSPAGE_PUBLIC_URL); null = relative self-links. */
+  statuspagePublicUrl?: string | null;
+  /** Subscribe throttler; injectable in tests (defaults to 10 req/min per IP). */
+  rateLimiter?: RateLimiter;
+}
+
+export interface AppEnv {
+  Variables: {
+    userId: string;
+    workspaceId: string;
+    role: string;
+    /** Set only for JWT sessions that carry a `sid` (revocable sessions). */
+    sessionId?: string;
+  };
+}
+
+/** Login session lifetime; kept in sync with the dashboard cookie (7 days). */
+const SESSION_TTL_SECONDS = 7 * 24 * 3600;
+
+/**
+ * Default test-send implementation, shared with the worker's incident
+ * senders: Slack/Telegram go through deliverWithRetry (timeout + one
+ * delayed retry), e-mail through the optional SMTP mailer. Missing
+ * configuration (TELEGRAM_BOT_TOKEN / SMTP_HOST) surfaces as a clear error
+ * string the dashboard can render.
+ */
+export function createChannelTestSender(
+  mailer: Mailer | null,
+  telegramBotToken: string | null | undefined,
+): (channel: NotificationChannel) => Promise<{ ok: boolean; error?: string }> {
+  return async (channel) => {
+    if (channel.type === "slack") {
+      const url = channel.slackWebhookUrl;
+      if (!url) return { ok: false, error: "missing_config" };
+      const ok = await deliverWithRetry(url, {
+        text: `✅ Test notification from monitoring — channel "${channel.name}" is working.`,
+      });
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "telegram") {
+      const token = telegramBotToken?.trim();
+      if (!token) return { ok: false, error: "telegram_not_configured" };
+      if (!channel.telegramChatId) return { ok: false, error: "missing_config" };
+      const ok = await deliverWithRetry(`https://api.telegram.org/bot${token}/sendMessage`, {
+        chat_id: channel.telegramChatId,
+        text: `✅ Test notification from monitoring — channel "${channel.name}" is working.`,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      });
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "webhook") {
+      // Generic JSON endpoint, optionally HMAC-signed with the channel secret
+      // (same signature the worker sends for real incidents).
+      if (!channel.webhookUrl) return { ok: false, error: "missing_config" };
+      const payload = testWebhookPayload(channel.name);
+      const headers: Record<string, string> = {};
+      if (channel.webhookSecret) {
+        headers[SIGNATURE_HEADER] = webhookSignatureHeader(payload, channel.webhookSecret);
+      }
+      const ok = await deliverWithRetry(channel.webhookUrl, payload, { headers });
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "discord") {
+      if (!channel.discordWebhookUrl) return { ok: false, error: "missing_config" };
+      const ok = await deliverWithRetry(
+        channel.discordWebhookUrl,
+        testDiscordPayload(channel.name),
+      );
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    // email
+    const to = channel.emailTo;
+    if (!to) return { ok: false, error: "missing_config" };
+    if (!mailer) return { ok: false, error: "smtp_not_configured" };
+    const sent = await mailer.send(
+      to,
+      `Test notification — ${channel.name}`,
+      `This is a test notification from monitoring via the "${channel.name}" channel.`,
+    );
+    return sent ? { ok: true } : { ok: false, error: "delivery_failed" };
+  };
+}
+
+/**
+ * Annotates monitors with isInMaintenance using one query for the workspace's
+ * windows + the pure isWindowActive evaluator (route handlers stay drizzle-free).
+ */
+async function annotateMaintenance<T extends Monitor>(
+  workspaceId: string,
+  list: T[],
+  repos: Repos,
+): Promise<Array<T & { isInMaintenance: boolean }>> {
+  const windows = await repos.listMaintenanceWindows(workspaceId);
+  if (windows.length === 0) return list.map((m) => ({ ...m, isInMaintenance: false }));
+  const now = new Date();
+  return list.map((m) => ({ ...m, isInMaintenance: windows.some((w) => isWindowActive(w, m.id, now)) }));
+}
+
+/** Annotates monitor list responses with their linked channel ids (one query). */
+async function annotateChannels<T extends Monitor>(
+  workspaceId: string,
+  list: T[],
+  repos: Repos,
+): Promise<Array<T & { notificationChannelIds: string[] }>> {
+  const map = await repos.listMonitorNotificationChannelMap(workspaceId);
+  return list.map((m) => ({ ...m, notificationChannelIds: map.get(m.id) ?? [] }));
+}
+
+/** Single-monitor variant of annotateChannels. */
+async function withChannelIds<T extends Monitor>(
+  monitor: T,
+  repos: Repos,
+): Promise<T & { notificationChannelIds: string[] }> {
+  return { ...monitor, notificationChannelIds: await repos.listMonitorNotificationChannelIds(monitor.id) };
+}
+
+/**
+ * Hides the push token from roles that cannot write: viewers may inspect a
+ * monitor, but the push URL is a write credential (anyone holding it can
+ * flip the monitor's state) — so it only ever reaches canWrite roles.
+ */
+function sanitizePushToken(monitor: Monitor, role: string): Monitor {
+  return canWrite(role) ? monitor : { ...monitor, pushToken: null };
+}
+
+export function createApp(deps: AppDeps): Hono<AppEnv> {
+  const repos = deps.repos ?? createRepositories(deps.db.db);
+  const redisPing = deps.redisPing ?? null;
+  const mailer = deps.mailer ?? null;
+  const storage = deps.storage ?? null;
+  /** Per-instance throttle for public subscriptions (multi-instance: front with proxy limits). */
+  const subscribeLimiter = deps.rateLimiter ?? createRateLimiter();
+  const testSender =
+    deps.channelTestSender ?? createChannelTestSender(mailer, deps.telegramBotToken ?? null);
+  const publicStatus =
+    deps.publicStatus ?? ((monitorId: string) => getPublicMonitorStatus(deps.db.db, monitorId));
+
+  const app = new Hono<AppEnv>();
+
+  const oauth: OAuthConfig = deps.oauth ?? {
+    github: null,
+    redirectBase: "http://localhost:3000",
+    dashboardUrl: "http://localhost:3001",
+  };
+  /** Post-OAuth failure redirect back to the dashboard login form. */
+  const oauthFail = (c: Context, code: string) => c.redirect(`${oauth.dashboardUrl.replace(/\/+$/, "")}/login?error=${code}`);
+
+  /**
+   * Creates a revocable session row and returns a JWT carrying its id. The
+   * client hints are stored for the account → sessions screen only.
+   */
+  const issueSession = async (c: Context, userId: string): Promise<string> => {
+    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    const session = await repos.createSession({
+      userId,
+      expiresAt: new Date(Date.now() + SESSION_TTL_SECONDS * 1000),
+      userAgent: c.req.header("user-agent")?.slice(0, 500) ?? null,
+      ip: (forwarded || c.req.header("x-real-ip") || null)?.slice(0, 100) ?? null,
+    });
+    return signSession(userId, deps.jwtSecret, SESSION_TTL_SECONDS, session.id);
+  };
+
+
+  // ---- public ----
+
+  app.get("/health", (c) => c.json({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
+
+  app.get("/ready", async (c) => {
+    const results: Record<string, string> = {};
+    try {
+      await deps.db.db.execute(sql`select 1`);
+      results.postgres = "ok";
+    } catch {
+      results.postgres = "error";
+    }
+    if (redisPing) {
+      try {
+        results.redis = (await redisPing()) ? "ok" : "error";
+      } catch {
+        results.redis = "error";
+      }
+    } else {
+      results.redis = "disabled";
+    }
+    const allOk = results.postgres === "ok" && results.redis !== "error";
+    return c.json(results, allOk ? 200 : 503);
+  });
+
+  app.post("/v1/auth/register", async (c) => {
+    const body = registerSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const existing = await repos.getUserByEmail(body.data.email);
+    if (existing) {
+      return c.json({ error: "email_taken" }, 409);
+    }
+    const user = await repos.insertUser({
+      email: body.data.email,
+      passwordHash: await hashPassword(body.data.password),
+      name: body.data.name ?? null,
+    });
+    // personal workspace — middleware also self-heals missing ones
+    const workspace = await repos.createWorkspace({ name: `${user.name ?? user.email.split("@")[0]}'s workspace` });
+    await repos.addMember({ workspaceId: workspace.id, userId: user.id, role: "owner" });
+    return c.json({ id: user.id, email: user.email, name: user.name }, 201);
+  });
+
+  app.post("/v1/auth/login", async (c) => {
+    const body = loginSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const user = await repos.getUserByEmail(body.data.email);
+    if (!user || !user.passwordHash || !(await verifyPassword(body.data.password, user.passwordHash))) {
+      return c.json({ error: "invalid_credentials" }, 401);
+    }
+    return c.json({ token: await issueSession(c, user.id) });
+  });
+
+  // ---- OAuth login (optional; GitHub only, self-host default: off) ----
+
+  /** Feature probe for the dashboard's "Continue with GitHub" button. */
+  app.get("/v1/auth/oauth/github/status", (c) => {
+    if (!githubEnabled(oauth)) return c.json({ enabled: false });
+    return c.json({ enabled: true, authorizeUrl: authorizeEntryPoint(oauth) });
+  });
+
+  /** Sends the browser to GitHub; also plants the CSRF state cookie here. */
+  app.get("/v1/auth/oauth/github", (c) => {
+    if (!githubEnabled(oauth)) return c.json({ error: "oauth_disabled" }, 404);
+    const state = createState(deps.jwtSecret);
+    setCookie(c, OAUTH_STATE_COOKIE, state, {
+      httpOnly: true,
+      sameSite: "Lax",
+      // the callback is https when the deployment is; plain http (dev) needs insecure cookies
+      secure: oauth.redirectBase.startsWith("https://"),
+      path: "/",
+      maxAge: OAUTH_STATE_TTL_SECONDS,
+    });
+    return c.redirect(buildAuthorizeUrl(oauth, state));
+  });
+
+  /**
+   * GitHub sends the user back here with ?code + ?state. Validates the state
+   * (cookie ↔ query, HMAC + expiry), exchanges the code server-side, then
+   * find-or-creates the user by e-mail (existing accounts are logged into
+   * as-is; no password change) and redirects to the dashboard route handler
+   * that turns the one-hop JWT into the httpOnly session cookie.
+   */
+  app.get("/v1/auth/oauth/github/callback", async (c) => {
+    if (!githubEnabled(oauth)) return c.json({ error: "oauth_disabled" }, 404);
+    const state = c.req.query("state");
+    const cookieState = getCookie(c, OAUTH_STATE_COOKIE) ?? undefined;
+    if (
+      !c.req.query("code") ||
+      !state ||
+      state !== cookieState ||
+      !verifyState(state, deps.jwtSecret)
+    ) {
+      return oauthFail(c, "oauth_state_mismatch");
+    }
+    const accessToken = await exchangeCode(oauth, c.req.query("code")!);
+    if (!accessToken) return oauthFail(c, "oauth_failed");
+    const account = await fetchGithubAccount(accessToken);
+    if (!account?.email) return oauthFail(c, "oauth_email_missing");
+
+    const email = account.email.toLowerCase();
+    let user = await repos.getUserByEmail(email);
+    if (!user) {
+      user = await repos.insertUser({
+        email,
+        passwordHash: null, // OAuth-only account
+        name: account.name,
+      });
+      // personal workspace — same self-healing pattern as password register
+      const workspace = await repos.createWorkspace({
+        name: `${account.name ?? email.split("@")[0]}'s workspace`,
+      });
+      await repos.addMember({ workspaceId: workspace.id, userId: user.id, role: "owner" });
+    }
+
+    const token = await issueSession(c, user.id);
+    deleteCookie(c, OAUTH_STATE_COOKIE, { path: "/" });
+    return c.redirect(
+      `${oauth.dashboardUrl.replace(/\/+$/, "")}/api/auth/oauth/github/callback?token=${encodeURIComponent(token)}`,
+    );
+  });
+
+  // ---- authenticated + workspace context ----
+
+  app.use("/v1/*", async (c, next) => {
+    // public endpoints are served without a session
+    if (c.req.path.startsWith("/v1/public/")) return next();
+    // push (heartbeat) endpoint is token-authed via its URL path segment
+    if (c.req.path.startsWith("/v1/push/")) return next();
+
+    const header = c.req.header("authorization");
+    const token = header?.startsWith("Bearer ") ? header.slice(7) : null;
+    const verified = token ? await verifySessionDetails(token, deps.jwtSecret) : null;
+    if (!verified) {
+      return c.json({ error: "unauthorized" }, 401);
+    }
+
+    // Revocable sessions: tokens minted since the sessions migration carry a
+    // sid that must still be present, unrevoked and unexpired. Legacy tokens
+    // without a sid are accepted for backwards compatibility.
+    if (verified.sessionId) {
+      const session = await repos.getSession(verified.sessionId);
+      if (
+        !session ||
+        session.userId !== verified.userId ||
+        session.revokedAt ||
+        session.expiresAt.getTime() <= Date.now()
+      ) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      c.set("sessionId", verified.sessionId);
+      // Keep "last active" useful without writing on every single request.
+      if (Date.now() - session.lastSeenAt.getTime() > 5 * 60_000) {
+        await repos.touchSession(verified.sessionId).catch(() => {});
+      }
+    }
+
+    const userId = verified.userId;
+    c.set("userId", userId);
+
+    // workspace context: x-workspace-id header when provided, otherwise the
+    // user's first workspace (auto-created when missing — self-healing).
+    const headerWorkspace = c.req.header("x-workspace-id");
+    let workspace: Workspace | null = null;
+    let role = "owner";
+
+    if (headerWorkspace) {
+      const member = await repos.getMember(headerWorkspace, userId);
+      if (member) {
+        workspace = await repos.getWorkspace(headerWorkspace);
+        role = member.role;
+      } else {
+        // A cookie pointing at a deleted workspace must not lock the user out
+        // of every API call; fall through to the first remaining workspace.
+        const stillExists = await repos.getWorkspace(headerWorkspace);
+        if (stillExists) return c.json({ error: "not_a_member" }, 403);
+      }
+    }
+
+    if (!workspace) {
+      const memberships = await repos.listWorkspacesForUser(userId);
+      if (memberships.length === 0) {
+        const user = await repos.getUserById(userId);
+        workspace = await repos.createWorkspace({
+          name: `${user?.name ?? userId}'s workspace`,
+        });
+        await repos.addMember({ workspaceId: workspace.id, userId, role: "owner" });
+      } else {
+        workspace = memberships[0]!.workspace;
+        role = memberships[0]!.role;
+      }
+    }
+
+    c.set("workspaceId", workspace!.id);
+    c.set("role", role);
+    await next();
+  });
+
+  app.get("/v1/auth/me", async (c) => {
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    return c.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      createdAt: user.createdAt,
+      hasPassword: Boolean(user.passwordHash),
+      workspaceId: c.get("workspaceId"),
+      role: c.get("role"),
+    });
+  });
+
+  app.route("/v1/auth", createAccountRoutes(repos));
+
+  // Feature availability for the dashboard (authed): whether the Telegram bot
+  // token / SMTP are configured on the server.
+  app.get("/v1/features", (c) => c.json({ telegram: Boolean(deps.telegramBotToken), email: Boolean(mailer) }));
+
+  // ---- workspaces & invites ----
+
+  app.route("/v1/workspaces", createWorkspaceRoutes(repos, mailer));
+
+  app.post("/v1/invites/accept", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { token?: string } | null;
+    if (!body?.token || typeof body.token !== "string") {
+      return c.json({ error: "invalid_body" }, 400);
+    }
+    const invite = await repos.getInviteByToken(body.token);
+    if (!invite || invite.status !== "pending") {
+      return c.json({ error: "invite_not_found" }, 404);
+    }
+    if (invite.expiresAt.getTime() < Date.now()) {
+      return c.json({ error: "invite_expired" }, 410);
+    }
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user || user.email.toLowerCase() !== invite.email) {
+      return c.json({ error: "email_mismatch" }, 403);
+    }
+    if (await repos.getMember(invite.workspaceId, c.get("userId"))) {
+      return c.json({ error: "already_a_member" }, 409);
+    }
+    const member = await repos.addMember({
+      workspaceId: invite.workspaceId,
+      userId: c.get("userId"),
+      role: invite.role,
+    });
+    await repos.setInviteStatus(invite.id, "accepted");
+    await audit(
+      c,
+      repos,
+      "invite.accepted",
+      { type: "invite", id: invite.id },
+      { email: invite.email, role: invite.role },
+      { workspaceId: invite.workspaceId },
+    );
+    await notify(
+      c,
+      repos,
+      {
+        type: "invite.accepted",
+        title: `${user.name ?? user.email} accepted your invitation`,
+        body: `They joined the workspace as ${invite.role}.`,
+        link: "/workspaces",
+      },
+      { workspaceId: invite.workspaceId },
+    );
+    return c.json({ ok: true, workspaceId: member.workspaceId, role: member.role });
+  });
+
+  // ---- monitors ----
+
+  app.post("/v1/monitors", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = createMonitorSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    if (
+      body.data.notificationChannelIds?.length &&
+      !(await repos.ownsNotificationChannels(c.get("workspaceId"), body.data.notificationChannelIds))
+    ) {
+      return c.json({ error: "channel_not_owned" }, 403);
+    }
+    const monitor = await repos.insertMonitor(c.get("workspaceId"), c.get("userId"), body.data);
+    await repos.setMonitorNotificationChannels(monitor.id, body.data.notificationChannelIds ?? []);
+    await audit(c, repos, "monitor.created", { type: "monitor", id: monitor.id }, {
+      name: monitor.name,
+      type: monitor.type,
+      target: monitor.target,
+    });
+    return c.json(await withChannelIds(monitor, repos), 201);
+  });
+
+  app.get("/v1/monitors", async (c) => {
+    const monitors = await annotateMaintenance(
+      c.get("workspaceId"),
+      await repos.listMonitors(c.get("workspaceId")),
+      repos,
+    ).then((l) => l.map((m) => sanitizePushToken(m, c.get("role"))));
+    const annotated = await annotateChannels(c.get("workspaceId"), monitors, repos);
+    // opt-in per-monitor uptime (dashboard list page uses it for the
+    // "uptime 24h" sort); omitted by default to keep the list cheap.
+    if (c.req.query("include") !== "uptime") return c.json(annotated);
+    return c.json(
+      await Promise.all(
+        annotated.map(async (m) => ({ ...m, uptime24h: (await repos.getMonitorUptimeWindows(m.id)).h24 })),
+      ),
+    );
+  });
+
+  /**
+   * Bulk actions over workspace-owned monitors: pause/resume/delete.
+   * Unknown or foreign-workspace ids are reported in `failed`, never applied.
+   */
+  app.post("/v1/monitors/bulk", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = bulkMonitorActionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const { action, ids } = body.data;
+    const applied =
+      action === "delete"
+        ? await repos.bulkDelete(ids, c.get("workspaceId"))
+        : await repos.bulkUpdateStatus(ids, c.get("workspaceId"), action === "pause" ? "paused" : "pending");
+    const ok = new Set(applied);
+    return c.json({ ok: applied.length, failed: ids.filter((id) => !ok.has(id)) });
+  });
+
+  // ---- bulk export & import (format v1, see monitor-transfer.ts) ----
+
+  /**
+   * GET /v1/monitors/export — portable JSON of every monitor in the
+   * workspace. Available to any role incl. viewer (read-only operation);
+   * the UI hides the button for viewers but scripts may call it.
+   */
+  app.get("/v1/monitors/export", async (c) => {
+    const payload = buildExportPayload(await repos.listMonitors(c.get("workspaceId")));
+    const date = new Date().toISOString().slice(0, 10);
+    return new Response(JSON.stringify(payload, null, 2), {
+      headers: {
+        "content-type": "application/json",
+        "content-disposition": `attachment; filename="monitors-export-${date}.json"`,
+      },
+    });
+  });
+
+  /**
+   * POST /v1/monitors/import — best-effort per-row import (NOT all-or-nothing):
+   * each entry is validated with the same schema as create and inserted
+   * independently, so one bad row doesn't block the rest. Duplicate names are
+   * allowed (the API never enforced name uniqueness). Entries with
+   * `paused: true` are created paused (insertMonitor defaults to "pending",
+   * so a follow-up update sets status "paused"); any other `paused` value is
+   * treated as false. Max 100 entries per call.
+   */
+  app.post("/v1/monitors/import", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = importMonitorsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    let created = 0;
+    const failed: Array<{ index: number; error: string }> = [];
+    for (const [index, raw] of body.data.monitors.entries()) {
+      const parsed = createMonitorSchema.safeParse(raw);
+      if (!parsed.success) {
+        failed.push({ index, error: summarizeIssues(parsed.error) });
+        continue;
+      }
+      // `paused` is deliberately outside createMonitorSchema (export-only
+      // concern); validate it as a plain boolean-or-absent flag.
+      const wantsPaused =
+        raw !== null && typeof raw === "object" && (raw as { paused?: unknown }).paused === true;
+      try {
+        const monitor = await repos.insertMonitor(c.get("workspaceId"), c.get("userId"), parsed.data);
+        if (wantsPaused) {
+          await repos.updateMonitor(monitor.id, c.get("workspaceId"), { status: "paused" });
+        }
+        created += 1;
+      } catch (err) {
+        failed.push({ index, error: err instanceof Error ? err.message : "insert_failed" });
+      }
+    }
+    return c.json({ created, failed });
+  });
+
+  const monitorRoutes = new Hono<AppEnv>();
+
+  monitorRoutes.get("/", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const annotated = (await annotateMaintenance(c.get("workspaceId"), [monitor], repos))[0];
+    return c.json(await withChannelIds(sanitizePushToken(annotated!, c.get("role")), repos));
+  });
+
+  /**
+   * Rotates the push token of a heartbeat monitor. Write-gated and destructive
+   * (the old push URL stops working immediately) — the dashboard wraps it in a
+   * ConfirmAction dialog.
+   */
+  monitorRoutes.post("/regenerate-token", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    if (existing.type !== "push") {
+      return c.json({ error: "not_a_push_monitor" }, 400);
+    }
+    const rotated = await repos.rotatePushToken(id, c.get("workspaceId"));
+    if (!rotated) return c.json({ error: "not_found" }, 404);
+    return c.json(rotated);
+  });
+
+  monitorRoutes.get("/checks", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    // Optional time window: returns only checks newer than now-window.
+    const windowParam = c.req.query("window");
+    let since: Date | undefined;
+    if (windowParam !== undefined) {
+      const ms = CHECK_WINDOWS[windowParam];
+      if (ms === undefined) return c.json({ error: "invalid_window" }, 400);
+      since = new Date(Date.now() - ms);
+    }
+    const limit = Math.min(Number(c.req.query("limit") ?? "20") || 20, since ? 1000 : 100);
+    return c.json(
+      since
+        ? await repos.listChecksSince(monitor.id, since, limit)
+        : await repos.listChecks(monitor.id, limit),
+    );
+  });
+
+  monitorRoutes.get("/incidents", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const limit = Math.min(Number(c.req.query("limit") ?? "20") || 20, 100);
+    return c.json(await repos.listIncidents(monitor.id, limit));
+  });
+
+  monitorRoutes.get("/uptime", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const windowParam = c.req.query("window") ?? "24h";
+    if (!["24h", "7d", "30d"].includes(windowParam)) {
+      return c.json({ error: "invalid_window" }, 400);
+    }
+    return c.json({
+      windows: await repos.getMonitorUptimeWindows(monitor.id),
+      buckets: await repos.getUptimeBuckets(monitor.id, windowParam as "24h" | "7d" | "30d"),
+    });
+  });
+
+  monitorRoutes.patch("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const body = updateMonitorSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    // The update schema has no `type` field (type is immutable), so the
+    // keyword/dns/status checks need the monitor's current row from the DB;
+    // a status change also needs the prior status to classify pause/resume.
+    let existing: Monitor | null = null;
+    const needsExisting =
+      body.data.keyword != null ||
+      body.data.invertKeyword != null ||
+      body.data.dnsRecordType != null ||
+      body.data.dnsExpectedValue != null ||
+      body.data.httpMethod !== undefined ||
+      body.data.httpHeaders !== undefined ||
+      body.data.httpBody !== undefined ||
+      body.data.httpExpectedStatus !== undefined ||
+      body.data.status !== undefined;
+    if (needsExisting) {
+      existing = await repos.getMonitor(id, c.get("workspaceId"));
+      if (!existing) return c.json({ error: "not_found" }, 404);
+      if (
+        (body.data.keyword != null || body.data.invertKeyword != null) &&
+        existing.type !== "http"
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: { fieldErrors: { keyword: ["keyword fields are only valid for http monitors"] } },
+          },
+          400,
+        );
+      }
+      // http-only advanced request fields (method/headers/body/expected status)
+      const httpFieldPresent =
+        body.data.httpMethod !== undefined ||
+        body.data.httpHeaders !== undefined ||
+        body.data.httpBody !== undefined ||
+        body.data.httpExpectedStatus !== undefined;
+      if (httpFieldPresent && existing.type !== "http") {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: {
+              fieldErrors: { httpMethod: ["http fields are only valid for http monitors"] },
+            },
+          },
+          400,
+        );
+      }
+      // GET/HEAD never carry a body: check against the EFFECTIVE method
+      // (patched method when present, else the stored one)
+      if (
+        body.data.httpBody != null &&
+        ["GET", "HEAD"].includes(body.data.httpMethod ?? existing.httpMethod ?? "GET")
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: {
+              fieldErrors: {
+                httpBody: ["a request body is not allowed for GET/HEAD requests"],
+              },
+            },
+          },
+          400,
+        );
+      }
+      if (
+        (body.data.dnsRecordType != null || body.data.dnsExpectedValue != null) &&
+        existing.type !== "dns"
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: { fieldErrors: { dnsRecordType: ["dns fields are only valid for dns monitors"] } },
+          },
+          400,
+        );
+      }
+    }
+    // same pattern for the push-only grace period
+    if (body.data.graceSeconds != null) {
+      const existing = await repos.getMonitor(id, c.get("workspaceId"));
+      if (!existing) return c.json({ error: "not_found" }, 404);
+      if (existing.type !== "push") {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: {
+              fieldErrors: { graceSeconds: ["graceSeconds is only valid for push monitors"] },
+            },
+          },
+          400,
+        );
+      }
+    }
+    if (
+      body.data.notificationChannelIds?.length &&
+      !(await repos.ownsNotificationChannels(c.get("workspaceId"), body.data.notificationChannelIds))
+    ) {
+      return c.json({ error: "channel_not_owned" }, 403);
+    }
+    const { notificationChannelIds, ...patch } = body.data;
+    const updated = await repos.updateMonitor(id, c.get("workspaceId"), patch);
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    // present (even empty) = replace the channel selection
+    if (notificationChannelIds !== undefined) {
+      await repos.setMonitorNotificationChannels(id, notificationChannelIds);
+    }
+    // pause/resume get their own actions; other patches are generic updates
+    let action = "monitor.updated";
+    if (body.data.status === "paused") action = "monitor.paused";
+    else if (body.data.status !== undefined && existing?.status === "paused") action = "monitor.resumed";
+    await audit(c, repos, action, { type: "monitor", id: updated.id }, { name: updated.name });
+    return c.json(await withChannelIds(updated, repos));
+  });
+
+  monitorRoutes.delete("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    // name is fetched for the audit trail before the row disappears
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const deleted = await repos.deleteMonitor(id, c.get("workspaceId"));
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "monitor.deleted", { type: "monitor", id }, { name: monitor.name });
+    return c.json({ deleted: true });
+  });
+
+  // ---- monitor incidents: acknowledge + notes ----
+
+  // ---- maintenance windows ----
+
+  app.get("/v1/maintenance-windows", async (c) => {
+    return c.json(await repos.listMaintenanceWindows(c.get("workspaceId")));
+  });
+
+  app.post("/v1/maintenance-windows", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = createMaintenanceWindowSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    if (body.data.monitorIds?.length && !(await repos.ownsMonitors(c.get("workspaceId"), body.data.monitorIds))) {
+      return c.json({ error: "monitor_not_owned" }, 403);
+    }
+    const win = await repos.insertMaintenanceWindow({
+      workspaceId: c.get("workspaceId"),
+      name: body.data.name,
+      startsAt: body.data.startsAt,
+      endsAt: body.data.endsAt,
+      recurrence: body.data.recurrence,
+      monitorIds: body.data.monitorIds ?? null,
+    });
+    await audit(c, repos, "maintenance.created", { type: "maintenance_window", id: win.id }, {
+      name: win.name,
+      recurrence: win.recurrence,
+    });
+    await notify(c, repos, {
+      type: "maintenance.created",
+      title: `Maintenance scheduled: ${win.name}`,
+      body: `Maintenance window "${win.name}" was scheduled by a workspace admin.`,
+      link: "/maintenance",
+    });
+    return c.json(win, 201);
+  });
+
+  app.patch("/v1/maintenance-windows/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getMaintenanceWindow(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const body = updateMaintenanceWindowSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    // cross-field validation runs against the merged window
+    const merged = {
+      name: body.data.name ?? existing.name,
+      startsAt: body.data.startsAt ? new Date(body.data.startsAt) : existing.startsAt,
+      endsAt: body.data.endsAt ? new Date(body.data.endsAt) : existing.endsAt,
+      recurrence: body.data.recurrence ?? existing.recurrence,
+      monitorIds: body.data.monitorIds !== undefined ? body.data.monitorIds : existing.monitorIds,
+    };
+    if (merged.endsAt.getTime() <= merged.startsAt.getTime()) {
+      return c.json(
+        { error: "invalid_body", details: { fieldErrors: { endsAt: ["endsAt must be after startsAt"] } } },
+        400,
+      );
+    }
+    if (merged.recurrence === "weekly" && merged.endsAt.getTime() - merged.startsAt.getTime() >= 604_800_000) {
+      return c.json(
+        { error: "invalid_body", details: { fieldErrors: { endsAt: ["a weekly window must be shorter than 7 days"] } } },
+        400,
+      );
+    }
+    if (merged.monitorIds?.length && !(await repos.ownsMonitors(c.get("workspaceId"), merged.monitorIds))) {
+      return c.json({ error: "monitor_not_owned" }, 403);
+    }
+    const updated = await repos.updateMaintenanceWindow(id, c.get("workspaceId"), merged);
+    await audit(c, repos, "maintenance.updated", { type: "maintenance_window", id }, { name: merged.name });
+    return c.json(updated);
+  });
+
+  app.delete("/v1/maintenance-windows/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    // name is fetched for the audit trail before the row disappears
+    const existing = await repos.getMaintenanceWindow(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const deleted = await repos.deleteMaintenanceWindow(id, c.get("workspaceId"));
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "maintenance.deleted", { type: "maintenance_window", id }, { name: existing.name });
+    return c.json({ deleted: true });
+  });
+
+  // ---- notification channels ----
+
+  app.get("/v1/notification-channels", async (c) => {
+    const channels = await repos.listNotificationChannels(c.get("workspaceId"));
+    // monitor usage counts power the delete warning in the dashboard
+    return c.json(
+      await Promise.all(
+        channels.map(async (channel) => ({
+          ...channel,
+          monitorCount: await repos.countChannelMonitors(channel.id),
+        })),
+      ),
+    );
+  });
+
+  app.post("/v1/notification-channels", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = createNotificationChannelSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const channel = await repos.insertNotificationChannel({
+      workspaceId: c.get("workspaceId"),
+      name: body.data.name,
+      type: body.data.type,
+      slackWebhookUrl: body.data.slackWebhookUrl ?? null,
+      telegramChatId: body.data.telegramChatId ?? null,
+      emailTo: body.data.emailTo ?? null,
+      webhookUrl: body.data.webhookUrl ?? null,
+      webhookSecret: body.data.webhookSecret ?? null,
+      discordWebhookUrl: body.data.discordWebhookUrl ?? null,
+      notifyOn: body.data.notifyOn,
+    });
+    return c.json({ ...channel, monitorCount: 0 }, 201);
+  });
+
+  const channelRoutes = new Hono<AppEnv>();
+
+  channelRoutes.patch("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getNotificationChannel(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const body = updateNotificationChannelSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    // Merge with the stored channel, then re-run the full per-type config
+    // validation (type is immutable — same pattern as monitor keyword checks).
+    const merged = {
+      name: body.data.name ?? existing.name,
+      type: existing.type,
+      slackWebhookUrl: body.data.slackWebhookUrl !== undefined ? body.data.slackWebhookUrl : existing.slackWebhookUrl,
+      telegramChatId: body.data.telegramChatId !== undefined ? body.data.telegramChatId : existing.telegramChatId,
+      emailTo: body.data.emailTo !== undefined ? body.data.emailTo : existing.emailTo,
+      webhookUrl: body.data.webhookUrl !== undefined ? body.data.webhookUrl : existing.webhookUrl,
+      webhookSecret: body.data.webhookSecret !== undefined ? body.data.webhookSecret : existing.webhookSecret,
+      discordWebhookUrl:
+        body.data.discordWebhookUrl !== undefined ? body.data.discordWebhookUrl : existing.discordWebhookUrl,
+      notifyOn: body.data.notifyOn ?? existing.notifyOn,
+    };
+    const validated = createNotificationChannelSchema.safeParse(merged);
+    if (!validated.success) {
+      return c.json({ error: "invalid_body", details: validated.error.flatten() }, 400);
+    }
+    const updated = await repos.updateNotificationChannel(id, c.get("workspaceId"), {
+      name: validated.data.name,
+      slackWebhookUrl: validated.data.slackWebhookUrl ?? null,
+      telegramChatId: validated.data.telegramChatId ?? null,
+      emailTo: validated.data.emailTo ?? null,
+      webhookUrl: validated.data.webhookUrl ?? null,
+      webhookSecret: validated.data.webhookSecret ?? null,
+      discordWebhookUrl: validated.data.discordWebhookUrl ?? null,
+      notifyOn: validated.data.notifyOn,
+    });
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    return c.json({ ...updated, monitorCount: await repos.countChannelMonitors(id) });
+  });
+
+  channelRoutes.delete("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const deleted = await repos.deleteNotificationChannel(id, c.get("workspaceId"));
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    return c.json({ deleted: true });
+  });
+
+  channelRoutes.post("/test", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const channel = await repos.getNotificationChannel(id, c.get("workspaceId"));
+    if (!channel) return c.json({ error: "not_found" }, 404);
+    const result = await testSender(channel);
+    // Configuration errors (e.g. no TELEGRAM_BOT_TOKEN / SMTP on the server)
+    // are 503 with the error key; the UI renders it verbatim.
+    if (!result.ok) {
+      const status = result.error === "telegram_not_configured" || result.error === "smtp_not_configured" ? 503 : 502;
+      return c.json({ ok: false, error: result.error ?? "delivery_failed" }, status);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.route("/v1/notification-channels/:id", channelRoutes);
+
+  // ---- status pages ----
+  const incidentRoutes = new Hono<AppEnv>();
+
+  // Idempotent: acknowledging an already-acknowledged incident keeps the
+  // original acknowledgedAt/by and returns 200 with the current state.
+  incidentRoutes.post("/:incidentId/acknowledge", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const incidentId = c.req.param("incidentId");
+    if (!id || !incidentId) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const incident = await repos.acknowledgeIncident(monitor.id, incidentId, c.get("userId"));
+    if (!incident) return c.json({ error: "not_found" }, 404);
+    return c.json(incident);
+  });
+
+  incidentRoutes.patch("/:incidentId", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const incidentId = c.req.param("incidentId");
+    if (!id || !incidentId) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const body = updateIncidentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const updated = await repos.updateIncidentNotes(monitor.id, incidentId, body.data.notes);
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    return c.json(updated);
+  });
+
+  /** GET …/updates — timeline, newest first. Readable by every role. */
+  incidentRoutes.get("/:incidentId/updates", async (c) => {
+    const id = c.req.param("id");
+    const incidentId = c.req.param("incidentId");
+    if (!id || !incidentId) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const incident = await repos.getIncident(monitor.id, incidentId);
+    if (!incident) return c.json({ error: "not_found" }, 404);
+    return c.json(await repos.listIncidentUpdates(incidentId));
+  });
+
+  /** POST …/updates — append a timeline update (statuspage-style comms). */
+  incidentRoutes.post("/:incidentId/updates", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const incidentId = c.req.param("incidentId");
+    if (!id || !incidentId) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const incident = await repos.getIncident(monitor.id, incidentId);
+    if (!incident) return c.json({ error: "not_found" }, 404);
+    const body = createIncidentUpdateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const update = await repos.insertIncidentUpdate({
+      incidentId,
+      userId: c.get("userId"),
+      status: body.data.status,
+      message: body.data.message,
+    });
+    await audit(c, repos, "incident.update_added", { type: "incident", id: incidentId }, { status: body.data.status });
+    return c.json(update, 201);
+  });
+
+  monitorRoutes.route("/incidents", incidentRoutes);
+
+  app.route("/v1/monitors/:id", monitorRoutes);
+
+  // ---- public: heartbeat (push) endpoint — authless, token in the URL ----
+
+  // uuid guard: the lookup hits a uuid column — a malformed token must 404,
+  // not blow up the driver with an invalid-input error (no enumeration hints).
+  const PUSH_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  /**
+   * Heartbeat from the monitored job itself (dead-man's switch). Records an ok
+   * check (responseTimeMs null; optional operator note via ?msg=) and stamps
+   * last_pushed_at. Deliberately does NOT touch status/incidents: the worker's
+   * expiry evaluation (claimLatePushMonitors) picks the fresh heartbeat up on
+   * the next tick and closes any open incident through the same notification
+   * path as every other monitor type. Unknown tokens 404 with the generic body.
+   */
+  app.on(["GET", "POST"], "/v1/push/:token", async (c) => {
+    const token = c.req.param("token") ?? "";
+    if (!PUSH_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const monitor = await repos.getMonitorByPushToken(token);
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const msg = c.req.query("msg");
+    await repos.recordPushPing(monitor.id, msg ? msg.slice(0, 500) : null);
+    // status as of this ping; the worker applies transitions asynchronously
+    return c.json({ ok: true, status: monitor.status, lastPushedAt: new Date().toISOString() });
+  });
+
+  // ---- status pages ----
+
+  app.post("/v1/status-pages", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = createStatusPageSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+
+    const slug = body.data.slug ?? (await generateUniqueSlug(repos, body.data.name));
+    const existing = await repos.getStatusPageBySlug(slug);
+    if (existing) return c.json({ error: "slug_taken" }, 409);
+
+    if (!(await repos.ownsMonitors(c.get("workspaceId"), body.data.monitorIds))) {
+      return c.json({ error: "monitor_not_owned" }, 403);
+    }
+
+    const page = await repos.insertStatusPage({
+      workspaceId: c.get("workspaceId"),
+      createdBy: c.get("userId"),
+      slug,
+      name: body.data.name,
+    });
+    await repos.setStatusPageMonitors(page.id, body.data.monitorIds);
+    await audit(c, repos, "status_page.created", { type: "status_page", id: page.id }, {
+      name: page.name,
+      slug: page.slug,
+    });
+    return c.json({ ...page, monitorIds: body.data.monitorIds }, 201);
+  });
+
+  app.get("/v1/status-pages", async (c) => {
+    const pages = await repos.listStatusPages(c.get("workspaceId"));
+    return c.json(
+      await Promise.all(
+        pages.map(async (page) => ({
+          ...page,
+          monitorIds: await repos.listStatusPageMonitorIds(page.id),
+          groups: await repos.listStatusPageGroups(page.id),
+        })),
+      ),
+    );
+  });
+
+  app.get("/v1/status-pages/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+    return c.json({
+      ...page,
+      monitorIds: await repos.listStatusPageMonitorIds(page.id),
+      groups: await repos.listStatusPageGroups(page.id),
+    });
+  });
+
+  app.delete("/v1/status-pages/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    await repos.deleteStatusPage(id, c.get("workspaceId"));
+    await audit(c, repos, "status_page.deleted", { type: "status_page", id }, {
+      name: page.name,
+      slug: page.slug,
+    });
+    return c.json({ deleted: true });
+  });
+
+  app.patch("/v1/status-pages/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const body = updateStatusPageSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    // Validate component-group assignments before any write: each monitor must
+    // be on the page after the monitorIds update (when present) and each
+    // groupId must be a group of this page (null = ungroup).
+    const assignments = body.data.assignments;
+    if (assignments) {
+      const pageMonitorIds = body.data.monitorIds ?? (await repos.listStatusPageMonitorIds(id));
+      const onPage = new Set(pageMonitorIds);
+      const groupIds = new Set((await repos.listStatusPageGroups(id)).map((g) => g.id));
+      if (assignments.some((a) => !onPage.has(a.monitorId))) {
+        return c.json({ error: "monitor_not_on_page" }, 400);
+      }
+      if (assignments.some((a) => a.groupId !== null && !groupIds.has(a.groupId))) {
+        return c.json({ error: "group_not_found" }, 400);
+      }
+    }
+
+    // Shared ordering: one sequence covers groups and monitors, so a group can
+    // sit between loose monitors on the public page. Validated up front so a
+    // bad payload never leaves a half-applied save; written after the monitors
+    // because setStatusPageMonitors rewrites their positions in one go.
+    let orderPlan: { monitorPositions: Map<string, number>; groupPositions: Map<string, number> } | null = null;
+    if (body.data.order) {
+      const pageMonitorIds = body.data.monitorIds ?? (await repos.listStatusPageMonitorIds(id));
+      const pageGroups = await repos.listStatusPageGroups(id);
+      const groupIds = new Set(pageGroups.map((g) => g.id));
+      const onPage = new Set(pageMonitorIds);
+      const seen = new Set<string>();
+      for (const itemId of body.data.order) {
+        if (!onPage.has(itemId) && !groupIds.has(itemId)) return c.json({ error: "invalid_order" }, 400);
+        if (seen.has(itemId)) return c.json({ error: "invalid_order" }, 400);
+        seen.add(itemId);
+      }
+
+      const orderedIds = [...body.data.order];
+      const ensure = (ids: string[]) => {
+        for (const itemId of ids) {
+          if (!seen.has(itemId)) {
+            seen.add(itemId);
+            orderedIds.push(itemId);
+          }
+        }
+      };
+      // grouped monitors follow their group so member order survives the save
+      const groupOf = new Map((await repos.listStatusPageMonitors(id)).map((r) => [r.monitorId, r.groupId]));
+      for (const a of assignments ?? []) groupOf.set(a.monitorId, a.groupId);
+      for (const groupId of pageGroups.map((g) => g.id)) {
+        ensure(pageMonitorIds.filter((monitorId) => groupOf.get(monitorId) === groupId));
+      }
+      ensure(pageMonitorIds);
+      ensure(pageGroups.map((g) => g.id));
+
+      const monitorPositions = new Map<string, number>();
+      const groupPositions = new Map<string, number>();
+      orderedIds.forEach((itemId, index) => {
+        if (groupIds.has(itemId)) groupPositions.set(itemId, index);
+        else monitorPositions.set(itemId, index);
+      });
+      orderPlan = { monitorPositions, groupPositions };
+    }
+
+    if (body.data.monitorIds) {
+      if (!(await repos.ownsMonitors(c.get("workspaceId"), body.data.monitorIds))) {
+        return c.json({ error: "monitor_not_owned" }, 403);
+      }
+      // Assignments ride the same save: join rows are (re)inserted with their
+      // component group and display position in one write.
+      await repos.setStatusPageMonitors(id, body.data.monitorIds, assignments);
+    }
+    if (assignments && !body.data.monitorIds) {
+      await repos.assignStatusPageMonitors(id, assignments);
+    }
+    if (orderPlan) {
+      await repos.setStatusPageItemPositions(id, orderPlan.monitorPositions, orderPlan.groupPositions);
+    }
+
+    const { monitorIds: _monitorIds, assignments: _assignments, order: _order, ...branding } = body.data;
+    const updated = await repos.updateStatusPage(id, c.get("workspaceId"), branding);
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "status_page.updated", { type: "status_page", id }, {
+      name: updated.name,
+      changes: body.data.monitorIds ? [...Object.keys(branding), "monitorIds"] : Object.keys(branding),
+    });
+    return c.json({
+      ...updated,
+      monitorIds: await repos.listStatusPageMonitorIds(id),
+      groups: await repos.listStatusPageGroups(id),
+    });
+  });
+
+  // ---- status page logo (branding) ----
+
+  app.post("/v1/status-pages/:id/logo", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    if (!storage) return c.json({ error: "storage_not_configured" }, 503);
+
+    const body = await c.req.parseBody().catch(() => null);
+    const file = body?.file;
+    if (!(file instanceof File)) {
+      return c.json({ error: "invalid_file" }, 400);
+    }
+    if (file.size === 0 || file.size > LOGO_MAX_BYTES) {
+      return c.json({ error: "file_too_large" }, 413);
+    }
+
+    const key = logoKey(id, file.type || "application/octet-stream");
+    if (!key) {
+      return c.json({ error: "unsupported_file_type" }, 400);
+    }
+
+    const previousKey = page.logoUrl ? keyFromUrl(deps.r2Config ?? null, page.logoUrl) : null;
+    await storage.put(key, new Uint8Array(await file.arrayBuffer()), file.type);
+    if (previousKey && previousKey !== key) {
+      await storage.delete(previousKey).catch(() => undefined); // best effort cleanup
+    }
+
+    const logoUrl = publicUrlFor(deps.r2Config ?? null, key);
+    const updated = await repos.updateStatusPage(id, c.get("workspaceId"), { logoUrl });
+    return c.json({ logoUrl: updated?.logoUrl ?? logoUrl }, 201);
+  });
+
+  app.delete("/v1/status-pages/:id/logo", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const previousKey = page.logoUrl ? keyFromUrl(deps.r2Config ?? null, page.logoUrl) : null;
+    if (previousKey && storage) {
+      await storage.delete(previousKey).catch(() => undefined);
+    }
+    await repos.updateStatusPage(id, c.get("workspaceId"), { logoUrl: null });
+    return c.json({ deleted: true });
+  });
+
+  // ---- custom domains for status pages ----
+
+  const domainRoutes = new Hono<AppEnv>();
+
+  domainRoutes.get("/", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+    return c.json(await repos.listDomains(id));
+  });
+
+  domainRoutes.post("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const body = createStatusPageDomainSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const normalized = normalizeDomain(body.data.domain);
+    if (!normalized) {
+      return c.json({ error: "invalid_domain" }, 400);
+    }
+
+    const existingByHost = await repos.getDomainByHost(normalized);
+    if (existingByHost) {
+      return c.json({ error: "domain_in_use" }, 409);
+    }
+    const existing = (await repos.listDomains(id)).find((d) => d.domain === normalized);
+    if (existing) {
+      return c.json({ error: "domain_already_added" }, 409);
+    }
+
+    const domain = await repos.insertDomain({
+      statusPageId: id,
+      domain: normalized,
+      verificationToken: generateVerificationToken(),
+    });
+    return c.json(domain, 201);
+  });
+
+  domainRoutes.post("/:domainId/verify", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const domainId = c.req.param("domainId");
+    if (!id || !domainId) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const domain = await repos.getDomainById(domainId);
+    if (!domain || domain.statusPageId !== id) return c.json({ error: "not_found" }, 404);
+
+    const result = await checkDomainOwnership(domain.domain, domain.verificationToken, deps.dnsResolver ?? defaultResolver);
+    await repos.updateDomainVerification(domainId, {
+      status: result.verified ? "verified" : "failed",
+      lastError: result.error,
+      verifiedAt: result.verified ? new Date() : null,
+    });
+    return c.json({ verified: result.verified, error: result.error });
+  });
+
+  domainRoutes.delete("/:domainId", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const domainId = c.req.param("domainId");
+    if (!id || !domainId) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+    const deleted = await repos.deleteDomain(domainId, id);
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    return c.json({ deleted: true });
+  });
+
+  app.route("/v1/status-pages/:id/domains", domainRoutes);
+
+  // ---- component groups for status pages ----
+
+  const groupRoutes = new Hono<AppEnv>();
+
+  groupRoutes.get("/", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+    return c.json(await repos.listStatusPageGroups(id));
+  });
+
+  groupRoutes.post("/", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const body = createStatusPageGroupSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+
+    // append at the very end: one past the highest group/monitor position
+    const [existing, pageMonitors] = await Promise.all([
+      repos.listStatusPageGroups(id),
+      repos.listStatusPageMonitors(id),
+    ]);
+    const highest = Math.max(-1, ...existing.map((g) => g.position), ...pageMonitors.map((m) => m.position));
+    const position = highest + 1;
+    const group = await repos.insertStatusPageGroup({ statusPageId: id, name: body.data.name, position });
+    await audit(c, repos, "status_page_group.created", { type: "status_page_group", id: group.id }, {
+      name: group.name,
+      statusPageId: id,
+    });
+    return c.json(group, 201);
+  });
+
+  // full permutation reorder — must come before /:groupId matching
+  groupRoutes.post("/reorder", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const body = reorderStatusPageGroupsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+
+    const existing = await repos.listStatusPageGroups(id);
+    const byId = new Map(existing.map((g) => [g.id, g]));
+    const unique = new Set(body.data.groupIds);
+    // must be a full permutation: every group exactly once
+    if (
+      body.data.groupIds.length !== existing.length ||
+      unique.size !== body.data.groupIds.length ||
+      !body.data.groupIds.every((gid) => byId.has(gid))
+    ) {
+      return c.json({ error: "group_ids_must_be_permutation" }, 400);
+    }
+
+    await repos.reorderStatusPageGroups(id, body.data.groupIds);
+    await audit(c, repos, "status_page_group.reordered", { type: "status_page", id }, {
+      count: body.data.groupIds.length,
+    });
+    return c.json({ ok: true });
+  });
+
+  groupRoutes.patch("/:groupId", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const groupId = c.req.param("groupId");
+    if (!id || !groupId) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const body = updateStatusPageGroupSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+
+    const updated = await repos.updateStatusPageGroup(id, groupId, { name: body.data.name! });
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "status_page_group.updated", { type: "status_page_group", id: groupId }, {
+      name: updated.name,
+      changes: Object.keys(body.data),
+    });
+    return c.json(updated);
+  });
+
+  groupRoutes.delete("/:groupId", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    const groupId = c.req.param("groupId");
+    if (!id || !groupId) return c.json({ error: "invalid_id" }, 400);
+    const page = await repos.getStatusPageById(id);
+    if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
+
+    const deleted = await repos.deleteStatusPageGroup(id, groupId);
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "status_page_group.deleted", { type: "status_page_group", id: groupId }, {
+      statusPageId: id,
+    });
+    return c.json({ deleted: true });
+  });
+
+  app.route("/v1/status-pages/:id/groups", groupRoutes);
+
+  // ---- public: status page by slug + custom host lookup (no auth) ----
+
+  app.get("/v1/public/status-pages/:slug", async (c) => {
+    const slug = c.req.param("slug");
+    if (!slug) return c.json({ error: "invalid_slug" }, 400);
+    const page = await repos.getStatusPageBySlug(slug);
+    if (!page) return c.json({ error: "not_found" }, 404);
+
+    const rows = await repos.listStatusPageMonitors(page.id);
+    const monitorIds = rows.map((r) => r.monitorId);
+    const monitorsStatus = await Promise.all(monitorIds.map((id) => publicStatus(id)));
+    // upcoming maintenance occurrences (weekly templates projected forward);
+    // empty when the workspace toggle is off
+    const upcomingMaintenance = page.showUpcomingMaintenance
+      ? await repos.listUpcomingMaintenance(page.workspaceId, monitorIds)
+      : [];
+    const groups = await repos.listStatusPageGroups(page.id);
+
+    return c.json({
+      slug: page.slug,
+      name: page.name,
+      // branding is optional — the statuspage app falls back to defaults
+      logoUrl: page.logoUrl,
+      accentColor: page.accentColor,
+      backgroundColor: page.backgroundColor,
+      // announcement banner (null = hidden)
+      announcement: page.announcement,
+      showUpcomingMaintenance: page.showUpcomingMaintenance,
+      upcomingMaintenance,
+      monitors: monitorsStatus.map((m, i) => ({
+        ...m,
+        groupId: rows[i]?.groupId ?? null,
+        position: rows[i]?.position ?? i,
+      })),
+      // component groups in display order; members in page order. Positions
+      // share one sequence with the monitors so the two can interleave.
+      groups: groups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        position: g.position,
+        monitorIds: rows
+          .map((r, i) => (r.groupId === g.id ? monitorIds[i] : null))
+          .filter((mid): mid is string => mid !== null),
+      })),
+    });
+  });
+
+  /**
+   * Public history endpoint: 90 days of daily uptime per monitor plus
+   * paginated incidents (newest first). Authless, like the status endpoint.
+   */
+  app.get("/v1/public/status-pages/:slug/history", async (c) => {
+    const slug = c.req.param("slug");
+    if (!slug) return c.json({ error: "invalid_slug" }, 400);
+
+    const pageParam = Number(c.req.query("page") ?? "1");
+    if (!Number.isInteger(pageParam) || pageParam < 1 || pageParam > 10_000) {
+      return c.json({ error: "invalid_page" }, 400);
+    }
+
+    const page = await repos.getStatusPageBySlug(slug);
+    if (!page) return c.json({ error: "not_found" }, 404);
+
+    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
+    const [monitors, incidentPage] = await Promise.all([
+      Promise.all(
+        monitorIds.map(async (id) => {
+          const { name, daily } = await repos.getMonitorDailyUptime(id, HISTORY_DAYS);
+          const withData = daily.filter((d) => d.total > 0);
+          const total = withData.reduce((sum, d) => sum + d.total, 0);
+          const ok = withData.reduce((sum, d) => sum + d.ok, 0);
+          return {
+            id,
+            name,
+            daily,
+            uptime90d: total > 0 ? Math.round((ok / total) * 1000) / 10 : null,
+          };
+        }),
+      ),
+      repos.listPublicIncidents(monitorIds, HISTORY_PAGE_SIZE, (pageParam - 1) * HISTORY_PAGE_SIZE),
+    ]);
+
+    return c.json({
+      slug: page.slug,
+      name: page.name,
+      monitors,
+      incidents: {
+        items: incidentPage.incidents,
+        page: pageParam,
+        pageSize: HISTORY_PAGE_SIZE,
+        hasMore: incidentPage.hasMore,
+      },
+    });
+  });
+
+  /**
+   * Public RSS 2.0 feed: the 30 most recent incidents (open + resolved) of a
+   * status page. Authless. 404 (JSON) for unknown slugs.
+   */
+  app.get("/v1/public/status-pages/:slug/feed", async (c) => {
+    const slug = c.req.param("slug");
+    if (!slug) return c.json({ error: "invalid_slug" }, 400);
+
+    const page = await repos.getStatusPageBySlug(slug);
+    if (!page) return c.json({ error: "not_found" }, 404);
+
+    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
+    const { incidents } = await repos.listPublicIncidents(monitorIds, FEED_LIMIT, 0);
+
+    const xml = buildStatusFeedRss({
+      pageName: page.name,
+      slug: page.slug,
+      publicUrlBase: deps.statuspagePublicUrl ?? null,
+      incidents,
+    });
+    return new Response(xml, {
+      headers: { "content-type": "application/rss+xml; charset=utf-8" },
+    });
+  });
+
+  /**
+   * Public embeddable SVG status badge. Authless. Plain-text 404 for unknown
+   * slugs (image context — no JSON). Query: ?style=flat|flat-square|plastic
+   * and ?uptime=24h|7d|90d. Cached 5 minutes at the edge/browser.
+   */
+  app.get("/v1/public/status-pages/:slug/badge.svg", async (c) => {
+    const slug = c.req.param("slug");
+    const page = slug ? await repos.getStatusPageBySlug(slug) : null;
+    if (!page) {
+      return new Response("Not found", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
+    const monitorsStatus = await Promise.all(monitorIds.map((id) => publicStatus(id)));
+
+    const uptimeWindow = parseBadgeUptime(c.req.query("uptime"));
+    let uptime: BadgeUptime | null = null;
+    if (uptimeWindow === "24h") {
+      const percent = averageUptime(monitorsStatus.map((m) => m.uptime24h));
+      if (percent !== null) uptime = { window: "24h", percent };
+    } else if (uptimeWindow) {
+      const percent = await badgeUptimePercent(repos, monitorIds, uptimeWindow);
+      if (percent !== null) uptime = { window: uptimeWindow, percent };
+    }
+
+    const svg = buildStatusBadgeSvg({
+      style: parseBadgeStyle(c.req.query("style")),
+      pageName: page.name,
+      status: aggregateBadgeStatus(monitorsStatus),
+      accentColor: page.accentColor,
+      uptime,
+    });
+    return new Response(svg, {
+      headers: {
+        "content-type": "image/svg+xml; charset=utf-8",
+        "cache-control": "public, max-age=300",
+      },
+    });
+  });
+
+  // public logo/file proxy for private R2 buckets (used when R2_PUBLIC_BASE_URL is unset)
+  app.get("/v1/public/files/*", async (c) => {
+    if (!storage) return c.json({ error: "not_found" }, 404);
+    const path = c.req.path.slice("/v1/public/files/".length);
+    if (!path.startsWith("status-pages/") || path.includes("..")) {
+      return c.json({ error: "not_found" }, 404);
+    }
+    const object = await storage.get(path).catch(() => null);
+    if (!object) return c.json({ error: "not_found" }, 404);
+    const headers = new Headers({ "cache-control": "public, max-age=3600" });
+    if (object.contentType) headers.set("content-type", object.contentType);
+    return new Response(object.body as ReadableStream, { headers });
+  });
+
+  app.get("/v1/public/domains/:host", async (c) => {
+    const host = normalizeDomain(c.req.param("host") ?? "");
+    if (!host) return c.json({ error: "invalid_host" }, 400);
+    const domain = await repos.getDomainByHost(host);
+    if (!domain) return c.json({ error: "not_found" }, 404);
+    const page = await repos.getStatusPageById(domain.statusPageId);
+    if (!page) return c.json({ error: "not_found" }, 404);
+    return c.json({ slug: page.slug, name: page.name });
+  });
+
+  // ---- public subscriptions (double opt-in, authless) ----
+
+  /** Uuid shape guard for subscription token URLs (same shape as PUSH_TOKEN_RE). */
+  const SUBSCRIBER_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  app.post("/v1/public/status-pages/:slug/subscribe", async (c) => {
+    const ip =
+      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
+    if (!subscribeLimiter.allow(ip)) {
+      routeLogger.warn({ ip }, "subscribe rate limited");
+      return c.json({ error: "rate_limited" }, 429);
+    }
+    const body = subscribeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "invalid_body" }, 400);
+    const page = await repos.getStatusPageBySlug(c.req.param("slug") ?? "");
+    if (!page) return c.json({ error: "not_found" }, 404);
+    const token = crypto.randomUUID();
+    await repos.upsertSubscriber({ statusPageId: page.id, email: body.data.email, token });
+    const base = deps.statuspagePublicUrl ?? null;
+    const confirmUrl = subscriptionUrl(base, token, "confirm");
+    if (confirmUrl) {
+      // base is set (confirmUrl built from it) → both URLs are absolute strings
+      const unsubscribeUrl = subscriptionUrl(base, token, "unsubscribe") as string;
+      const message = subscribeEmailMessage({
+        pageName: page.name,
+        pageUrl: publicPageUrl(base, page.slug),
+        confirmUrl,
+        unsubscribeUrl,
+      });
+      const sent = await sendSubscriptionConfirmation(deps.mailer ?? null, body.data.email, message);
+      if (!sent && deps.mailer) routeLogger.warn({ ip, slug: page.slug }, "subscriber confirmation e-mail failed to send");
+    }
+    // Generic response: identical whether the e-mail is new, already
+    // subscribed, or unconfirmed — never reveal subscription state.
+    return c.json({ ok: true }, 202);
+  });
+
+  app.get("/v1/public/subscriptions/:token/confirm", async (c) => {
+    const token = c.req.param("token") ?? "";
+    if (!SUBSCRIBER_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const result = await repos.confirmSubscriberByToken(token);
+    if (!result.subscriber) return c.json({ error: "not_found" }, 404);
+    return c.json({ ok: true, state: result.state });
+  });
+
+  app.post("/v1/public/subscriptions/:token/unsubscribe", async (c) => {
+    const token = c.req.param("token") ?? "";
+    if (!SUBSCRIBER_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const subscriber = await repos.unsubscribeSubscriberByToken(token);
+    if (!subscriber) return c.json({ error: "not_found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  // ---- notifications (in-app bell; own events only) ----
+
+  app.get("/v1/notifications", async (c) => {
+    const unread = c.req.query("unread") === "true";
+    const rawLimit = c.req.query("limit");
+    const parsedLimit = rawLimit ? Number(rawLimit) : Number.NaN;
+    const limit = Number.isFinite(parsedLimit) ? parsedLimit : undefined;
+    const beforeParam = c.req.query("before");
+    const before = beforeParam ? new Date(beforeParam) : undefined;
+    const { events, hasMore } = await repos.listUserEvents(c.get("userId"), {
+      unread,
+      limit,
+      before: before && !Number.isNaN(before.getTime()) ? before : undefined,
+    });
+    return c.json({ events, hasMore });
+  });
+
+  app.get("/v1/notifications/unread-count", async (c) => {
+    const count = await repos.countUnreadUserEvents(c.get("userId"));
+    return c.json({ count });
+  });
+
+  // register read-all BEFORE :id/read so the literal path isn't shadowed
+  app.post("/v1/notifications/read-all", async (c) => {
+    const count = await repos.markAllUserEventsRead(c.get("userId"));
+    return c.json({ ok: true, count });
+  });
+
+  app.post("/v1/notifications/:id/read", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const marked = await repos.markUserEventRead(id, c.get("userId"));
+    if (!marked) return c.json({ error: "not_found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  return app;
+}
+
+async function generateUniqueSlug(repos: Repos, name: string): Promise<string> {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "status";
+  for (let i = 0; i < 20; i++) {
+    const candidate = i === 0 ? base : `${base}-${i + 1}`;
+    if (!(await repos.getStatusPageBySlug(candidate))) return candidate;
+  }
+  return `${base}-${crypto.randomUUID().slice(0, 8)}`;
+}

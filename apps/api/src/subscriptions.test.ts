@@ -1,0 +1,234 @@
+/**
+ * Unit tests for the authless public subscription endpoints (double opt-in):
+ * generic 202 response, resubscribe renewal, throttling, confirm/unsubscribe
+ * states and 404s — all against fake repositories (no PostgreSQL locally).
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "./auth";
+import { createApp } from "./app";
+import type { Database } from "@staysgreen/db";
+import type { Repos } from "./repositories";
+
+const JWT_SECRET = "unit-test-secret-0123456789abcdef";
+const PAGE_ID = "44444444-4444-4444-4444-444444444444";
+const SUB_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const TOKEN = "b1b2b3b4-1111-2222-3333-444455556666";
+
+function makePage() {
+  return {
+    id: PAGE_ID,
+    userId: null,
+    workspaceId: "66666666-6666-6666-6666-666666666666",
+    slug: "status",
+    name: "Status",
+    logoUrl: null,
+    accentColor: null,
+    backgroundColor: null,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+  };
+}
+
+function makeSubscriber(overrides: Record<string, unknown> = {}) {
+  return {
+    id: SUB_ID,
+    statusPageId: PAGE_ID,
+    email: "reader@example.com",
+    token: TOKEN,
+    confirmedAt: null,
+    unsubscribedAt: null,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+function fakeRepos(overrides: Partial<Repos> = {}): Repos {
+  return {
+    ...({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(makePage()),
+      getStatusPageById: vi.fn().mockResolvedValue(null),
+      findSubscriberByEmail: vi.fn().mockResolvedValue(null),
+      upsertSubscriber: vi
+        .fn()
+        .mockImplementation((values: Record<string, unknown>) =>
+          Promise.resolve({ id: SUB_ID, ...values, confirmedAt: null, unsubscribedAt: null, createdAt: new Date() }) as never,
+        ),
+      confirmSubscriberByToken: vi
+        .fn()
+        .mockResolvedValue({ subscriber: makeSubscriber({ confirmedAt: new Date() }), state: "confirmed" }),
+      unsubscribeSubscriberByToken: vi.fn().mockResolvedValue(makeSubscriber({ unsubscribedAt: new Date() })),
+    } as unknown as Repos),
+    ...overrides,
+  } as Repos;
+}
+
+const fakeDb = { db: { execute: vi.fn().mockResolvedValue({}) }, pool: {} } as unknown as Database;
+
+function fakeMailer() {
+  return { send: vi.fn().mockResolvedValue(true) };
+}
+
+async function subscribe(app: ReturnType<typeof createApp>, email = "reader@example.com", slug = "status") {
+  return app.request(`/v1/public/status-pages/${slug}/subscribe`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+}
+
+describe("POST /v1/public/status-pages/:slug/subscribe", () => {
+  it("accepts a first-time subscription with the generic 202 body", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await subscribe(app);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(repos.upsertSubscriber).toHaveBeenCalledWith(
+      expect.objectContaining({ statusPageId: PAGE_ID, email: "reader@example.com", token: expect.any(String) }),
+    );
+  });
+
+  it("never reveals an already-subscribed e-mail (identical generic body)", async () => {
+    const repos = fakeRepos({
+      findSubscriberByEmail: vi.fn().mockResolvedValue(makeSubscriber({ confirmedAt: new Date() })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const fresh = await subscribe(app);
+    const duplicate = await subscribe(app);
+    expect(fresh.status).toBe(202);
+    expect(duplicate.status).toBe(202);
+    expect(await fresh.json()).toEqual(await duplicate.json());
+  });
+
+  it("resubscribes via the upsert (token rotation + confirmation re-send)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    await subscribe(app, "reader@example.com");
+    await subscribe(app, "reader@example.com");
+    expect(repos.upsertSubscriber).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends a confirmation e-mail with confirm + unsubscribe links", async () => {
+    const mailer = fakeMailer();
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos(),
+      mailer: mailer as never,
+      statuspagePublicUrl: "https://status.example.com/",
+    });
+    await subscribe(app);
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+    const [to, subject, , html] = mailer.send.mock.calls[0] as unknown as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    expect(to).toBe("reader@example.com");
+    expect(subject).toContain("Confirm your subscription");
+    const text = (mailer.send.mock.calls[0] as unknown as string[])[2];
+    expect(text).toContain("https://status.example.com/confirm/");
+    expect(text).toContain("https://status.example.com/unsubscribe/");
+    expect(text).not.toContain("undefined");
+    expect(html).toContain("https://status.example.com/confirm/");
+  });
+
+  it("still accepts subscriptions without a mailer (self-host, no SMTP)", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), mailer: null });
+    const res = await subscribe(app);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("404s for an unknown page and 400s for an invalid body", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ getStatusPageBySlug: vi.fn().mockResolvedValue(null) }),
+    });
+    expect((await subscribe(app, "reader@example.com", "nope")).status).toBe(404);
+
+    const app2 = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const bad = await app2.request("/v1/public/status-pages/status/subscribe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "not-an-email" }),
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it("throttles per IP (429 rate_limited with a pino warn)", async () => {
+    const allow = vi.fn();
+    allow.mockReturnValueOnce(true).mockReturnValue(false);
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), rateLimiter: { allow } });
+    const first = await subscribe(app);
+    expect(first.status).toBe(202);
+    const second = await subscribe(app);
+    expect(second.status).toBe(429);
+    expect(await second.json()).toEqual({ error: "rate_limited" });
+  });
+});
+
+describe("GET /v1/public/subscriptions/:token/confirm", () => {
+  function confirmApp(state: "confirmed" | "already_confirmed" | "unsubscribed") {
+    const subscriber = makeSubscriber({
+      confirmedAt:
+        state === "confirmed" ? new Date() : state === "already_confirmed" ? new Date("2026-01-02T00:00:00Z") : null,
+      unsubscribedAt: state === "unsubscribed" ? new Date() : null,
+    });
+    return createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ confirmSubscriberByToken: vi.fn().mockResolvedValue({ subscriber, state }) }),
+    });
+  }
+
+  it("fresh confirmation returns 200 { ok, state: confirmed }", async () => {
+    const res = await confirmApp("confirmed").request(`/v1/public/subscriptions/${TOKEN}/confirm`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, state: "confirmed" });
+  });
+
+  it("repeat confirmation is idempotent (already_confirmed)", async () => {
+    const res = await confirmApp("already_confirmed").request(`/v1/public/subscriptions/${TOKEN}/confirm`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, state: "already_confirmed" });
+  });
+
+  it("a token whose row unsubscribed reports the unsubscribed state", async () => {
+    const res = await confirmApp("unsubscribed").request(`/v1/public/subscriptions/${TOKEN}/confirm`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, state: "unsubscribed" });
+  });
+
+  it("404s for unknown tokens and non-uuid tokens", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ confirmSubscriberByToken: vi.fn().mockResolvedValue({ subscriber: null, state: "confirmed" }) }),
+    });
+    expect((await app.request(`/v1/public/subscriptions/${TOKEN}/confirm`)).status).toBe(404);
+    expect((await app.request("/v1/public/subscriptions/not-a-uuid/confirm")).status).toBe(404);
+  });
+});
+
+describe("POST /v1/public/subscriptions/:token/unsubscribe", () => {
+  it("200s idempotently on fresh and repeat unsubscribe", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request(`/v1/public/subscriptions/${TOKEN}/unsubscribe`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    const again = await app.request(`/v1/public/subscriptions/${TOKEN}/unsubscribe`, { method: "POST" });
+    expect(again.status).toBe(200);
+  });
+
+  it("404s for unknown tokens and non-uuid tokens", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ unsubscribeSubscriberByToken: vi.fn().mockResolvedValue(null) }),
+    });
+    expect((await app.request(`/v1/public/subscriptions/${TOKEN}/unsubscribe`, { method: "POST" })).status).toBe(404);
+    expect((await app.request("/v1/public/subscriptions/short/unsubscribe", { method: "POST" })).status).toBe(404);
+  });
+});

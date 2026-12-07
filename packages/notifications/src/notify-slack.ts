@@ -1,0 +1,66 @@
+/**
+ * Slack notifications via incoming webhooks. The webhook URL is per-monitor
+ * (created in Slack's "Incoming Webhooks" app config) — no secret lives in
+ * this repo; failure of Slack delivery never breaks the check loop.
+ */
+import { deliverWithRetry, type DeliveryOptions, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
+
+export type { DeliveryOptions };
+
+/** Escapes Slack mrkdwn special characters in user-provided text. */
+export function escapeSlackMrkdwn(text: string): string {
+  return text.replace(/([_*[\]()~`>#+=|{}])/g, "\\$1");
+}
+
+/** Pure: builds the Slack incoming-webhook payload (unit-tested). */
+export function incidentSlackPayload(
+  monitor: MonitorInfo,
+  event: IncidentEvent,
+  outcome: NotifyOutcome,
+  link?: string,
+): Record<string, unknown> {
+  const down = event === "opened";
+  const title = down ? `🔴 ${monitor.name} is DOWN` : `🟢 ${monitor.name} is back UP`;
+  const color = down ? "#dc2626" : "#16a34a";
+
+  const fields: Array<{ type: string; text: string }> = [
+    { type: "mrkdwn", text: `*Monitor*\n${escapeSlackMrkdwn(monitor.name)}` },
+    { type: "mrkdwn", text: `*Target*\n${escapeSlackMrkdwn(monitor.target)} (${monitor.type})` },
+  ];
+  if (down) {
+    fields.push({ type: "mrkdwn", text: `*Error*\n${escapeSlackMrkdwn(outcome.error ?? "unknown")}` });
+  } else {
+    fields.push({
+      type: "mrkdwn",
+      text: `*Response time*\n${outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–"}`,
+    });
+  }
+
+  const blocks: Array<Record<string, unknown>> = [
+    { type: "section", text: { type: "mrkdwn", text: escapeSlackMrkdwn(title) } },
+    { type: "section", fields },
+  ];
+  if (link) {
+    blocks.push({
+      type: "actions",
+      elements: [{ type: "button", style: "primary", text: { type: "plain_text", text: "Open monitor" }, url: link }],
+    });
+  }
+
+  return {
+    text: title,
+    attachments: [{ color, blocks }],
+  };
+}
+
+/** Sends one Slack incident notification (one delayed retry on failure). */
+export async function notifySlack(
+  webhookUrl: string,
+  monitor: MonitorInfo,
+  event: IncidentEvent,
+  outcome: NotifyOutcome,
+  options: DeliveryOptions = {},
+  link?: string,
+): Promise<boolean> {
+  return deliverWithRetry(webhookUrl, incidentSlackPayload(monitor, event, outcome, link), options);
+}
