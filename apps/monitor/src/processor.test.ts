@@ -1,0 +1,1014 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { dispatchChannel, processCheck, shouldNotifyFor } from "./processor";
+import { insertUserEventsForWorkspace } from "@staysgreen/db";
+import type { Db, Monitor } from "@staysgreen/db";
+import type pino from "pino";
+
+vi.mock("@staysgreen/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@staysgreen/db")>();
+  return {
+    ...actual,
+    insertUserEventsForWorkspace: vi.fn().mockResolvedValue(1),
+  };
+});
+
+beforeEach(() => {
+  (insertUserEventsForWorkspace as ReturnType<typeof vi.fn>).mockClear();
+  (insertUserEventsForWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+});
+
+function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
+  return {
+    id: "11111111-1111-1111-1111-111111111111",
+    userId: "22222222-2222-2222-2222-222222222222",
+    workspaceId: "44444444-4444-4444-4444-444444444444",
+    name: "example",
+    type: "http",
+    target: "http://example.com",
+    port: null,
+    intervalSeconds: 60,
+    timeoutSeconds: 10,
+    status: "up",
+    failureThreshold: 1,
+    consecutiveFailures: 0,
+    webhookUrl: null,
+    notifyEmail: null,
+    slackWebhookUrl: null,
+    telegramChatId: null,
+    expiryReminderDays: null,
+    ignoreTlsErrors: false,
+    sslExpiresAt: null,
+    keyword: null,
+    invertKeyword: false,
+    pushToken: null,
+    lastPushedAt: null,
+    graceSeconds: null,
+    dnsRecordType: null,
+    dnsExpectedValue: null,
+    httpMethod: null,
+    httpHeaders: null,
+    httpBody: null,
+    httpExpectedStatus: null,
+    lastCheckedAt: null,
+    createdAt: new Date(),
+    ...overrides,
+  };
+}
+
+function makeDb() {
+  const setCalls: unknown[] = [];
+  const set = vi.fn((arg: unknown) => {
+    setCalls.push(arg);
+    return { where: vi.fn().mockResolvedValue(undefined) };
+  });
+  const update = vi.fn(() => ({ set }));
+  const values = vi.fn().mockResolvedValue(undefined);
+  const insert = vi.fn(() => ({ values }));
+  // select() chains used by resolveOpenIncidents: open incidents lookup and
+  // latest-timeline-update lookup; fakes resolve empty (no updates → no noise).
+  const select = vi.fn(() => ({
+    from: () => ({
+      where: vi.fn().mockResolvedValue([]),
+      orderBy: () => ({ limit: () => Promise.resolve([]) }),
+    }),
+  }));
+  const db = { insert, update, select } as unknown as Db & { setCalls: unknown[] };
+  (db as { setCalls: unknown[] }).setCalls = setCalls;
+  return { db: db as Db & { setCalls: unknown[] }, insert, update, set, values, setCalls };
+}
+
+const ok = { ok: true, responseTimeMs: 42, error: null };
+const fail = (error = "HTTP 500") => ({ ok: false, responseTimeMs: null, error });
+
+describe("processCheck — threshold 1 (legacy behavior)", () => {
+  it("records the check and stays up on success", async () => {
+    const { db, set, insert } = makeDb();
+    const outcome = await processCheck({ db }, makeMonitor(), async () => ok);
+
+    expect(outcome.ok).toBe(true);
+    expect(insert).toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled(); // status + counter unchanged
+  });
+
+  it("opens an incident and flips status on first failure", async () => {
+    const { db, set, insert } = makeDb();
+    await processCheck({ db }, makeMonitor({ status: "up" }), async () => fail());
+
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
+  });
+
+  it("calls webhook with incident.opened on first failure", async () => {
+    const { db } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      makeMonitor({ status: "up", webhookUrl: "https://hooks.example/x" }),
+      async () => fail("timeout"),
+    );
+
+    expect(notifier).toHaveBeenCalledTimes(1);
+    const [url, payload] = notifier.mock.calls[0]!;
+    expect(url).toBe("https://hooks.example/x");
+    expect((payload as { event: string }).event).toBe("incident.opened");
+  });
+
+  it("calls webhook with incident.resolved on recovery", async () => {
+    const { db } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      makeMonitor({ status: "down", webhookUrl: "https://hooks.example/x" }),
+      async () => ({ ok: true, responseTimeMs: 10, error: null }),
+    );
+
+    expect(notifier).toHaveBeenCalledTimes(1);
+    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.resolved");
+  });
+
+  it("does not call webhook without webhookUrl", async () => {
+    const { db } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      makeMonitor({ status: "up", webhookUrl: null }),
+      async () => fail("boom"),
+    );
+
+    expect(notifier).not.toHaveBeenCalled();
+  });
+
+  it("sends an e-mail on incident open when notifyEmail is set", async () => {
+    const { db } = makeDb();
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, emailNotifier },
+      makeMonitor({ status: "up", notifyEmail: "ops@example.com" }),
+      async () => fail(),
+    );
+
+    expect(emailNotifier).toHaveBeenCalledTimes(1);
+    const [to, monitor, event, error] = emailNotifier.mock.calls[0]!;
+    expect(to).toBe("ops@example.com");
+    expect((monitor as { name: string }).name).toBe("example");
+    expect(event).toBe("opened");
+    expect(error).toBe("HTTP 500");
+  });
+
+  it("sends a recovery e-mail on close", async () => {
+    const { db } = makeDb();
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, emailNotifier },
+      makeMonitor({ status: "down", notifyEmail: "ops@example.com" }),
+      async () => ({ ok: true, responseTimeMs: 10, error: null }),
+    );
+
+    expect(emailNotifier.mock.calls[0]![2]).toBe("resolved");
+  });
+
+  it("skips e-mail without notifyEmail", async () => {
+    const { db } = makeDb();
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, emailNotifier },
+      makeMonitor({ status: "up", notifyEmail: null }),
+      async () => fail("boom"),
+    );
+
+    expect(emailNotifier).not.toHaveBeenCalled();
+  });
+
+  it("sends a slack notification on incident open when slackWebhookUrl is set", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, slackNotifier },
+      makeMonitor({ status: "up", slackWebhookUrl: "https://hooks.slack.com/services/T/B/X" }),
+      async () => ({ ok: false, responseTimeMs: null, error: "HTTP 500" }),
+    );
+
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    const [url, info, event, outcome] = slackNotifier.mock.calls[0]!;
+    expect(url).toBe("https://hooks.slack.com/services/T/B/X");
+    expect(info).toMatchObject({ name: "example", type: "http" });
+    expect(event).toBe("opened");
+    expect(outcome).toEqual({ responseTimeMs: null, error: "HTTP 500" });
+  });
+
+  it("sends a slack recovery notification on close", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, slackNotifier },
+      makeMonitor({ status: "down", slackWebhookUrl: "https://hooks.slack.com/services/T/B/X" }),
+      async () => ({ ok: true, responseTimeMs: 42, error: null }),
+    );
+
+    expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
+    expect(slackNotifier.mock.calls[0]![3]).toEqual({ responseTimeMs: 42, error: null });
+  });
+
+  it("does not send slack without slackWebhookUrl", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, slackNotifier },
+      makeMonitor({ status: "up", slackWebhookUrl: null }),
+      async () => ({ ok: false, responseTimeMs: null, error: "boom" }),
+    );
+
+    expect(slackNotifier).not.toHaveBeenCalled();
+  });
+
+  it("sends a telegram notification when the bot token is configured", async () => {
+    const { db } = makeDb();
+    const telegramNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, telegramNotifier, dashboardUrl: "https://dash.example" },
+      makeMonitor({ status: "up", telegramChatId: "-1001234567890" }),
+      async () => ({ ok: false, responseTimeMs: null, error: "timeout" }),
+    );
+
+    expect(telegramNotifier).toHaveBeenCalledTimes(1);
+    const [chatId, info, event, outcome, link] = telegramNotifier.mock.calls[0]!;
+    expect(chatId).toBe("-1001234567890");
+    expect(info).toMatchObject({ name: "example" });
+    expect(event).toBe("opened");
+    expect(outcome).toEqual({ responseTimeMs: null, error: "timeout" });
+    expect(link).toBe("https://dash.example/monitors/11111111-1111-1111-1111-111111111111");
+  });
+
+  it("skips telegram when the bot token is not configured (feature off)", async () => {
+    const { db } = makeDb();
+    const telegramNotifier = null;
+    const monitor = makeMonitor({ status: "up", telegramChatId: "-1001234567890" });
+    await processCheck(
+      { db, telegramNotifier },
+      monitor,
+      async () => ({ ok: false, responseTimeMs: null, error: "boom" }),
+    );
+
+    // nothing to assert beyond "does not throw" — the channel is simply skipped
+    expect(db.insert).toHaveBeenCalled(); // check + incident still recorded
+  });
+
+  it("dispatches webhook, slack and telegram concurrently on open", async () => {
+    const { db } = makeDb();
+    const webhookNotifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const telegramNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier, slackNotifier, telegramNotifier },
+      makeMonitor({
+        status: "up",
+        webhookUrl: "https://hooks.example/x",
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+        telegramChatId: "12345",
+      }),
+      async () => ({ ok: false, responseTimeMs: null, error: "boom" }),
+    );
+
+    expect(webhookNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(telegramNotifier).toHaveBeenCalledTimes(1);
+  });
+
+  it("mirrors ssl expiry onto the monitor row for ssl monitors", async () => {
+    const { db } = makeDb();
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+    await processCheck(
+      { db },
+      makeMonitor({ type: "ssl" }),
+      async () => ({ ok: true, responseTimeMs: 8, error: null, message: "expires soon", sslExpiresAt: expiresAt }),
+    );
+
+    expect(db.setCalls).toContainEqual({ sslExpiresAt: expiresAt });
+  });
+
+  it("does not mirror ssl expiry for non-ssl monitors", async () => {
+    const { db } = makeDb();
+    await processCheck(
+      { db },
+      makeMonitor({ type: "http" }),
+      async () => ({ ok: true, responseTimeMs: 8, error: null, sslExpiresAt: new Date() }),
+    );
+
+    expect(db.update).not.toHaveBeenCalled(); // status unchanged, no ssl mirror
+  });
+});
+
+describe("processCheck — consecutive failure threshold", () => {
+  function failingMonitor(overrides: Partial<Monitor> = {}): Monitor {
+    return makeMonitor({ failureThreshold: 3, ...overrides });
+  }
+
+  it("keeps the monitor up below the threshold: no incident, no webhook, counter persisted", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    const outcome = await processCheck(
+      { db, webhookNotifier: notifier },
+      failingMonitor({ status: "up", consecutiveFailures: 0 }),
+      async () => fail(),
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 1 });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only — no incident row
+    expect(notifier).not.toHaveBeenCalled();
+  });
+
+  it("goes down exactly on the Nth consecutive failure", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      failingMonitor({ status: "up", consecutiveFailures: 2, webhookUrl: "https://hooks.example/x" }),
+      async () => fail("timeout"),
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 3 });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
+    expect(notifier).toHaveBeenCalledTimes(1);
+    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.opened");
+  });
+
+  it("does not open anything when N < threshold failures are followed by a success", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+
+    // fail once (threshold 3)...
+    await processCheck(
+      { db, webhookNotifier: notifier, emailNotifier },
+      failingMonitor({ status: "up", consecutiveFailures: 0, notifyEmail: "ops@example.com" }),
+      async () => fail(),
+    );
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 1 });
+
+    // ...then succeed: counter resets, nothing opened, nothing notified
+    await processCheck(
+      { db, webhookNotifier: notifier, emailNotifier },
+      failingMonitor({ status: "up", consecutiveFailures: 1, notifyEmail: "ops@example.com" }),
+      async () => ok,
+    );
+
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(insert).toHaveBeenCalledTimes(2); // two check rows, zero incident rows
+    expect(notifier).not.toHaveBeenCalled();
+    expect(emailNotifier).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen an incident while already down", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      failingMonitor({ status: "down", consecutiveFailures: 3 }),
+      async () => fail(),
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 4 });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only
+    expect(notifier).not.toHaveBeenCalled();
+  });
+
+  it("closes the incident and resets the counter on recovery from down", async () => {
+    const { db, set, insert } = makeDb();
+    await processCheck(
+      { db },
+      failingMonitor({ status: "down", consecutiveFailures: 5 }),
+      async () => ok,
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only
+  });
+
+  it("respects the threshold read from the monitor row after an edit (lowered)", async () => {
+    const { db, set, insert } = makeDb();
+    // threshold changed 5 → 2 while 1 consecutive failure is stored
+    await processCheck(
+      { db },
+      failingMonitor({ status: "up", consecutiveFailures: 1, failureThreshold: 2 }),
+      async () => fail(),
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 2 });
+    expect(insert).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("processCheck — maintenance window", () => {
+  const failing = async () => ({ ok: false, responseTimeMs: null, error: "HTTP 503" });
+
+  it("records the check but keeps status, incidents and notifications frozen", async () => {
+    const { db } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const logger = { debug: vi.fn() } as never;
+
+    const outcome = await processCheck(
+      { db, maintenanceLookup: () => Promise.resolve(true), webhookNotifier: notifier, emailNotifier, logger },
+      makeMonitor({ status: "up", webhookUrl: "https://hooks.example/x", notifyEmail: "ops@example.com" }),
+      failing,
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect(db.insert).toHaveBeenCalledTimes(1); // check row only — no incident row
+    expect(db.update).not.toHaveBeenCalled(); // monitor status untouched
+    expect(notifier).not.toHaveBeenCalled();
+    expect(emailNotifier).not.toHaveBeenCalled();
+  });
+
+  it("does not close an open incident during the window", async () => {
+    const { db } = makeDb();
+    await processCheck(
+      { db, maintenanceLookup: () => Promise.resolve(true) },
+      makeMonitor({ status: "down" }),
+      async () => ({ ok: true, responseTimeMs: 10, error: null }),
+    );
+
+    expect(db.update).not.toHaveBeenCalled(); // status stays down
+    expect(db.insert).toHaveBeenCalledTimes(1); // check row only
+  });
+
+  it("opens the incident normally once the window is over", async () => {
+    const { db } = makeDb();
+    // first failing check during the window
+    await processCheck(
+      { db, maintenanceLookup: () => Promise.resolve(true) },
+      makeMonitor({ status: "up" }),
+      failing,
+    );
+    // window has ended: lookup now answers false
+    await processCheck(
+      { db, maintenanceLookup: () => Promise.resolve(false) },
+      makeMonitor({ status: "up" }), // status was never flipped during maintenance
+      failing,
+    );
+
+    expect(db.insert).toHaveBeenCalledTimes(3); // 2 check rows + 1 incident row
+    expect(db.update).toHaveBeenCalledTimes(1); // status → down, after the window
+  });
+
+  it("runs without a maintenance lookup (backwards compatible)", async () => {
+    const { db } = makeDb();
+    await processCheck({ db }, makeMonitor({ status: "up" }), failing);
+
+    expect(db.insert).toHaveBeenCalledTimes(2); // check + incident
+  });
+});
+
+describe("processCheck — status page subscriber notifier", () => {
+  const failing = async () => ({ ok: false, responseTimeMs: null, error: "HTTP 503" });
+  const succeeding = async () => ({ ok: true, responseTimeMs: 10, error: null });
+
+  it("fans out to subscribers on incident open (not on mere failure)", async () => {
+    const { db } = makeDb();
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+
+    await processCheck(
+      { db, subscriberNotifier },
+      makeMonitor({ status: "down" }), // already down → no transition
+      failing,
+    );
+    expect(subscriberNotifier).not.toHaveBeenCalled();
+
+    await processCheck({ db, subscriberNotifier }, makeMonitor({ status: "up" }), failing);
+    expect(subscriberNotifier).toHaveBeenCalledTimes(1);
+    expect(subscriberNotifier.mock.calls[0]![1]).toBe("opened");
+    expect(subscriberNotifier.mock.calls[0]![2]).toBe("HTTP 503");
+  });
+
+  it("fans out to subscribers on recovery", async () => {
+    const { db } = makeDb();
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+
+    await processCheck({ db, subscriberNotifier }, makeMonitor({ status: "down" }), succeeding);
+
+    expect(subscriberNotifier).toHaveBeenCalledTimes(1);
+    expect(subscriberNotifier.mock.calls[0]![1]).toBe("resolved");
+  });
+
+  it("is skipped inside a maintenance window (notifications frozen)", async () => {
+    const { db } = makeDb();
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+
+    await processCheck(
+      { db, maintenanceLookup: () => Promise.resolve(true), subscriberNotifier },
+      makeMonitor({ status: "up" }),
+      failing,
+    );
+
+    expect(subscriberNotifier).not.toHaveBeenCalled();
+  });
+
+  it("survives a failing notifier (logged, check outcome unaffected)", async () => {
+    const { db } = makeDb();
+    const subscriberNotifier = vi.fn().mockRejectedValue(new Error("subscriber db down"));
+    const logger = { debug: vi.fn(), warn: vi.fn() };
+
+    const outcome = await processCheck({ db, subscriberNotifier, logger: logger as never }, makeMonitor({ status: "up" }), failing);
+
+    expect(outcome.ok).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: "11111111-1111-1111-1111-111111111111" }),
+      "status page subscriber notification failed",
+    );
+  });
+
+  it("runs without a subscriber notifier (option is optional)", async () => {
+    const { db } = makeDb();
+    const outcome = await processCheck({ db }, makeMonitor({ status: "up" }), failing);
+    expect(outcome.ok).toBe(false);
+  });
+});
+
+// ---- relational notification channels ----
+
+function makeChannel(overrides: Partial<import("@staysgreen/db").ChannelConfig> = {}) {
+  return {
+    id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    name: "Ops Slack",
+    type: "slack" as const,
+    slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+    telegramChatId: null,
+    emailTo: null,
+    webhookUrl: null,
+    webhookSecret: null,
+    discordWebhookUrl: null,
+    notifyOn: "all" as const,
+    ...overrides,
+  };
+}
+
+describe("processCheck — relational notification channels", () => {
+  it("resolves and dispatches a linked slack channel on incident open", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "up" }),
+      async () => fail("HTTP 500"),
+    );
+
+    expect(channelLookup).toHaveBeenCalledWith(expect.objectContaining({ id: "11111111-1111-1111-1111-111111111111" }));
+    const [url, info, event, outcome, options, link] = slackNotifier.mock.calls[0]!;
+    expect(url).toBe("https://hooks.slack.com/services/T/B/X");
+    expect(info).toMatchObject({ name: "example", type: "http" });
+    expect(event).toBe("opened");
+    expect(outcome).toEqual({ responseTimeMs: null, error: "HTTP 500" });
+    expect(options).toEqual({});
+    expect(link).toBeUndefined();
+  });
+
+  it("dispatches multiple channels concurrently (slack + telegram + email)", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const telegramNotifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi
+      .fn()
+      .mockResolvedValue([
+        makeChannel(),
+        makeChannel({ id: "dddddddd-dddd-dddd-dddd-dddddddddddd", name: "TG", type: "telegram", slackWebhookUrl: null, telegramChatId: "12345" }),
+        makeChannel({ id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", name: "Mail", type: "email", slackWebhookUrl: null, emailTo: "ops@example.com" }),
+      ]);
+    await processCheck(
+      { db, slackNotifier, telegramNotifier, emailNotifier, channelLookup },
+      makeMonitor({ status: "up" }),
+      async () => fail("HTTP 500"),
+    );
+
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(telegramNotifier).toHaveBeenCalledWith("12345", expect.objectContaining({ name: "example" }), "opened", { responseTimeMs: null, error: "HTTP 500" }, undefined);
+    expect(emailNotifier).toHaveBeenCalledWith("ops@example.com", expect.anything(), "opened", "HTTP 500");
+  });
+
+  it("dispatches a resolved event to channels on incident close", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "down" }),
+      async () => ok,
+    );
+    expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
+  });
+
+  it("does not resolve channels when no incident transition happens", async () => {
+    const { db } = makeDb();
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+    await processCheck(
+      { db, channelLookup },
+      makeMonitor({ status: "up" }),
+      async () => ok,
+    );
+    await processCheck(
+      { db, channelLookup },
+      makeMonitor({ status: "up", failureThreshold: 3 }),
+      async () => fail(),
+    );
+    expect(channelLookup).not.toHaveBeenCalled();
+  });
+
+  it("skips telegram channels without a configured bot token", async () => {
+    const { db } = makeDb();
+    const telegramNotifier = null;
+    const warn = vi.fn();
+    const channelLookup = vi
+      .fn()
+      .mockResolvedValue([
+        makeChannel({ type: "telegram", slackWebhookUrl: null, telegramChatId: "12345" }),
+      ]);
+    await processCheck(
+      { db, telegramNotifier, channelLookup, logger: { warn } as never },
+      makeMonitor({ status: "up" }),
+      async () => fail(),
+    );
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: "cccccccc-cccc-cccc-cccc-cccccccccccc", tokenConfigured: false }),
+      "telegram channel notification skipped (bot token not configured)",
+    );
+  });
+
+  it("skips email channels without SMTP", async () => {
+    const { db } = makeDb();
+    const emailNotifier = null;
+    const warn = vi.fn();
+    const channelLookup = vi
+      .fn()
+      .mockResolvedValue([makeChannel({ type: "email", slackWebhookUrl: null, emailTo: "ops@example.com" })]);
+    await processCheck(
+      { db, emailNotifier, channelLookup, logger: { warn } as never },
+      makeMonitor({ status: "up" }),
+      async () => fail(),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ smtpConfigured: false }),
+      "email channel notification skipped (SMTP not configured)",
+    );
+  });
+
+  it("keeps the legacy flat-field path working alongside channels", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel({ name: "Second Slack" })]);
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "up", slackWebhookUrl: "https://hooks.slack.com/services/LEGACY/X" }),
+      async () => fail(),
+    );
+
+    // one dispatch for the legacy flat field, one for the linked channel
+    expect(slackNotifier).toHaveBeenCalledTimes(2);
+    const urls = slackNotifier.mock.calls.map((call) => call[0]);
+    expect(urls).toContain("https://hooks.slack.com/services/LEGACY/X");
+    expect(urls).toContain("https://hooks.slack.com/services/T/B/X");
+  });
+
+  it("runs without a channel lookup (backwards compatible)", async () => {
+    const { db } = makeDb();
+    const outcome = await processCheck({ db }, makeMonitor({ status: "up" }), async () => fail());
+    expect(outcome.ok).toBe(false);
+  });
+});
+
+describe("shouldNotifyFor — notify_on filter matrix (3 preferences × 2 events)", () => {
+  it("all channels receive both events", () => {
+    expect(shouldNotifyFor("all", "opened")).toBe(true);
+    expect(shouldNotifyFor("all", "resolved")).toBe(true);
+  });
+
+  it("down_only channels receive only openings", () => {
+    expect(shouldNotifyFor("down_only", "opened")).toBe(true);
+    expect(shouldNotifyFor("down_only", "resolved")).toBe(false);
+  });
+
+  it("recovery_only channels receive only resolutions", () => {
+    expect(shouldNotifyFor("recovery_only", "opened")).toBe(false);
+    expect(shouldNotifyFor("recovery_only", "resolved")).toBe(true);
+  });
+});
+
+describe("dispatchChannel — generic webhook + discord types", () => {
+  const info = { id: "m1", name: "example", target: "https://example.com", type: "http" };
+  const outcome = { responseTimeMs: null, error: "HTTP 500" };
+
+  it("routes webhook channels to the generic webhook sender with the channel secret", async () => {
+    const webhookChannelNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, webhookChannelNotifier },
+      makeChannel({ type: "webhook", slackWebhookUrl: null, webhookUrl: "https://hooks.example/x", webhookSecret: "s3cret" }),
+      info,
+      "opened",
+      outcome,
+      "https://dash/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(webhookChannelNotifier).toHaveBeenCalledWith(
+      "https://hooks.example/x",
+      info,
+      "opened",
+      outcome,
+      { secret: "s3cret" },
+    );
+  });
+
+  it("routes discord channels to the discord sender with the link", async () => {
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, discordNotifier },
+      makeChannel({ type: "discord", slackWebhookUrl: null, discordWebhookUrl: "https://discord.com/api/webhooks/1/abc" }),
+      info,
+      "resolved",
+      { responseTimeMs: 42, error: null },
+      "https://dash/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(discordNotifier).toHaveBeenCalledWith(
+      "https://discord.com/api/webhooks/1/abc",
+      info,
+      "resolved",
+      { responseTimeMs: 42, error: null },
+      {},
+      "https://dash/monitors/m1",
+    );
+  });
+
+  it("skips webhook channels without a URL", async () => {
+    const webhookChannelNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, webhookChannelNotifier },
+      makeChannel({ type: "webhook", slackWebhookUrl: null, webhookUrl: null }),
+      info,
+      "opened",
+      outcome,
+    );
+    expect(sent).toBe(false);
+    expect(webhookChannelNotifier).not.toHaveBeenCalled();
+  });
+
+  it("skips discord channels without a URL", async () => {
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, discordNotifier },
+      makeChannel({ type: "discord", slackWebhookUrl: null, discordWebhookUrl: null }),
+      info,
+      "opened",
+      outcome,
+    );
+    expect(sent).toBe(false);
+    expect(discordNotifier).not.toHaveBeenCalled();
+  });
+});
+
+describe("processCheck — notify_on channel preferences", () => {
+  it("delivers down incidents to down_only|all channels, not recovery_only", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([
+      makeChannel({ id: "11111111-0000-0000-0000-000000000001", name: "Alerting", notifyOn: "down_only" }),
+      makeChannel({ id: "11111111-0000-0000-0000-000000000002", name: "Everything", notifyOn: "all" }),
+      makeChannel({ id: "11111111-0000-0000-0000-000000000003", name: "Postmortem", notifyOn: "recovery_only" }),
+    ]);
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "up" }),
+      async () => fail("HTTP 500"),
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(2); // down_only + all, not recovery_only
+  });
+
+  it("delivers recoveries to recovery_only|all channels, not down_only", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([
+      makeChannel({ id: "11111111-0000-0000-0000-000000000001", name: "Alerting", notifyOn: "down_only" }),
+      makeChannel({ id: "11111111-0000-0000-0000-000000000002", name: "Everything", notifyOn: "all" }),
+      makeChannel({ id: "11111111-0000-0000-0000-000000000003", name: "Postmortem", notifyOn: "recovery_only" }),
+    ]);
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "down" }),
+      async () => ok,
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(2); // recovery_only + all, not down_only
+  });
+
+  it("keeps the legacy flat-field path firing regardless of channel preferences", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([
+      makeChannel({ name: "Alerting", notifyOn: "down_only" }),
+    ]);
+    // recovery event: the linked down_only channel is filtered, but the
+    // legacy flat field keeps firing — legacy behavior is untouched.
+    await processCheck(
+      { db, slackNotifier, channelLookup },
+      makeMonitor({ status: "down", slackWebhookUrl: "https://hooks.slack.com/services/LEGACY/X" }),
+      async () => ok,
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![0]).toBe("https://hooks.slack.com/services/LEGACY/X");
+  });
+});
+
+describe("processCheck — push (heartbeat) expiry", () => {
+  const late = (staleSec: number, allowedSec: number) =>
+    ({
+      ok: false,
+      responseTimeMs: null,
+      error: `no heartbeat received for ${staleSec}s (expected within ${allowedSec}s)`,
+    }) as const;
+  const fresh = { ok: true, responseTimeMs: null, message: "heartbeat received" } as const;
+
+  it("opens ONE incident on lateness (threshold 1) — not repeatedly on later evaluations", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    const monitor = makeMonitor({
+      type: "push",
+      failureThreshold: 1,
+      webhookUrl: "https://hooks.example/x",
+    });
+
+    // first overdue evaluation: down + incident + notification
+    await processCheck({ db, webhookNotifier: notifier }, monitor, async () => late(180, 120));
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
+    expect(notifier).toHaveBeenCalledTimes(1);
+
+    // scheduler re-evaluates later: still no heartbeat — nothing new happens
+    await processCheck(
+      { db, webhookNotifier: notifier },
+      makeMonitor({ ...monitor, status: "down", consecutiveFailures: 1 }),
+      async () => late(600, 120),
+    );
+    expect(insert).toHaveBeenCalledTimes(3); // only another failed check row
+    expect(notifier).toHaveBeenCalledTimes(1); // no duplicate notification
+  });
+
+  it("applies failureThreshold to lateness like any other check type", async () => {
+    const { db, set, insert } = makeDb();
+    const monitor = makeMonitor({ type: "push", failureThreshold: 3 });
+
+    await processCheck({ db }, monitor, async () => late(180, 120));
+    await processCheck(
+      { db },
+      makeMonitor({ ...monitor, consecutiveFailures: 1 }),
+      async () => late(300, 120),
+    );
+
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 2 }); // still up below threshold
+    expect(insert).toHaveBeenCalledTimes(2); // check rows only
+
+    await processCheck(
+      { db },
+      makeMonitor({ ...monitor, consecutiveFailures: 2 }),
+      async () => late(420, 120),
+    );
+    expect(set).toHaveBeenLastCalledWith({ status: "down", consecutiveFailures: 3 });
+    expect(insert).toHaveBeenCalledTimes(4); // 3 check rows + incident row
+  });
+
+  it("a late ping that finally arrives closes the incident and notifies recovery", async () => {
+    const { db, set, insert } = makeDb();
+    const notifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const monitor = makeMonitor({
+      type: "push",
+      status: "down",
+      consecutiveFailures: 2,
+      webhookUrl: "https://hooks.example/x",
+      notifyEmail: "ops@example.com",
+    });
+
+    // the ping endpoint only records; the worker's recovery claim evaluates ok
+    await processCheck({ db, webhookNotifier: notifier, emailNotifier }, monitor, async () => fresh);
+
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(insert).toHaveBeenCalledTimes(1); // ok check row only — no new incident
+    expect(notifier).toHaveBeenCalledTimes(1);
+    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.resolved");
+    expect(emailNotifier.mock.calls[0]![2]).toBe("resolved");
+  });
+
+  it("promotes a pending monitor to up on the first recovered heartbeat evaluation", async () => {
+    const { db, set } = makeDb();
+    const monitor = makeMonitor({ type: "push", status: "pending", lastPushedAt: new Date() });
+
+    await processCheck({ db }, monitor, async () => fresh);
+
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+  });
+});
+
+// ---- notify_on filter + webhook/discord channel types ----
+
+describe("shouldNotifyFor — per-channel notify_on matrix", () => {
+  const matrix: Array<[string | undefined, "opened" | "resolved", boolean]> = [
+    ["all", "opened", true],
+    ["all", "resolved", true],
+    ["down_only", "opened", true],
+    ["down_only", "resolved", false],
+    ["recovery_only", "opened", false],
+    ["recovery_only", "resolved", true],
+    // default / unknown values behave like 'all' (channels created before the preference)
+    [undefined, "opened", true],
+    [undefined, "resolved", true],
+  ];
+  for (const [notifyOn, event, expected] of matrix) {
+    it(`notify_on=${String(notifyOn)} + ${event} → ${expected ? "notify" : "skip"}`, () => {
+      expect(shouldNotifyFor(notifyOn, event)).toBe(expected);
+    });
+  }
+});
+
+describe("dispatchChannel — webhook and discord channel types", () => {
+  const info = { id: "m1", name: "example", target: "https://example.com", type: "http" };
+  const outcome = { responseTimeMs: 42, error: null };
+
+  it("dispatches a generic webhook channel with the channel secret", async () => {
+    const webhookChannelNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, webhookChannelNotifier },
+      makeChannel({
+        type: "webhook",
+        slackWebhookUrl: null,
+        webhookUrl: "https://hooks.example.com/x",
+        webhookSecret: "s3cret",
+      }),
+      info,
+      "opened",
+      outcome,
+    );
+    expect(sent).toBe(true);
+    expect(webhookChannelNotifier).toHaveBeenCalledWith(
+      "https://hooks.example.com/x",
+      info,
+      "opened",
+      outcome,
+      { secret: "s3cret" },
+    );
+  });
+
+  it("dispatches a discord channel with the shared sender and link", async () => {
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, discordNotifier },
+      makeChannel({
+        type: "discord",
+        slackWebhookUrl: null,
+        discordWebhookUrl: "https://discord.com/api/webhooks/1/abc",
+      }),
+      info,
+      "resolved",
+      outcome,
+      "https://dash.example/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(discordNotifier).toHaveBeenCalledWith(
+      "https://discord.com/api/webhooks/1/abc",
+      info,
+      "resolved",
+      outcome,
+      {},
+      "https://dash.example/monitors/m1",
+    );
+  });
+
+  it("skips down_only channels on recovery and recovery_only channels on down (silent preference skip)", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+
+    // down_only channel + recovery event → skipped, channelLookup still resolved
+    await processCheck(
+      { db, slackNotifier, channelLookup: vi.fn().mockResolvedValue([makeChannel({ notifyOn: "down_only" })]) },
+      makeMonitor({ status: "down" }),
+      async () => ok,
+    );
+    expect(slackNotifier).not.toHaveBeenCalled();
+
+    // recovery_only channel + down event → skipped
+    await processCheck(
+      { db, slackNotifier, channelLookup: vi.fn().mockResolvedValue([makeChannel({ notifyOn: "recovery_only" })]) },
+      makeMonitor({ status: "up" }),
+      async () => fail(),
+    );
+    expect(slackNotifier).not.toHaveBeenCalled();
+
+    // 'all' channel (default) → still delivered on both events
+    await processCheck(
+      { db, slackNotifier, channelLookup: vi.fn().mockResolvedValue([makeChannel()]) },
+      makeMonitor({ status: "up" }),
+      async () => fail(),
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+  });
+});
+// The in-app fan-out op is imported directly from @staysgreen/db; spy on
+// it so tests can assert the event payload instead of raw SQL.

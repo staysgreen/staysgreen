@@ -1,0 +1,116 @@
+import { relations } from "drizzle-orm";
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { users } from "./users";
+import { workspaces } from "./workspaces";
+import { checks } from "./checks";
+import { incidents } from "./incidents";
+
+export const monitorType = pgEnum("monitor_type", [
+  "http",
+  "tcp",
+  "ping",
+  "ssl",
+  "dns",
+  // dead-man's-switch monitor: the target reports in via GET/POST /v1/push/:token;
+  // the worker never actively checks it, it only flags silence past the grace period
+  "push",
+]);
+export const monitorStatus = pgEnum("monitor_status", [
+  "up",
+  "down",
+  "paused",
+  "pending",
+]);
+
+export const monitors = pgTable(
+  "monitors",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    // creator (nullable; ownership is via workspace)
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    type: monitorType("type").notNull().default("http"),
+    target: text("target").notNull(), // URL for http, host for tcp/ping
+    port: integer("port"),
+    intervalSeconds: integer("interval_seconds").notNull().default(60),
+    timeoutSeconds: integer("timeout_seconds").notNull().default(30),
+    status: monitorStatus("status").notNull().default("pending"),
+    // consecutive failures required before the monitor flips to "down" and an
+    // incident opens (1 = old immediate behavior; flaky targets use 2-10)
+    failureThreshold: integer("failure_threshold").notNull().default(1),
+    // consecutive failed checks so far; persisted on the monitor row so worker
+    // restarts (and multiple workers) don't lose the count
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    webhookUrl: text("webhook_url"), // optional: incident open/close notifications
+    notifyEmail: text("notify_email"), // optional: incident open/close e-mail recipient
+    slackWebhookUrl: text("slack_webhook_url"), // optional: Slack incoming-webhook notifications
+    telegramChatId: text("telegram_chat_id"), // optional: Telegram chat id (token comes from env)
+    // ssl-only options (other types leave them at their defaults)
+    expiryReminderDays: integer("expiry_reminder_days"), // warn when the cert expires within N days; null = disabled
+    ignoreTlsErrors: boolean("ignore_tls_errors").notNull().default(false), // accept self-signed/invalid certs (internal TLS)
+    // last known certificate expiry, mirrored by the worker after each ssl check
+    sslExpiresAt: timestamp("ssl_expires_at", { withTimezone: true }),
+    // http-only: assert the response body contains (or does not contain) a
+    // keyword. Matching is case-sensitive (documented in checks/http.ts).
+    keyword: text("keyword"),
+    invertKeyword: boolean("invert_keyword").default(false),
+    // push-only (dead-man's switch): secret path segment of the public push URL.
+    // Generated on create, rotatable via POST /v1/monitors/:id/regenerate-token.
+    pushToken: uuid("push_token"),
+    // push-only: last accepted heartbeat; null until the first ping arrives
+    lastPushedAt: timestamp("last_pushed_at", { withTimezone: true }),
+    // push-only: extra tolerance on top of interval_seconds. A push monitor is
+    // flagged down when now - coalesce(last_pushed_at, created_at) exceeds
+    // interval_seconds + grace_seconds; null = grace defaults to interval
+    // (i.e. total allowed silence = 2 × interval).
+    graceSeconds: integer("grace_seconds"),
+    // dns-only options. The record type is constrained to A/AAAA/CNAME/MX/TXT/NS
+    // at the API validation layer (zod) rather than a pg enum, so adding new
+    // record types never needs a migration.
+    dnsRecordType: text("dns_record_type"),
+    // optional assertion: the record value(s) the check must see to stay up
+    // (see apps/monitor/src/checks/dns.ts for the matching semantics)
+    dnsExpectedValue: text("dns_expected_value"),
+    // http-only advanced request options (null = defaults; see
+    // apps/monitor/src/checks/http.ts for the full semantics):
+    // http_method defaults to GET, http_body is forbidden with GET/HEAD,
+    // http_expected_status defaults to "2xx" (compact spec grammar in
+    // packages/db/src/http-status.ts), http_headers is a name→value object
+    httpMethod: text("http_method"),
+    httpHeaders: jsonb("http_headers").$type<Record<string, string>>(),
+    httpBody: text("http_body"),
+    httpExpectedStatus: text("http_expected_status"),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("monitors_user_id_idx").on(table.userId),
+    // push endpoint resolves monitors by token on every heartbeat — indexed unique
+    uniqueIndex("monitors_push_token_idx").on(table.pushToken),
+  ],
+);
+
+export const monitorsRelations = relations(monitors, ({ one, many }) => ({
+  user: one(users, { fields: [monitors.userId], references: [users.id] }),
+  incidents: many(incidents),
+  checks: many(checks),
+}));
+
+export type Monitor = typeof monitors.$inferSelect;
+export type NewMonitor = typeof monitors.$inferInsert;

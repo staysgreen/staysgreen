@@ -1,0 +1,781 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { toast } from "sonner";
+import type { Monitor, NotificationChannel } from "@/lib/api";
+
+export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
+  const editing = Boolean(monitor);
+  const router = useRouter();
+  const [name, setName] = useState(monitor?.name ?? "");
+  const [type, setType] = useState<"http" | "tcp" | "ping" | "ssl" | "dns" | "push">(
+    monitor?.type ?? "http",
+  );
+  const [target, setTarget] = useState(monitor?.target ?? "");
+  const [port, setPort] = useState(monitor?.port?.toString() ?? "");
+  const [expiryReminderDays, setExpiryReminderDays] = useState(
+    monitor?.expiryReminderDays?.toString() ?? "30",
+  );
+  const [ignoreTlsErrors, setIgnoreTlsErrors] = useState(
+    monitor?.ignoreTlsErrors ?? false,
+  );
+  const [interval, setIntervalSec] = useState(
+    monitor?.intervalSeconds?.toString() ?? "60",
+  );
+  const [timeout_, setTimeoutSec] = useState(
+    monitor?.timeoutSeconds?.toString() ?? "30",
+  );
+  const [failureThreshold, setFailureThreshold] = useState(
+    monitor?.failureThreshold?.toString() ?? "1",
+  );
+  const [webhookUrl, setWebhookUrl] = useState(monitor?.webhookUrl ?? "");
+  const [notifyEmail, setNotifyEmail] = useState(monitor?.notifyEmail ?? "");
+  const [keyword, setKeyword] = useState(monitor?.keyword ?? "");
+  const [invertKeyword, setInvertKeyword] = useState(
+    monitor?.invertKeyword ?? false,
+  );
+  const [dnsRecordType, setDnsRecordType] = useState(
+    monitor?.dnsRecordType ?? "A",
+  );
+  const [dnsExpectedValue, setDnsExpectedValue] = useState(
+    monitor?.dnsExpectedValue ?? "",
+  );
+  // http-only advanced request options (collapsible section below)
+  const [httpMethod, setHttpMethod] = useState(monitor?.httpMethod ?? "GET");
+  const [httpHeaders, setHttpHeaders] = useState<Array<{ name: string; value: string }>>(
+    Object.entries(monitor?.httpHeaders ?? {}).map(([name, value]) => ({ name, value })),
+  );
+  const [httpBody, setHttpBody] = useState(monitor?.httpBody ?? "");
+  const [httpExpectedStatus, setHttpExpectedStatus] = useState(
+    monitor?.httpExpectedStatus ?? "",
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(
+    Boolean(
+      monitor?.httpMethod ||
+      (monitor?.httpHeaders && Object.keys(monitor.httpHeaders).length > 0) ||
+      monitor?.httpBody ||
+      monitor?.httpExpectedStatus,
+    ),
+  );
+  const [slackWebhookUrl, setSlackWebhookUrl] = useState(
+    monitor?.slackWebhookUrl ?? "",
+  );
+  const [telegramChatId, setTelegramChatId] = useState(
+    monitor?.telegramChatId ?? "",
+  );
+  const [graceSeconds, setGraceSeconds] = useState(
+    monitor?.graceSeconds?.toString() ?? "",
+  );
+  const [telegramEnabled, setTelegramEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Relational notification channels (multi-select dropdown)
+  const [channels, setChannels] = useState<NotificationChannel[]>([]);
+  const [channelIds, setChannelIds] = useState<string[]>(
+    monitor?.notificationChannelIds ?? [],
+  );
+
+  useEffect(() => {
+    fetch("/api/notification-channels")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data: NotificationChannel[]) => {
+        const list = Array.isArray(data) ? data : [];
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setChannels(list);
+      })
+      .catch(() => setChannels([]));
+    fetch("/api/features")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { telegram?: boolean } | null) => setTelegramEnabled(Boolean(data?.telegram)))
+      .catch(() => setTelegramEnabled(null));
+  }, []);
+
+  function toggleChannel(id: string, checked: boolean) {
+    setChannelIds((prev) => (checked ? [...prev, id] : prev.filter((x) => x !== id)));
+  }
+
+  function channelTriggerLabel(): string {
+    if (channelIds.length === 0) return "Select channels";
+    const names = channelIds
+      .map((id) => channels.find((ch) => ch.id === id)?.name)
+      .filter(Boolean) as string[];
+    const first = names[0] ?? `${channelIds.length} selected`;
+    return names.length > 1 ? `${first} +${names.length - 1}` : first;
+  }
+
+  // Legacy per-monitor fields are only rendered (and only sent) for old
+  // monitors that already carry a value — new monitors use channels only.
+  const legacyEmail = editing && Boolean(monitor?.notifyEmail);
+  const legacySlack = editing && Boolean(monitor?.slackWebhookUrl);
+  const legacyTelegram = editing && Boolean(monitor?.telegramChatId);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+
+    const payload: Record<string, unknown> = editing
+      ? {
+          name,
+          // push monitors have no target (the job reports in itself)
+          ...(type !== "push" ? { target } : {}),
+          port: type === "tcp" && port ? Number(port) : null,
+          expiryReminderDays:
+            type === "ssl" && expiryReminderDays
+              ? Number(expiryReminderDays)
+              : null,
+          ignoreTlsErrors: type === "ssl" ? ignoreTlsErrors : false,
+          intervalSeconds: Number(interval),
+          timeoutSeconds: Number(timeout_),
+          failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
+          webhookUrl: webhookUrl || null,
+          // channel selection: present = replace (empty array clears)
+          notificationChannelIds: channelIds,
+          // legacy per-monitor fields: only sent when their input is rendered
+          // (monitors that already had a value) so nothing is silently cleared
+          ...(legacyEmail ? { notifyEmail: notifyEmail || null } : {}),
+          ...(legacySlack ? { slackWebhookUrl: slackWebhookUrl || null } : {}),
+          ...(legacyTelegram ? { telegramChatId: telegramChatId || null } : {}),
+          // keyword fields: null clears the assertion; matching is case-sensitive
+          keyword: type === "http" && keyword ? keyword : null,
+          ...(type === "http" ? { invertKeyword } : {}),
+          // dns fields: null clears the assertion; exact/contains matching
+          // semantics live in apps/monitor/src/checks/dns.ts
+          dnsRecordType: type === "dns" ? dnsRecordType : null,
+          dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
+          // advanced http fields: null clears; httpHeaders only sent when at
+          // least one row has a name so an empty editor is a no-op
+          httpMethod: type === "http" ? httpMethod : null,
+          httpHeaders:
+            type === "http" && httpHeaders.some((r) => r.name.trim())
+              ? Object.fromEntries(
+                  httpHeaders
+                    .filter((r) => r.name.trim())
+                    .map((r) => [r.name.trim(), r.value]),
+                )
+              : null,
+          httpBody: type === "http" && httpBody ? httpBody : null,
+          httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
+          graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
+        }
+      : {
+          name,
+          type,
+          ...(type !== "push" ? { target } : {}),
+          port: type === "tcp" && port ? Number(port) : null,
+          expiryReminderDays:
+            type === "ssl" && expiryReminderDays
+              ? Number(expiryReminderDays)
+              : null,
+          ignoreTlsErrors: type === "ssl" ? ignoreTlsErrors : false,
+          intervalSeconds: Number(interval),
+          timeoutSeconds: Number(timeout_),
+          failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
+          webhookUrl: webhookUrl || null,
+          notificationChannelIds: channelIds,
+          keyword: type === "http" && keyword ? keyword : null,
+          ...(type === "http" && keyword ? { invertKeyword } : {}),
+          dnsRecordType: type === "dns" ? dnsRecordType : null,
+          dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
+          httpMethod: type === "http" ? httpMethod : null,
+          httpHeaders:
+            type === "http" && httpHeaders.some((r) => r.name.trim())
+              ? Object.fromEntries(
+                  httpHeaders
+                    .filter((r) => r.name.trim())
+                    .map((r) => [r.name.trim(), r.value]),
+                )
+              : null,
+          httpBody: type === "http" && httpBody ? httpBody : null,
+          httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
+          graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
+        };
+
+    const res = await fetch(
+      editing ? `/api/monitors/${monitor!.id}` : "/api/monitors",
+      {
+        method: editing ? "PATCH" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+
+    if (!res.ok) {
+      toast.error(
+        editing
+          ? "Monitor could not be saved. Check the fields and try again."
+          : "Could not create the monitor. Check the fields and try again.",
+      );
+      setBusy(false);
+      return;
+    }
+    toast.success(editing ? "Monitor saved." : "Monitor created.");
+    const saved = (await res.json()) as { id: string };
+    router.push(`/monitors/${saved.id}`);
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <div className="mb-4">
+        <Label htmlFor="m-name" className="text-[13px]">
+          Name
+        </Label>
+        <Input
+          id="m-name"
+          required
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="My website"
+          className="mt-1.5"
+        />
+      </div>
+
+      <div className="mb-4">
+        <Label htmlFor="m-type" className="text-[13px]">
+          Type
+        </Label>
+        <Select
+          value={type}
+          onValueChange={(v) => setType(v as typeof type)}
+          disabled={editing}
+        >
+          <SelectTrigger id="m-type" className="mt-1.5 w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="http">HTTP(S)</SelectItem>
+            <SelectItem value="tcp">TCP</SelectItem>
+            <SelectItem value="ping">Ping (ICMP)</SelectItem>
+            <SelectItem value="ssl">SSL Certificate</SelectItem>
+            <SelectItem value="dns">DNS Record</SelectItem>
+            <SelectItem value="push">Heartbeat (push)</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {type === "push" && (
+        <div className="mb-4 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-[12.5px] text-muted-foreground">
+          Dead-man&apos;s switch for cron jobs and internal services: your job
+          pings the push URL we generate after saving, and we alert when the
+          heartbeat stops. No URL or port needed — the monitored side reports in.
+        </div>
+      )}
+
+      {type !== "push" && (
+        <div className="mb-4">
+          <Label htmlFor="m-target" className="text-[13px]">
+            {type === "http" ? "URL" : type === "ssl" || type === "dns" ? "Hostname" : "Host"}
+          </Label>
+          <Input
+            id="m-target"
+            required
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder={
+              type === "http" ? "https://example.com" : type === "ssl" ? "example.com" : "example.com"
+            }
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          {type === "ssl" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Connects on port 443 by default — certificate expiry is reported on each check.
+            </p>
+          )}
+        </div>
+      )}
+
+      {type === "tcp" && (
+        <div className="mb-4">
+          <Label htmlFor="m-port" className="text-[13px]">
+            Port
+          </Label>
+          <Input
+            id="m-port"
+            type="number"
+            min={1}
+            max={65535}
+            required
+            value={port}
+            onChange={(e) => setPort(e.target.value)}
+            placeholder="5432"
+            className="mt-1.5 font-mono text-[13px]"
+          />
+        </div>
+      )}
+
+      {type === "ssl" && (
+        <>
+          <div className="mb-4">
+            <Label htmlFor="m-reminder" className="text-[13px]">
+              Reminder days <span className="text-muted-foreground">(optional)</span>
+            </Label>
+            <Input
+              id="m-reminder"
+              type="number"
+              min={1}
+              max={365}
+              value={expiryReminderDays}
+              onChange={(e) => setExpiryReminderDays(e.target.value)}
+              placeholder="30"
+              className="mt-1.5 font-mono text-[13px]"
+            />
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Warn when the certificate expires within this many days (still monitored as up).
+            </p>
+          </div>
+
+          <div className="mb-4 flex items-center gap-2">
+            <Checkbox
+              id="m-ignore-tls"
+              checked={ignoreTlsErrors}
+              onCheckedChange={(v) => setIgnoreTlsErrors(v === true)}
+            />
+            <Label htmlFor="m-ignore-tls" className="text-[13px] font-normal">
+              Ignore TLS errors{" "}
+              <span className="text-muted-foreground">
+                (accept self-signed certificates — internal TLS)
+              </span>
+            </Label>
+          </div>
+        </>
+      )}
+
+      {type === "dns" && (
+        <>
+          <div className="mb-4">
+            <Label htmlFor="m-dns-record-type" className="text-[13px]">
+              Record type
+            </Label>
+            <Select value={dnsRecordType} onValueChange={setDnsRecordType}>
+              <SelectTrigger id="m-dns-record-type" className="mt-1.5 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="A">A</SelectItem>
+                <SelectItem value="AAAA">AAAA</SelectItem>
+                <SelectItem value="CNAME">CNAME</SelectItem>
+                <SelectItem value="MX">MX</SelectItem>
+                <SelectItem value="TXT">TXT</SelectItem>
+                <SelectItem value="NS">NS</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="mb-4">
+            <Label htmlFor="m-dns-expected" className="text-[13px]">
+              Expected value{" "}
+              <span className="text-muted-foreground">(optional)</span>
+            </Label>
+            <Input
+              id="m-dns-expected"
+              data-testid="dns-expected-input"
+              value={dnsExpectedValue}
+              onChange={(e) => setDnsExpectedValue(e.target.value)}
+              placeholder={dnsRecordType === "MX" ? "10 mail.example.com" : dnsRecordType === "TXT" ? "v=spf1 -all" : "e.g. 93.184.216.34"}
+              className="mt-1.5 font-mono text-[13px]"
+            />
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              {dnsRecordType === "MX" || dnsRecordType === "TXT"
+                ? "Up while at least one record contains this value (case-insensitive)."
+                : "Up while at least one record equals this value (case-insensitive)."}
+              {" "}Empty = any healthy answer counts as up; resolved values are shown on the checks list.
+            </p>
+          </div>
+        </>
+      )}
+
+      {type === "http" && (
+        <div className="mb-4">
+          <Label htmlFor="m-keyword" className="text-[13px]">
+            Keyword{" "}
+            <span className="text-muted-foreground">(optional, case sensitive)</span>
+          </Label>
+          <Input
+            id="m-keyword"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="e.g. 200 OK"
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          <p className="mt-1.5 text-[12px] text-muted-foreground">
+            The check fails if the response body{" "}
+            {invertKeyword ? "contains" : "does not contain"} the keyword.
+          </p>
+          <label
+            htmlFor="m-invert-keyword"
+            className="mt-2.5 flex cursor-pointer items-center gap-2 text-[13px]"
+          >
+            <Checkbox
+              id="m-invert-keyword"
+              checked={invertKeyword}
+              onCheckedChange={(v) => setInvertKeyword(v === true)}
+            />
+            Invert match (fail when the keyword IS present)
+          </label>
+        </div>
+      )}
+
+      {type === "http" && (
+        <div className="mb-4">
+          <button
+            type="button"
+            className="flex items-center gap-1.5 text-sm font-medium text-neutral-300 hover:text-white"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen(!advancedOpen)}
+          >
+            <span className="inline-block w-3 text-center">{advancedOpen ? "▾" : "▸"}</span>
+            Advanced HTTP options
+          </button>
+          {advancedOpen && (
+            <div className="mt-3 space-y-3 rounded-md border border-neutral-800 p-3">
+              <div>
+                <Label htmlFor="m-http-method">Method</Label>
+                <Select value={httpMethod} onValueChange={setHttpMethod}>
+                  <SelectTrigger id="m-http-method" className="mt-1.5 w-32">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {["GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "DELETE"].map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label>Headers (max 15)</Label>
+                <div className="mt-1.5 space-y-1.5">
+                  {httpHeaders.map((row, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <Input
+                        value={row.name}
+                        placeholder="Header-Name"
+                        aria-label={`Header name ${idx + 1}`}
+                        maxLength={64}
+                        className="w-44"
+                        onChange={(e) =>
+                          setHttpHeaders(
+                            httpHeaders.map((r, i) =>
+                              i === idx ? { ...r, name: e.target.value } : r,
+                            ),
+                          )
+                        }
+                      />
+                      <Input
+                        value={row.value}
+                        placeholder="value"
+                        aria-label={`Header value ${idx + 1}`}
+                        maxLength={512}
+                        className="flex-1"
+                        onChange={(e) =>
+                          setHttpHeaders(
+                            httpHeaders.map((r, i) =>
+                              i === idx ? { ...r, value: e.target.value } : r,
+                            ),
+                          )
+                        }
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Remove header ${idx + 1}`}
+                        onClick={() =>
+                          setHttpHeaders(httpHeaders.filter((_, i) => i !== idx))
+                        }
+                      >
+                        ✕
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={httpHeaders.length >= 15}
+                    onClick={() =>
+                      setHttpHeaders([...httpHeaders, { name: "", value: "" }])
+                    }
+                  >
+                    + Add header
+                  </Button>
+                </div>
+              </div>
+
+              <div>
+                <Label htmlFor="m-http-body">Request body</Label>
+                <textarea
+                  id="m-http-body"
+                  rows={4}
+                  value={httpBody}
+                  maxLength={8192}
+                  disabled={httpMethod === "GET" || httpMethod === "HEAD"}
+                  className="mt-1.5 w-full rounded-md border border-neutral-800 bg-transparent p-2 font-mono text-[13px] text-neutral-200 outline-none focus:border-neutral-600 disabled:opacity-50"
+                  onChange={(e) => setHttpBody(e.target.value)}
+                />
+                <p className="mt-1 text-xs text-neutral-500">
+                  Not allowed for GET/HEAD. Content-Type defaults to
+                  application/json when the body parses as JSON, else
+                  text/plain; charset=utf-8 — set a Content-Type header to
+                  override.
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor="m-http-expected-status">Expected status</Label>
+                <Input
+                  id="m-http-expected-status"
+                  value={httpExpectedStatus}
+                  placeholder="2xx"
+                  maxLength={200}
+                  className="mt-1.5 w-56"
+                  onChange={(e) => setHttpExpectedStatus(e.target.value)}
+                />
+                <p className="mt-1 text-xs text-neutral-500">
+                  Comma-separated: a code (200), a class (2xx), an inclusive
+                  range (200-299) or a mix (204,301). Empty = 2xx.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {type === "push" && (
+        <div className="mb-4">
+          <Label htmlFor="m-grace" className="text-[13px]">
+            Grace period <span className="text-muted-foreground">(optional)</span>
+          </Label>
+          <Input
+            id="m-grace"
+            type="number"
+            min={0}
+            max={86400}
+            value={graceSeconds}
+            onChange={(e) => setGraceSeconds(e.target.value)}
+            placeholder="60"
+            className="mt-1.5 w-32 font-mono text-[13px]"
+          />
+          <p className="mt-1 text-[11.5px] text-muted-foreground">
+            Extra tolerance beyond the interval before the monitor is marked
+            down ({interval}s interval + {graceSeconds ? `${graceSeconds}s` : `${interval}s default`} grace).
+          </p>
+        </div>
+      )}
+
+      <div className="mb-4 flex gap-3">
+        <div className="flex-1">
+          <Label htmlFor="m-interval" className="text-[13px]">
+            Interval
+          </Label>
+          <Select value={interval} onValueChange={setIntervalSec}>
+            <SelectTrigger id="m-interval" className="mt-1.5 w-full font-mono text-[13px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="10">10s</SelectItem>
+              <SelectItem value="30">30s</SelectItem>
+              <SelectItem value="60">60s</SelectItem>
+              <SelectItem value="120">120s</SelectItem>
+              <SelectItem value="300">300s</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {type !== "push" && (
+          <div className="flex-1">
+            <Label htmlFor="m-timeout" className="text-[13px]">
+              Timeout
+            </Label>
+            <Select value={timeout_} onValueChange={setTimeoutSec}>
+              <SelectTrigger id="m-timeout" className="mt-1.5 w-full font-mono text-[13px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="5">5s</SelectItem>
+                <SelectItem value="10">10s</SelectItem>
+                <SelectItem value="30">30s</SelectItem>
+                <SelectItem value="60">60s</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+
+      <div className="mb-4">
+        <Label htmlFor="m-failure-threshold" className="text-[13px]">
+          Retry / failure threshold
+        </Label>
+        <Input
+          id="m-failure-threshold"
+          data-testid="failure-threshold-input"
+          type="number"
+          min={1}
+          max={10}
+          required
+          value={failureThreshold}
+          onChange={(e) => setFailureThreshold(e.target.value)}
+          className="mt-1.5 w-24 font-mono text-[13px]"
+        />
+        <p className="mt-1 text-[11.5px] text-muted-foreground">
+          Consecutive failed checks required before the monitor is marked down
+          (1 = alert on the first failure; 3–5 recommended for flaky targets).
+        </p>
+      </div>
+
+      <p className="mb-4 text-[13px] font-medium">Notifications</p>
+      <p className="-mt-2 mb-4 text-[12px] text-muted-foreground">
+        Sent when an incident opens and when it resolves. Manage destinations in{" "}
+        <a href="/settings/channels" className="underline underline-offset-4">
+          Notification channels
+        </a>
+        .
+      </p>
+
+      <div className="mb-6">
+        <Label className="text-[13px]">Channels</Label>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-1.5 w-full justify-between font-normal"
+              data-testid="channel-select-trigger"
+            >
+              <span className="truncate">{channelTriggerLabel()}</span>
+              <span className="text-muted-foreground">▾</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-64" align="start">
+            <DropdownMenuLabel>Notification channels</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {channels.length === 0 ? (
+              <p className="px-2 py-1.5 text-[12.5px] text-muted-foreground">
+                No channels yet — create one under Notification channels.
+              </p>
+            ) : (
+              channels.map((channel) => (
+                <DropdownMenuCheckboxItem
+                  key={channel.id}
+                  checked={channelIds.includes(channel.id)}
+                  onCheckedChange={(checked) => toggleChannel(channel.id, checked === true)}
+                  onSelect={(e) => e.preventDefault()}
+                >
+                  <span className="text-muted-foreground mr-2 text-[11px] uppercase">{channel.type}</span>
+                  {channel.name}
+                </DropdownMenuCheckboxItem>
+              ))
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      <div className="mb-4">
+        <Label htmlFor="m-webhook" className="text-[13px]">
+          Webhook URL <span className="text-muted-foreground">(optional)</span>
+        </Label>
+        <Input
+          id="m-webhook"
+          type="url"
+          value={webhookUrl}
+          onChange={(e) => setWebhookUrl(e.target.value)}
+          placeholder="https://hooks.example.com/..."
+          className="mt-1.5 font-mono text-[13px]"
+        />
+      </div>
+
+      {legacyEmail && (
+        <div className="mb-4">
+          <Label htmlFor="m-notify-email" className="text-[13px]">
+            Legacy notification e-mail{" "}
+            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+          </Label>
+          <Input
+            id="m-notify-email"
+            type="email"
+            value={notifyEmail}
+            onChange={(e) => setNotifyEmail(e.target.value)}
+            placeholder="alerts@example.com"
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          <p className="mt-1.5 text-[12px] text-muted-foreground">
+            Old per-monitor field — consider migrating to a channel. Leave empty
+            to clear it.
+          </p>
+        </div>
+      )}
+
+      {legacySlack && (
+        <div className="mb-4">
+          <Label htmlFor="m-slack-webhook" className="text-[13px]">
+            Legacy Slack webhook URL{" "}
+            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+          </Label>
+          <Input
+            id="m-slack-webhook"
+            type="url"
+            value={slackWebhookUrl}
+            onChange={(e) => setSlackWebhookUrl(e.target.value)}
+            placeholder="https://hooks.slack.com/services/T000/B000/XXXX"
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          <p className="mt-1.5 text-[12px] text-muted-foreground">
+            Old per-monitor field — consider migrating to a channel. Leave empty
+            to clear it.
+          </p>
+        </div>
+      )}
+
+      {legacyTelegram && (
+        <div className="mb-6">
+          <Label htmlFor="m-telegram-chat" className="text-[13px]">
+            Legacy Telegram chat ID{" "}
+            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+          </Label>
+          <Input
+            id="m-telegram-chat"
+            value={telegramChatId}
+            onChange={(e) => setTelegramChatId(e.target.value)}
+            placeholder="-1001234567890"
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          {telegramEnabled === false && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Telegram is currently disabled on this server — the bot token
+              (TELEGRAM_BOT_TOKEN) is not set.
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+        <Button type="button" variant="ghost" onClick={() => router.back()}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy}>
+          {busy ? "..." : editing ? "Save changes" : "Create monitor"}
+        </Button>
+      </div>
+    </form>
+  );
+}

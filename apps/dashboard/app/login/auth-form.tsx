@@ -1,0 +1,175 @@
+"use client";
+
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toast } from "sonner";
+
+/** Response of GET /api/auth/oauth/github/status (proxied from the API). */
+interface OAuthStatus {
+  enabled: boolean;
+  /** Absolute API URL the browser should open to start the OAuth flow. */
+  authorizeUrl?: string;
+}
+
+const OAUTH_ERRORS: Record<string, string> = {
+  oauth_disabled: "GitHub sign-in is not enabled on this server.",
+  oauth_state_mismatch: "GitHub sign-in session expired. Please try again.",
+  oauth_email_missing: "GitHub did not share a verified e-mail address.",
+  oauth_failed: "GitHub sign-in failed. Please try again.",
+};
+
+export default function AuthForm() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextPath = searchParams.get("next") ?? "/";
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [oauth, setOauth] = useState<OAuthStatus | null>(null);
+
+  // Surface errors the API redirects back with (?error=oauth_*), and probe
+  // whether GitHub sign-in is available on this deployment. Both fail soft:
+  // an unreachable API just means no button and no toast.
+  useEffect(() => {
+    const errorCode = searchParams.get("error");
+    if (errorCode?.startsWith("oauth_")) {
+      toast.error(OAUTH_ERRORS[errorCode] ?? OAUTH_ERRORS.oauth_failed);
+    }
+    let cancelled = false;
+    fetch("/api/auth/oauth/github/status")
+      .then((res) => (res.ok ? (res.json() as Promise<OAuthStatus>) : null))
+      .then((status) => {
+        if (!cancelled) setOauth(status?.enabled ? status : { enabled: false });
+      })
+      .catch(() => {
+        if (!cancelled) setOauth({ enabled: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+
+    const res = await fetch(`/api/auth/${mode}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(
+        mode === "register" ? { email, password, name } : { email, password },
+      ),
+    });
+
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      toast.error(
+        body?.error === "email_taken"
+          ? "That e-mail address is already registered."
+          : body?.error === "invalid_credentials"
+            ? "Incorrect e-mail or password."
+            : "Something went wrong. Please try again.",
+      );
+      setBusy(false);
+      return;
+    }
+    if (mode === "register") {
+      toast.success("Account created. Welcome!");
+    }
+
+    router.replace(nextPath.startsWith("/") ? nextPath : "/");
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <Tabs
+        value={mode}
+        onValueChange={(v) => setMode(v as "login" | "register")}
+        className="mb-5"
+      >
+        <TabsList className="grid w-full grid-cols-2">
+          <TabsTrigger value="login">Log in</TabsTrigger>
+          <TabsTrigger value="register">Register</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {mode === "register" && (
+        <div className="mb-4">
+          <Label htmlFor="name" className="text-[13px]">
+            Name
+          </Label>
+          <Input
+            id="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Jane Doe"
+            className="mt-1.5"
+          />
+        </div>
+      )}
+
+      <div className="mb-4">
+        <Label htmlFor="email" className="text-[13px]">
+          E-mail
+        </Label>
+        <Input
+          id="email"
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="ada@example.com"
+          className="mt-1.5"
+        />
+      </div>
+
+      <div className="mb-6">
+        <Label htmlFor="password" className="text-[13px]">
+          Password
+        </Label>
+        <Input
+          id="password"
+          type="password"
+          required
+          minLength={mode === "register" ? 8 : 1}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="••••••••"
+          className="mt-1.5"
+        />
+      </div>
+
+      <Button type="submit" disabled={busy} className="w-full">
+        {busy ? "..." : mode === "login" ? "Log in" : "Create account"}
+      </Button>
+
+      {oauth?.enabled && oauth.authorizeUrl && (
+        <div className="mt-4">
+          <div className="mb-4 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            or
+            <span className="h-px flex-1 bg-border" />
+          </div>
+          <Button variant="outline" className="w-full" asChild>
+            <a href={oauth.authorizeUrl} data-testid="github-oauth-button">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+              </svg>
+              Continue with GitHub
+            </a>
+          </Button>
+        </div>
+      )}
+    </form>
+  );
+}

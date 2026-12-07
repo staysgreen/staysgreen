@@ -1,0 +1,1241 @@
+/**
+ * Data access layer. All drizzle calls live here so route handlers can be
+ * unit-tested with fake repositories, and repositories can be integration
+ * tested against real PostgreSQL (CI).
+ *
+ * Ownership is workspace-based: monitors and status pages belong to a
+ * workspace; access is granted via workspace_members roles.
+ */
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
+import type { Database } from "@staysgreen/db";
+import {
+  auditLogs,
+  checks,
+  incidents,
+  maintenanceWindows,
+  monitorNotificationChannels,
+  monitors,
+  notificationChannels,
+  statusPageDomains,
+  statusPageGroups,
+  statusPageMonitors,
+  statusPages,
+  userEvents,
+  userSessions,
+  users,
+  workspaceInvites,
+  workspaceMembers,
+  workspaces,
+  type MaintenanceWindow,
+  type Monitor,
+  type Incident,
+  type NotificationChannel,
+  type StatusPage,
+  type StatusPageDomain,
+  type StatusPageSubscriber,
+  type StatusPageGroup,
+  type User,
+  type UserEvent,
+  type UserSession,
+  type Workspace,
+  type WorkspaceInvite,
+  type WorkspaceMember,
+  type NewUserEvent,
+} from "@staysgreen/db";
+import type { z } from "zod";
+import type { DailyUptimeBucket, PublicIncident, UptimeBucket, UptimeWindow, UptimeWindows } from "@staysgreen/db";
+import type { IncidentUpdateItem, IncidentUpdateStatus } from "@staysgreen/db";
+import {
+  getMonitorDailyUptime,
+  getMonitorUptimeWindows,
+  getUptimeBuckets,
+  listPublicIncidents,
+} from "@staysgreen/db";
+import { listUpcomingMaintenance as listUpcomingMaintenanceOp, type UpcomingMaintenance } from "@staysgreen/db";
+import { recordPushPing as recordPushPingOp } from "@staysgreen/db";
+import {
+  listIncidentUpdates as listIncidentUpdatesOp,
+  insertIncidentUpdate as insertIncidentUpdateOp,
+  confirmSubscriberByToken,
+  findSubscriberByEmail,
+  unsubscribeSubscriberByToken,
+  upsertSubscriber,
+  type SubscriberConfirmState,
+} from "@staysgreen/db";
+import type { createMonitorSchema, updateMonitorSchema } from "./validation";
+
+export type Repos = ReturnType<typeof createRepositories>;
+
+/** One audit-trail entry as served to the dashboard. */
+export interface AuditLogEntry {
+  id: string;
+  userId: string | null;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: Date;
+  /** Actor's current identity — null once the user row is deleted. */
+  actorEmail: string | null;
+  actorName: string | null;
+}
+
+/** One in-app notification event as served to the dashboard bell. */
+export interface UserEventEntry {
+  id: string;
+  workspaceId: string;
+  /** Dotted event name, e.g. "incident.opened", "invite.accepted". */
+  type: string;
+  title: string;
+  body: string | null;
+  /** Dashboard-relative path to act on (null = no link). */
+  link: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
+export function createRepositories(db: Database["db"]) {
+  return {
+    async getUserByEmail(email: string): Promise<User | null> {
+      const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async getUserById(id: string): Promise<User | null> {
+      const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async insertUser(values: { email: string; passwordHash: string | null; name?: string | null }): Promise<User> {
+      const rows = await db.insert(users).values(values).returning();
+      return rows[0]!;
+    },
+
+    async updateUser(id: string, patch: { name?: string | null }): Promise<User | null> {
+      const rows = await db.update(users).set(patch).where(eq(users.id, id)).returning();
+      return rows[0] ?? null;
+    },
+
+    async updateUserPassword(id: string, passwordHash: string): Promise<boolean> {
+      const rows = await db.update(users).set({ passwordHash }).where(eq(users.id, id)).returning();
+      return rows.length > 0;
+    },
+
+    // ---- login sessions ----
+
+    async createSession(values: {
+      userId: string;
+      expiresAt: Date;
+      userAgent: string | null;
+      ip: string | null;
+    }): Promise<UserSession> {
+      const rows = await db.insert(userSessions).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getSession(id: string): Promise<UserSession | null> {
+      const rows = await db.select().from(userSessions).where(eq(userSessions.id, id)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async listActiveSessions(userId: string): Promise<UserSession[]> {
+      return db
+        .select()
+        .from(userSessions)
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            isNull(userSessions.revokedAt),
+            gt(userSessions.expiresAt, new Date()),
+          ),
+        )
+        .orderBy(desc(userSessions.lastSeenAt));
+    },
+
+    async revokeSession(id: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(userSessions.id, id), eq(userSessions.userId, userId), isNull(userSessions.revokedAt)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** Revokes every active session except `exceptId` (password change / sign out everywhere). */
+    async revokeOtherSessions(userId: string, exceptId?: string | null): Promise<number> {
+      const rows = await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            isNull(userSessions.revokedAt),
+            exceptId ? ne(userSessions.id, exceptId) : undefined,
+          ),
+        )
+        .returning();
+      return rows.length;
+    },
+
+    async touchSession(id: string): Promise<void> {
+      await db.update(userSessions).set({ lastSeenAt: new Date() }).where(eq(userSessions.id, id));
+    },
+
+    // ---- workspaces ----
+
+    async createWorkspace(values: { name: string }): Promise<Workspace> {
+      const rows = await db.insert(workspaces).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getWorkspace(id: string): Promise<Workspace | null> {
+      const rows = await db.select().from(workspaces).where(eq(workspaces.id, id)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    /** Patches workspace settings (name + weekly digest opt-in fields). */
+    async updateWorkspace(
+      id: string,
+      patch: { name?: string; digestEnabled?: boolean; digestDay?: number },
+    ): Promise<Workspace | null> {
+      const rows = await db.update(workspaces).set(patch).where(eq(workspaces.id, id)).returning();
+      return rows[0] ?? null;
+    },
+
+    /** Hard-deletes a workspace; members, invites and content cascade in PostgreSQL. */
+    async deleteWorkspace(id: string): Promise<boolean> {
+      const rows = await db.delete(workspaces).where(eq(workspaces.id, id)).returning();
+      return rows.length > 0;
+    },
+
+    async listWorkspacesForUser(userId: string): Promise<Array<{ workspace: Workspace; role: string }>> {
+      const rows = await db
+        .select({ workspace: workspaces, role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+        .where(eq(workspaceMembers.userId, userId))
+        .orderBy(workspaceMembers.createdAt);
+      return rows;
+    },
+
+    async getMember(workspaceId: string, userId: string): Promise<WorkspaceMember | null> {
+      const rows = await db
+        .select()
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async addMember(values: { workspaceId: string; userId: string; role: string }): Promise<WorkspaceMember> {
+      const rows = await db.insert(workspaceMembers).values(values).returning();
+      return rows[0]!;
+    },
+
+    async listMembers(workspaceId: string): Promise<Array<{ member: WorkspaceMember; user: User }>> {
+      const rows = await db
+        .select({ member: workspaceMembers, user: users })
+        .from(workspaceMembers)
+        .innerJoin(users, eq(workspaceMembers.userId, users.id))
+        .where(eq(workspaceMembers.workspaceId, workspaceId))
+        .orderBy(workspaceMembers.createdAt);
+      return rows;
+    },
+
+    async removeMember(workspaceId: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .delete(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    async updateMemberRole(workspaceId: string, userId: string, role: string): Promise<WorkspaceMember | null> {
+      const rows = await db
+        .update(workspaceMembers)
+        .set({ role })
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Moves ownership in one transaction: the target becomes owner and the
+     * current owner is demoted to admin, so the workspace never loses its
+     * owner even if the second update fails.
+     */
+    async transferOwnership(
+      workspaceId: string,
+      fromUserId: string,
+      toUserId: string,
+    ): Promise<{ target: WorkspaceMember | null; previous: WorkspaceMember | null }> {
+      return db.transaction(async (tx) => {
+        const targetRows = await tx
+          .update(workspaceMembers)
+          .set({ role: "owner" })
+          .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, toUserId)))
+          .returning();
+        const previousRows = await tx
+          .update(workspaceMembers)
+          .set({ role: "admin" })
+          .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, fromUserId)))
+          .returning();
+        return { target: targetRows[0] ?? null, previous: previousRows[0] ?? null };
+      });
+    },
+
+    /** Number of members holding the owner role (last-owner protection). */
+    async countOwners(workspaceId: string): Promise<number> {
+      const rows = await db
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.role, "owner")));
+      return rows.length;
+    },
+
+    // ---- invites ----
+
+    async createInvite(values: {
+      workspaceId: string;
+      email: string;
+      role: string;
+      token: string;
+      invitedBy: string;
+      expiresAt: Date;
+    }): Promise<WorkspaceInvite> {
+      const rows = await db.insert(workspaceInvites).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getInviteByToken(token: string): Promise<WorkspaceInvite | null> {
+      const rows = await db.select().from(workspaceInvites).where(eq(workspaceInvites.token, token)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Invite history (excluding revoked) with inviter info so the UI can show
+     * status badges (active/expired/used). Pending invites keep their token;
+     * accepted/expired ones are listed for transparency.
+     */
+    async listInvites(
+      workspaceId: string,
+    ): Promise<Array<{ invite: WorkspaceInvite; inviterEmail: string | null; inviterName: string | null }>> {
+      return db
+        .select({
+          invite: workspaceInvites,
+          inviterEmail: users.email,
+          inviterName: users.name,
+        })
+        .from(workspaceInvites)
+        .leftJoin(users, eq(workspaceInvites.invitedBy, users.id))
+        .where(and(eq(workspaceInvites.workspaceId, workspaceId), ne(workspaceInvites.status, "revoked")))
+        .orderBy(desc(workspaceInvites.createdAt))
+        .limit(50);
+    },
+
+    async setInviteStatus(id: string, status: string): Promise<void> {
+      await db.update(workspaceInvites).set({ status }).where(eq(workspaceInvites.id, id));
+    },
+
+    // ---- monitors ----
+
+    async insertMonitor(
+      workspaceId: string,
+      createdBy: string | null,
+      body: z.infer<typeof createMonitorSchema>,
+    ): Promise<Monitor> {
+      const rows = await db
+        .insert(monitors)
+        .values({
+          userId: createdBy,
+          workspaceId,
+          name: body.name,
+          type: body.type,
+          // push monitors have no target; the row keeps a fixed placeholder
+          target: body.type === "push" ? "push" : body.target!,
+          port: body.port ?? null,
+          intervalSeconds: body.intervalSeconds,
+          timeoutSeconds: body.timeoutSeconds,
+          failureThreshold: body.failureThreshold,
+          webhookUrl: body.webhookUrl ?? null,
+          notifyEmail: body.notifyEmail ?? null,
+          slackWebhookUrl: body.slackWebhookUrl ?? null,
+          telegramChatId: body.telegramChatId ?? null,
+          expiryReminderDays: body.expiryReminderDays ?? null,
+          ignoreTlsErrors: body.ignoreTlsErrors ?? false,
+          keyword: body.keyword ?? null,
+          invertKeyword: body.invertKeyword ?? false,
+          // push-only: token generated on create (rotatable via regenerate-token)
+          pushToken: body.type === "push" ? crypto.randomUUID() : null,
+          graceSeconds: body.type === "push" ? (body.graceSeconds ?? null) : null,
+          dnsRecordType: body.dnsRecordType ?? null,
+          dnsExpectedValue: body.dnsExpectedValue ?? null,
+          // http-only advanced request fields; non-http rows stay null and
+          // httpMethod defaults to an explicit "GET" (schema default is null)
+          httpMethod: body.type === "http" ? (body.httpMethod ?? "GET") : null,
+          httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
+          httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
+          httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
+        })
+        .returning();
+      return rows[0]!;
+    },
+
+    async listMonitors(workspaceId: string): Promise<Monitor[]> {
+      return db.select().from(monitors).where(eq(monitors.workspaceId, workspaceId)).orderBy(desc(monitors.createdAt));
+    },
+
+    async getMonitor(id: string, workspaceId: string): Promise<Monitor | null> {
+      const rows = await db
+        .select()
+        .from(monitors)
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async updateMonitor(
+      id: string,
+      workspaceId: string,
+      patch: z.infer<typeof updateMonitorSchema>,
+    ): Promise<Monitor | null> {
+      const rows = await db
+        .update(monitors)
+        .set(patch)
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    async deleteMonitor(id: string, workspaceId: string): Promise<boolean> {
+      const rows = await db
+        .delete(monitors)
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    // ---- notification channels ----
+
+    async listNotificationChannels(workspaceId: string): Promise<NotificationChannel[]> {
+      return db
+        .select()
+        .from(notificationChannels)
+        .where(eq(notificationChannels.workspaceId, workspaceId))
+        .orderBy(desc(notificationChannels.createdAt));
+    },
+
+    async getNotificationChannel(id: string, workspaceId: string): Promise<NotificationChannel | null> {
+      const rows = await db
+        .select()
+        .from(notificationChannels)
+        .where(and(eq(notificationChannels.id, id), eq(notificationChannels.workspaceId, workspaceId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async insertNotificationChannel(values: {
+      workspaceId: string;
+      name: string;
+      type: NotificationChannel["type"];
+      slackWebhookUrl: string | null;
+      telegramChatId: string | null;
+      emailTo: string | null;
+      webhookUrl: string | null;
+      webhookSecret: string | null;
+      discordWebhookUrl: string | null;
+      notifyOn: "all" | "down_only" | "recovery_only";
+    }): Promise<NotificationChannel> {
+      const rows = await db.insert(notificationChannels).values(values).returning();
+      return rows[0]!;
+    },
+
+    async updateNotificationChannel(
+      id: string,
+      workspaceId: string,
+      patch: {
+        name?: string;
+        slackWebhookUrl?: string | null;
+        telegramChatId?: string | null;
+        emailTo?: string | null;
+        webhookUrl?: string | null;
+        webhookSecret?: string | null;
+        discordWebhookUrl?: string | null;
+        notifyOn?: "all" | "down_only" | "recovery_only";
+      },
+    ): Promise<NotificationChannel | null> {
+      const rows = await db
+        .update(notificationChannels)
+        .set(patch)
+        .where(and(eq(notificationChannels.id, id), eq(notificationChannels.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /** Resolves a monitor by its public push token (push endpoint, no auth). */
+    async getMonitorByPushToken(token: string): Promise<Monitor | null> {
+      const rows = await db.select().from(monitors).where(eq(monitors.pushToken, token)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    /** Rotates the push token of a push monitor (regenerate-token route). */
+    async rotatePushToken(id: string, workspaceId: string): Promise<Monitor | null> {
+      const rows = await db
+        .update(monitors)
+        .set({ pushToken: crypto.randomUUID() })
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    async deleteNotificationChannel(id: string, workspaceId: string): Promise<boolean> {
+      const rows = await db
+        .delete(notificationChannels)
+        .where(and(eq(notificationChannels.id, id), eq(notificationChannels.workspaceId, workspaceId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** How many monitors reference a channel (delete warning in the UI). */
+    async countChannelMonitors(channelId: string): Promise<number> {
+      const rows = await db
+        .select({ monitorId: monitorNotificationChannels.monitorId })
+        .from(monitorNotificationChannels)
+        .where(eq(monitorNotificationChannels.channelId, channelId));
+      return rows.length;
+    },
+
+    /** Verifies each channel belongs to the workspace before linking. */
+    async ownsNotificationChannels(workspaceId: string, channelIds: string[]): Promise<boolean> {
+      if (channelIds.length === 0) return true;
+      const rows = await db
+        .select({ id: notificationChannels.id })
+        .from(notificationChannels)
+        .where(eq(notificationChannels.workspaceId, workspaceId));
+      const owned = new Set(rows.map((r) => r.id));
+      return channelIds.every((id) => owned.has(id));
+    },
+
+    /** Replaces a monitor's channel selection (same pattern as status pages). */
+    async setMonitorNotificationChannels(monitorId: string, channelIds: string[]): Promise<void> {
+      await db.delete(monitorNotificationChannels).where(eq(monitorNotificationChannels.monitorId, monitorId));
+      if (channelIds.length > 0) {
+        await db
+          .insert(monitorNotificationChannels)
+          .values([...new Set(channelIds)].map((channelId) => ({ monitorId, channelId })));
+      }
+    },
+
+    async listMonitorNotificationChannelIds(monitorId: string): Promise<string[]> {
+      const rows = await db
+        .select({ channelId: monitorNotificationChannels.channelId })
+        .from(monitorNotificationChannels)
+        .innerJoin(notificationChannels, eq(monitorNotificationChannels.channelId, notificationChannels.id))
+        .where(eq(monitorNotificationChannels.monitorId, monitorId))
+        .orderBy(asc(notificationChannels.name));
+      return rows.map((r) => r.channelId);
+    },
+
+    /** One query for annotating a whole monitor list with channel ids. */
+    async listMonitorNotificationChannelMap(
+      workspaceId: string,
+    ): Promise<Map<string, string[]>> {
+      const rows = await db
+        .select({ monitorId: monitorNotificationChannels.monitorId, channelId: monitorNotificationChannels.channelId })
+        .from(monitorNotificationChannels)
+        .innerJoin(monitors, eq(monitorNotificationChannels.monitorId, monitors.id))
+        .where(eq(monitors.workspaceId, workspaceId));
+      const map = new Map<string, string[]>();
+      for (const row of rows) {
+        const ids = map.get(row.monitorId) ?? [];
+        ids.push(row.channelId);
+        map.set(row.monitorId, ids);
+      }
+      return map;
+    },
+
+    /**
+     * Records an accepted heartbeat: ok check row (+ optional ?msg=) and the
+     * last_pushed_at stamp. No status/incident transitions — those belong to
+     * the worker's expiry evaluation (see claimLatePushMonitors in @staysgreen/db).
+     */
+    async recordPushPing(monitorId: string, message: string | null): Promise<void> {
+      await recordPushPingOp(db, monitorId, message);
+    },
+
+    /**
+     * Bulk status change (pause/resume). Scoped to the workspace so ids from
+     * other workspaces are silently ignored; returns the ids actually updated.
+     */
+    async bulkUpdateStatus(
+      ids: string[],
+      workspaceId: string,
+      status: Monitor["status"],
+    ): Promise<string[]> {
+      if (ids.length === 0) return [];
+      const rows = await db
+        .update(monitors)
+        .set({ status })
+        .where(and(eq(monitors.workspaceId, workspaceId), inArray(monitors.id, ids)))
+        .returning({ id: monitors.id });
+      return rows.map((r) => r.id);
+    },
+
+    /** Bulk delete, workspace-scoped like bulkUpdateStatus; returns deleted ids. */
+    async bulkDelete(ids: string[], workspaceId: string): Promise<string[]> {
+      if (ids.length === 0) return [];
+      const rows = await db
+        .delete(monitors)
+        .where(and(eq(monitors.workspaceId, workspaceId), inArray(monitors.id, ids)))
+        .returning({ id: monitors.id });
+      return rows.map((r) => r.id);
+    },
+
+    async listChecks(monitorId: string, limit: number) {
+      return db
+        .select()
+        .from(checks)
+        .where(eq(checks.monitorId, monitorId))
+        .orderBy(desc(checks.checkedAt))
+        .limit(limit);
+    },
+
+    /** Checks newer than `since`, newest first (uses checks_monitor_checked_at_idx). */
+    async listChecksSince(monitorId: string, since: Date, limit: number) {
+      return db
+        .select()
+        .from(checks)
+        .where(and(eq(checks.monitorId, monitorId), gte(checks.checkedAt, since)))
+        .orderBy(desc(checks.checkedAt))
+        .limit(limit);
+    },
+
+    async listIncidents(monitorId: string, limit: number) {
+      const rows = await db
+        .select({ incident: incidents, acknowledgedByName: users.name })
+        .from(incidents)
+        .leftJoin(users, eq(incidents.acknowledgedBy, users.id))
+        .where(eq(incidents.monitorId, monitorId))
+        .orderBy(desc(incidents.startedAt))
+        .limit(limit);
+      return rows.map((r) => ({ ...r.incident, acknowledgedByName: r.acknowledgedByName }));
+    },
+
+    async getIncident(monitorId: string, incidentId: string): Promise<Incident | null> {
+      const rows = await db
+        .select()
+        .from(incidents)
+        .where(and(eq(incidents.id, incidentId), eq(incidents.monitorId, monitorId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Acknowledges an incident. Idempotent: the first acknowledgement wins —
+     * re-acknowledging keeps the original acknowledgedAt/by (200, not 409).
+     */
+    async acknowledgeIncident(monitorId: string, incidentId: string, userId: string): Promise<Incident | null> {
+      const rows = await db
+        .update(incidents)
+        .set({
+          acknowledgedAt: sql`coalesce(${incidents.acknowledgedAt}, now())`,
+          acknowledgedBy: sql`coalesce(${incidents.acknowledgedBy}, ${userId}::uuid)`,
+        })
+        .where(and(eq(incidents.id, incidentId), eq(incidents.monitorId, monitorId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    async updateIncidentNotes(
+      monitorId: string,
+      incidentId: string,
+      notes: string | null,
+    ): Promise<Incident | null> {
+      const rows = await db
+        .update(incidents)
+        .set({ notes })
+        .where(and(eq(incidents.id, incidentId), eq(incidents.monitorId, monitorId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Timeline updates of one incident, newest first (dashboard expands an
+     * incident row to show this). Author names are resolved so the UI can
+     * attribute updates; null = system update (e.g. auto-resolve).
+     */
+    async listIncidentUpdates(incidentId: string): Promise<IncidentUpdateItem[]> {
+      return listIncidentUpdatesOp(db, incidentId, "desc");
+    },
+
+    /** Appends one timeline update (POST …/updates). */
+    async insertIncidentUpdate(values: {
+      incidentId: string;
+      userId: string | null;
+      status: IncidentUpdateStatus;
+      message: string;
+    }): Promise<IncidentUpdateItem> {
+      return insertIncidentUpdateOp(db, values);
+    },
+
+    // ---- maintenance windows ----
+
+    async listMaintenanceWindows(workspaceId: string): Promise<MaintenanceWindow[]> {
+      return db
+        .select()
+        .from(maintenanceWindows)
+        .where(eq(maintenanceWindows.workspaceId, workspaceId))
+        .orderBy(desc(maintenanceWindows.startsAt));
+    },
+
+    async getMaintenanceWindow(id: string, workspaceId: string): Promise<MaintenanceWindow | null> {
+      const rows = await db
+        .select()
+        .from(maintenanceWindows)
+        .where(and(eq(maintenanceWindows.id, id), eq(maintenanceWindows.workspaceId, workspaceId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async insertMaintenanceWindow(values: {
+      workspaceId: string;
+      name: string;
+      startsAt: Date;
+      endsAt: Date;
+      recurrence: string;
+      monitorIds: string[] | null;
+    }): Promise<MaintenanceWindow> {
+      const rows = await db
+        .insert(maintenanceWindows)
+        .values({
+          workspaceId: values.workspaceId,
+          name: values.name,
+          startsAt: values.startsAt,
+          endsAt: values.endsAt,
+          recurrence: values.recurrence as MaintenanceWindow["recurrence"],
+          monitorIds: values.monitorIds,
+        })
+        .returning();
+      return rows[0]!;
+    },
+
+    async updateMaintenanceWindow(
+      id: string,
+      workspaceId: string,
+      patch: {
+        name: string;
+        startsAt: Date;
+        endsAt: Date;
+        recurrence: string;
+        monitorIds: string[] | null;
+      },
+    ): Promise<MaintenanceWindow | null> {
+      const rows = await db
+        .update(maintenanceWindows)
+        .set({
+          name: patch.name,
+          startsAt: patch.startsAt,
+          endsAt: patch.endsAt,
+          recurrence: patch.recurrence as MaintenanceWindow["recurrence"],
+          monitorIds: patch.monitorIds,
+        })
+        .where(and(eq(maintenanceWindows.id, id), eq(maintenanceWindows.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    async deleteMaintenanceWindow(id: string, workspaceId: string): Promise<boolean> {
+      const rows = await db
+        .delete(maintenanceWindows)
+        .where(and(eq(maintenanceWindows.id, id), eq(maintenanceWindows.workspaceId, workspaceId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    // ---- status pages ----
+
+    async getStatusPageBySlug(slug: string): Promise<StatusPage | null> {
+      const rows = await db.select().from(statusPages).where(eq(statusPages.slug, slug)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async getStatusPageById(id: string): Promise<StatusPage | null> {
+      const rows = await db.select().from(statusPages).where(eq(statusPages.id, id)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async listStatusPages(workspaceId: string): Promise<StatusPage[]> {
+      return db
+        .select()
+        .from(statusPages)
+        .where(eq(statusPages.workspaceId, workspaceId))
+        .orderBy(desc(statusPages.createdAt));
+    },
+
+    async insertStatusPage(values: {
+      workspaceId: string;
+      createdBy: string | null;
+      slug: string;
+      name: string;
+    }): Promise<StatusPage> {
+      const rows = await db.insert(statusPages).values(values).returning();
+      return rows[0]!;
+    },
+
+    async deleteStatusPage(id: string, workspaceId: string): Promise<boolean> {
+      const rows = await db
+        .delete(statusPages)
+        .where(and(eq(statusPages.id, id), eq(statusPages.workspaceId, workspaceId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** Patches branding fields (name, colors, logoUrl, announcement, upcoming toggle). Null clears a color/logo/announcement. */
+    async updateStatusPage(
+      id: string,
+      workspaceId: string,
+      patch: {
+        name?: string;
+        accentColor?: string | null;
+        backgroundColor?: string | null;
+        logoUrl?: string | null;
+        announcement?: string | null;
+        showUpcomingMaintenance?: boolean;
+      },
+    ): Promise<StatusPage | null> {
+      const rows = await db
+        .update(statusPages)
+        .set(patch)
+        .where(and(eq(statusPages.id, id), eq(statusPages.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Replaces the page's monitors (full save). Positions follow the array
+     * order; when assignments ride the same save, join rows are inserted
+     * with their component group in one write.
+     */
+    async setStatusPageMonitors(
+      statusPageId: string,
+      monitorIds: string[],
+      assignments?: Array<{ monitorId: string; groupId: string | null }>,
+    ): Promise<void> {
+      await db.delete(statusPageMonitors).where(eq(statusPageMonitors.statusPageId, statusPageId));
+      if (monitorIds.length > 0) {
+        const groupByMonitor = new Map((assignments ?? []).map((a) => [a.monitorId, a.groupId]));
+        await db.insert(statusPageMonitors).values(
+          monitorIds.map((monitorId, position) => ({
+            statusPageId,
+            monitorId,
+            position,
+            groupId: groupByMonitor.get(monitorId) ?? null,
+          })),
+        );
+      }
+    },
+
+    /** Monitor ids in public display order, with their (optional) group. */
+    async listStatusPageMonitors(
+      statusPageId: string,
+    ): Promise<Array<{ monitorId: string; groupId: string | null; position: number }>> {
+      const rows = await db
+        .select({
+          monitorId: statusPageMonitors.monitorId,
+          groupId: statusPageMonitors.groupId,
+          position: statusPageMonitors.position,
+        })
+        .from(statusPageMonitors)
+        .where(eq(statusPageMonitors.statusPageId, statusPageId))
+        .orderBy(asc(statusPageMonitors.position));
+      return rows;
+    },
+
+    /**
+     * Writes the page's shared ordering. Monitors and groups each get a
+     * position from one 0-based sequence, which the public layout uses to
+     * interleave group sections and loose monitors.
+     */
+    async setStatusPageItemPositions(
+      statusPageId: string,
+      monitorPositions: Map<string, number>,
+      groupPositions: Map<string, number>,
+    ): Promise<void> {
+      for (const [monitorId, position] of monitorPositions) {
+        await db
+          .update(statusPageMonitors)
+          .set({ position })
+          .where(
+            and(eq(statusPageMonitors.statusPageId, statusPageId), eq(statusPageMonitors.monitorId, monitorId)),
+          );
+      }
+      for (const [groupId, position] of groupPositions) {
+        await db
+          .update(statusPageGroups)
+          .set({ position })
+          .where(and(eq(statusPageGroups.id, groupId), eq(statusPageGroups.statusPageId, statusPageId)));
+      }
+    },
+
+    /**
+     * Applies component-group assignments for monitors already on the page
+     * (null groupId = ungroup). Rows must exist — the route validates first.
+     */
+    async assignStatusPageMonitors(
+      statusPageId: string,
+      assignments: Array<{ monitorId: string; groupId: string | null }>,
+    ): Promise<void> {
+      for (const a of assignments) {
+        await db
+          .update(statusPageMonitors)
+          .set({ groupId: a.groupId })
+          .where(
+            and(eq(statusPageMonitors.statusPageId, statusPageId), eq(statusPageMonitors.monitorId, a.monitorId)),
+          );
+      }
+    },
+
+    /** Component groups of a page, in display order. */
+    async listStatusPageGroups(statusPageId: string): Promise<StatusPageGroup[]> {
+      return db
+        .select()
+        .from(statusPageGroups)
+        .where(eq(statusPageGroups.statusPageId, statusPageId))
+        .orderBy(asc(statusPageGroups.position), asc(statusPageGroups.createdAt));
+    },
+
+    async insertStatusPageGroup(values: {
+      statusPageId: string;
+      name: string;
+      position: number;
+    }): Promise<StatusPageGroup> {
+      const rows = await db.insert(statusPageGroups).values(values).returning();
+      return rows[0]!;
+    },
+
+    async updateStatusPageGroup(
+      statusPageId: string,
+      groupId: string,
+      patch: { name: string },
+    ): Promise<StatusPageGroup | null> {
+      const rows = await db
+        .update(statusPageGroups)
+        .set(patch)
+        .where(and(eq(statusPageGroups.id, groupId), eq(statusPageGroups.statusPageId, statusPageId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Deletes a group; member monitors detach automatically via the FK's
+     * ON DELETE SET NULL (they stay on the page, ungrouped).
+     */
+    async deleteStatusPageGroup(statusPageId: string, groupId: string): Promise<boolean> {
+      const rows = await db
+        .delete(statusPageGroups)
+        .where(and(eq(statusPageGroups.id, groupId), eq(statusPageGroups.statusPageId, statusPageId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /**
+     * Writes display positions for a full permutation of the page's groups.
+     * Groups keep the slots they already occupy in the shared group/monitor
+     * ordering; only their relative order changes, so a group reorder never
+     * moves monitors around.
+     */
+    async reorderStatusPageGroups(statusPageId: string, groupIds: string[]): Promise<void> {
+      const rows = await db
+        .select({ position: statusPageGroups.position })
+        .from(statusPageGroups)
+        .where(eq(statusPageGroups.statusPageId, statusPageId))
+        .orderBy(asc(statusPageGroups.position), asc(statusPageGroups.createdAt));
+      const slots = rows.map((r) => r.position).sort((a, b) => a - b);
+      for (const [index, groupId] of groupIds.entries()) {
+        await db
+          .update(statusPageGroups)
+          .set({ position: slots[index] ?? index })
+          .where(and(eq(statusPageGroups.id, groupId), eq(statusPageGroups.statusPageId, statusPageId)));
+      }
+    },
+
+    async listStatusPageMonitorIds(statusPageId: string): Promise<string[]> {
+      const rows = await db
+        .select({ monitorId: statusPageMonitors.monitorId })
+        .from(statusPageMonitors)
+        .where(eq(statusPageMonitors.statusPageId, statusPageId))
+        .orderBy(asc(statusPageMonitors.position));
+      return rows.map((r) => r.monitorId);
+    },
+
+    /** Verifies each monitor belongs to the workspace before linking. */
+    async ownsMonitors(workspaceId: string, monitorIds: string[]): Promise<boolean> {
+      if (monitorIds.length === 0) return true;
+      const rows = await db
+        .select({ id: monitors.id })
+        .from(monitors)
+        .where(eq(monitors.workspaceId, workspaceId));
+      const owned = new Set(rows.map((r) => r.id));
+      return monitorIds.every((id) => owned.has(id));
+    },
+
+    async getMonitorUptimeWindows(monitorId: string, now?: Date): Promise<UptimeWindows> {
+      return getMonitorUptimeWindows(db, monitorId, now);
+    },
+
+    async getUptimeBuckets(monitorId: string, window: UptimeWindow, now?: Date): Promise<UptimeBucket[]> {
+      return getUptimeBuckets(db, monitorId, window, now);
+    },
+
+    /** Daily uptime buckets (+ monitor name) for the public status page bar strip. */
+    async getMonitorDailyUptime(
+      monitorId: string,
+      days: number,
+      now?: Date,
+    ): Promise<{ name: string; daily: DailyUptimeBucket[] }> {
+      return getMonitorDailyUptime(db, monitorId, days, now);
+    },
+
+    /** Resolved (and ongoing) incidents across a status page's monitors. */
+    async listPublicIncidents(
+      monitorIds: string[],
+      limit: number,
+      offset: number,
+    ): Promise<{ incidents: PublicIncident[]; hasMore: boolean }> {
+      return listPublicIncidents(db, monitorIds, limit, offset);
+    },
+
+    /** Future maintenance occurrences for a status page's monitors (public display). */
+    async listUpcomingMaintenance(
+      workspaceId: string,
+      monitorIds: string[],
+      now?: Date,
+    ): Promise<UpcomingMaintenance[]> {
+      return listUpcomingMaintenanceOp(db, workspaceId, monitorIds, now);
+    },
+
+    // ---- custom domains ----
+
+    async getDomainByHost(host: string): Promise<StatusPageDomain | null> {
+      const rows = await db
+        .select()
+        .from(statusPageDomains)
+        .where(and(eq(statusPageDomains.domain, host), eq(statusPageDomains.status, "verified")))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async getDomainById(domainId: string): Promise<StatusPageDomain | null> {
+      const rows = await db.select().from(statusPageDomains).where(eq(statusPageDomains.id, domainId)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async listDomains(statusPageId: string): Promise<StatusPageDomain[]> {
+      return db
+        .select()
+        .from(statusPageDomains)
+        .where(eq(statusPageDomains.statusPageId, statusPageId))
+        .orderBy(desc(statusPageDomains.createdAt));
+    },
+
+    async insertDomain(values: {
+      statusPageId: string;
+      domain: string;
+      verificationToken: string;
+    }): Promise<StatusPageDomain> {
+      const rows = await db.insert(statusPageDomains).values(values).returning();
+      return rows[0]!;
+    },
+
+    async deleteDomain(domainId: string, statusPageId: string): Promise<boolean> {
+      const rows = await db
+        .delete(statusPageDomains)
+        .where(and(eq(statusPageDomains.id, domainId), eq(statusPageDomains.statusPageId, statusPageId)))
+        .returning();
+      return rows.length > 0;
+    },
+
+    async updateDomainVerification(
+      domainId: string,
+      patch: { status: string; lastError: string | null; verifiedAt?: Date | null },
+    ): Promise<void> {
+      await db
+        .update(statusPageDomains)
+        .set({
+          status: patch.status,
+          lastError: patch.lastError,
+          lastCheckedAt: new Date(),
+          verifiedAt: patch.verifiedAt,
+        })
+        .where(eq(statusPageDomains.id, domainId));
+    },
+
+    // ---- status page subscribers (public, double opt-in) ----
+
+    async findSubscriberByEmail(
+      statusPageId: string,
+      email: string,
+    ): Promise<StatusPageSubscriber | null> {
+      return findSubscriberByEmail(db, statusPageId, email);
+    },
+
+    async upsertSubscriber(values: {
+      statusPageId: string;
+      email: string;
+      token: string;
+    }): Promise<StatusPageSubscriber> {
+      return upsertSubscriber(db, values);
+    },
+
+    async confirmSubscriberByToken(
+      token: string,
+    ): Promise<{ subscriber: StatusPageSubscriber | null; state: SubscriberConfirmState }> {
+      return confirmSubscriberByToken(db, token);
+    },
+
+    async unsubscribeSubscriberByToken(token: string): Promise<StatusPageSubscriber | null> {
+      return unsubscribeSubscriberByToken(db, token);
+    },
+
+    // ---- audit logs ----
+
+    /** Appends one audit entry; failures are caught by the `audit()` helper. */
+    async insertAuditLog(values: {
+      workspaceId: string;
+      userId: string | null;
+      action: string;
+      targetType: string | null;
+      targetId: string | null;
+      metadata: Record<string, unknown> | null;
+    }): Promise<void> {
+      await db.insert(auditLogs).values(values);
+    },
+
+    /**
+     * Newest-first audit trail for a workspace, cursor-paginated by
+     * created_at (`before` = the oldest timestamp of the previous page).
+     * Fetches limit+1 rows to detect the next page.
+     */
+    async listAuditLogs(
+      workspaceId: string,
+      options: { limit?: number; before?: Date } = {},
+    ): Promise<{ logs: AuditLogEntry[]; hasMore: boolean }> {
+      const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
+      const conditions = [eq(auditLogs.workspaceId, workspaceId)];
+      if (options.before) conditions.push(lt(auditLogs.createdAt, options.before));
+      const rows = await db
+        .select({
+          id: auditLogs.id,
+          userId: auditLogs.userId,
+          action: auditLogs.action,
+          targetType: auditLogs.targetType,
+          targetId: auditLogs.targetId,
+          metadata: auditLogs.metadata,
+          createdAt: auditLogs.createdAt,
+          actorEmail: users.email,
+          actorName: users.name,
+        })
+        .from(auditLogs)
+        .leftJoin(users, eq(auditLogs.userId, users.id))
+        .where(and(...conditions))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(limit + 1);
+      const logs: AuditLogEntry[] = rows.map((r) => ({
+        id: r.id,
+        userId: r.userId,
+        action: r.action,
+        targetType: r.targetType,
+        targetId: r.targetId,
+        // jsonb selects come back as unknown; entries are small display objects
+        metadata: (r.metadata as Record<string, unknown> | null) ?? null,
+        createdAt: r.createdAt,
+        actorEmail: r.actorEmail,
+        actorName: r.actorName,
+      }));
+      return { logs, hasMore: rows.length > limit };
+    },
+
+    // ---- misc ----
+
+    /** Invites that are still pending and not expired (for cleanup/counting). */
+    async countActiveInvites(workspaceId: string): Promise<number> {
+      const rows = await db
+        .select({ id: workspaceInvites.id })
+        .from(workspaceInvites)
+        .where(
+          and(
+            eq(workspaceInvites.workspaceId, workspaceId),
+            eq(workspaceInvites.status, "pending"),
+            gt(workspaceInvites.expiresAt, new Date()),
+          ),
+        );
+      return rows.length;
+    },
+
+    // ---- user events (in-app notification bell) ----
+
+    /** Member user ids of a workspace, oldest first (fan-out insertion order). */
+    async listMemberUserIds(workspaceId: string, excludeUserId?: string | null): Promise<string[]> {
+      const conditions = [eq(workspaceMembers.workspaceId, workspaceId)];
+      if (excludeUserId) conditions.push(ne(workspaceMembers.userId, excludeUserId));
+      const rows = await db
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(and(...conditions))
+        .orderBy(asc(workspaceMembers.createdAt));
+      return rows.map((r) => r.userId);
+    },
+
+    /** Bulk insert bell events; no-op on an empty batch. */
+    async insertUserEvents(values: NewUserEvent[]): Promise<void> {
+      if (values.length === 0) return;
+      await db.insert(userEvents).values(values);
+    },
+
+    /** The caller's own bell events, newest first (cursor = created_at). */
+    async listUserEvents(
+      userId: string,
+      options: { limit?: number; unread?: boolean; before?: Date } = {},
+    ): Promise<{ events: UserEvent[]; hasMore: boolean }> {
+      const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+      const conditions = [eq(userEvents.userId, userId)];
+      if (options.unread) conditions.push(isNull(userEvents.readAt));
+      if (options.before) conditions.push(lt(userEvents.createdAt, options.before));
+      const rows = await db
+        .select()
+        .from(userEvents)
+        .where(and(...conditions))
+        .orderBy(desc(userEvents.createdAt))
+        .limit(limit + 1);
+      return { events: rows.slice(0, limit), hasMore: rows.length > limit };
+    },
+
+    async countUnreadUserEvents(userId: string): Promise<number> {
+      const rows = await db
+        .select({ id: userEvents.id })
+        .from(userEvents)
+        .where(and(eq(userEvents.userId, userId), isNull(userEvents.readAt)));
+      return rows.length;
+    },
+
+    /** Marks one event read; true when it was previously unread (drives the badge). */
+    async markUserEventRead(id: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .update(userEvents)
+        .set({ readAt: new Date() })
+        .where(and(eq(userEvents.id, id), eq(userEvents.userId, userId), isNull(userEvents.readAt)))
+        .returning({ id: userEvents.id });
+      return rows.length > 0;
+    },
+
+    /** Marks every unread event read; returns how many rows changed. */
+    async markAllUserEventsRead(userId: string): Promise<number> {
+      const rows = await db
+        .update(userEvents)
+        .set({ readAt: new Date() })
+        .where(and(eq(userEvents.userId, userId), isNull(userEvents.readAt)))
+        .returning({ id: userEvents.id });
+      return rows.length;
+    },
+  };
+}

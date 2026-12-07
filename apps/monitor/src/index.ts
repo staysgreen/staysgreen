@@ -1,0 +1,81 @@
+/**
+ * Bootstrap: connect DB → run scheduler loop.
+ */
+import { createDb } from "@staysgreen/db";
+import { createMailer, loadMailerConfig } from "@staysgreen/mailer";
+import pino from "pino";
+import { createEmailSender, loadEmailConfig } from "./notify-email";
+import { loadTelegramToken } from "./notify-telegram";
+import { startScheduler } from "./scheduler";
+
+const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
+
+async function main(): Promise<void> {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    logger.error("DATABASE_URL is required");
+    process.exit(1);
+  }
+
+  const { db, pool } = createDb(databaseUrl);
+  const retentionDays = Number(process.env.CHECKS_RETENTION_DAYS ?? "14") || 14;
+  const auditRetentionRaw = Number(process.env.AUDIT_LOG_RETENTION_DAYS ?? "90");
+  // 0 = disabled; invalid values fall back to the 90-day default
+  const auditRetentionDays = Number.isFinite(auditRetentionRaw) && auditRetentionRaw >= 0 ? auditRetentionRaw : 90;
+
+  const emailConfig = loadEmailConfig(process.env);
+  const emailNotifier = emailConfig ? createEmailSender(emailConfig) : null;
+  if (emailConfig) logger.info({ host: emailConfig.host }, "e-mail notifications enabled");
+
+  const telegramToken = loadTelegramToken(process.env);
+  if (telegramToken) logger.info("telegram notifications enabled");
+  else logger.warn("TELEGRAM_BOT_TOKEN not set — Telegram notifications disabled");
+
+  const hourRaw = Number(process.env.DIGEST_HOUR_UTC ?? "9");
+  const digestHourUtc = Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : 9;
+  const digestMailerConfig = loadMailerConfig(process.env);
+  const digestMailer = digestMailerConfig ? createMailer(digestMailerConfig) : null;
+
+  // Public status-page subscriber e-mails reuse the same SMTP mailer as the
+  // digest; links are built from the statuspage app's public base URL (same
+  // one the RSS feed uses). Unset mailer/URL → sends skipped with a warn
+  // (subscriptions themselves are still accepted by the API).
+  const statuspagePublicUrl = process.env.STATUSPAGE_PUBLIC_URL ?? null;
+  if (digestMailer) {
+    logger.info({ hourUtc: digestHourUtc }, "weekly digest + status page subscriber e-mails enabled");
+    if (!statuspagePublicUrl) {
+      logger.warn(
+        "STATUSPAGE_PUBLIC_URL not set — subscriber incident e-mails will be skipped (no clickable links)",
+      );
+    }
+  } else {
+    logger.warn(
+      "SMTP_HOST not set — weekly digest + status page subscriber e-mails disabled (subscriptions still accepted/confirmed)",
+    );
+  }
+
+  const scheduler = startScheduler({
+    db,
+    retentionDays,
+    auditRetentionDays,
+    emailNotifier,
+    telegramToken,
+    digest: { mailer: digestMailer, hourUtc: digestHourUtc },
+    subscribers: { mailer: digestMailer, publicUrlBase: statuspagePublicUrl },
+  });
+  logger.info("monitor worker started (db-driven scheduler)");
+
+  const shutdown = async (): Promise<void> => {
+    logger.info("shutting down worker");
+    scheduler.stop();
+    await pool.end();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+}
+
+main().catch((err) => {
+  logger.error(err, "failed to start monitor worker");
+  process.exit(1);
+});

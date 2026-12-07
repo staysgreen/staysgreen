@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { loadEnv } from "./env";
+
+const DATABASE_URL = "postgres://monitoring:monitoring@localhost:5432/test";
+const JWT_SECRET = "unit-test-secret-0123456789abcdef";
+
+describe("loadEnv", () => {
+  it("applies defaults when optional vars are missing", () => {
+    const env = loadEnv({ DATABASE_URL, JWT_SECRET });
+    expect(env.port).toBe(3000);
+    expect(env.logLevel).toBe("info");
+    expect(env.redisUrl).toBeNull();
+    expect(env.r2).toBeNull();
+  });
+
+  it("reads optional REDIS_URL", () => {
+    const env = loadEnv({ DATABASE_URL, JWT_SECRET, REDIS_URL: "redis://localhost:6379" });
+    expect(env.redisUrl).toBe("redis://localhost:6379");
+  });
+
+  it("loads full R2 config", () => {
+    const env = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      R2_ACCOUNT_ID: "acc",
+      R2_ACCESS_KEY_ID: "key",
+      R2_SECRET_ACCESS_KEY: "secret",
+      R2_BUCKET: "assets",
+      R2_PUBLIC_BASE_URL: "https://assets.example.com/",
+    });
+    expect(env.r2).toEqual({
+      accountId: "acc",
+      accessKeyId: "key",
+      secretAccessKey: "secret",
+      bucket: "assets",
+      publicBaseUrl: "https://assets.example.com",
+    });
+  });
+
+  it("rejects partial R2 config (all-or-nothing)", () => {
+    const env = loadEnv({ DATABASE_URL, JWT_SECRET, R2_ACCOUNT_ID: "acc", R2_BUCKET: "assets" });
+    expect(env.r2).toBeNull();
+  });
+
+  it("throws when DATABASE_URL is missing", () => {
+    expect(() => loadEnv({ JWT_SECRET })).toThrow(/DATABASE_URL is required/);
+  });
+
+  it("throws when JWT_SECRET is missing", () => {
+    expect(() => loadEnv({ DATABASE_URL })).toThrow(/JWT_SECRET is required/);
+  });
+
+  it("throws on short JWT_SECRET", () => {
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET: "short" })).toThrow(/at least 16/);
+  });
+
+  it("throws on invalid PORT", () => {
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, PORT: "not-a-port" })).toThrow(/Invalid PORT/);
+  });
+
+  it("throws on invalid LOG_LEVEL", () => {
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, LOG_LEVEL: "verbose" })).toThrow(/Invalid LOG_LEVEL/);
+  });
+
+  it("defaults OAuth to disabled with localhost bases", () => {
+    const env = loadEnv({ DATABASE_URL, JWT_SECRET });
+    expect(env.oauth).toEqual({
+      github: null,
+      redirectBase: "http://localhost:3000",
+      dashboardUrl: "http://localhost:3001",
+    });
+  });
+
+  it("enables GitHub OAuth only with both credentials (all-or-nothing)", () => {
+    const both = loadEnv({ DATABASE_URL, JWT_SECRET, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" });
+    expect(both.oauth.github).toEqual({ clientId: "id", clientSecret: "secret" });
+
+    const partial = loadEnv({ DATABASE_URL, JWT_SECRET, GITHUB_CLIENT_ID: "id" });
+    expect(partial.oauth.github).toBeNull();
+  });
+
+  it("reads OAUTH_REDIRECT_BASE and DASHBOARD_URL", () => {
+    const env = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      GITHUB_CLIENT_ID: "id",
+      GITHUB_CLIENT_SECRET: "secret",
+      OAUTH_REDIRECT_BASE: "https://api.example.com/",
+      DASHBOARD_URL: "https://app.example.com",
+    });
+    expect(env.oauth.redirectBase).toBe("https://api.example.com");
+    expect(env.oauth.dashboardUrl).toBe("https://app.example.com");
+  });
+});

@@ -1,0 +1,233 @@
+# StaysGreen — Architecture
+
+## 1. Purpose
+
+StaysGreen is an uptime monitoring and public status-page platform. The same
+codebase powers two editions:
+
+- **Self-hosted (this repository)** — public, source-available under the
+  [Elastic License 2.0](LICENSE). Must work end-to-end with no external
+  services beyond PostgreSQL and (optionally) SMTP.
+- **StaysGreen Cloud (private)** — the commercial hosted edition at
+  <https://staysgreen.com>. It tracks this repository as upstream and adds
+  billing, multi-tenancy and production deployment configuration in a separate
+  private repository. Private-only code must never be required by this repo.
+
+The rewrite replaced an earlier Node/Express + Prisma codebase. The goals were
+lower memory use, predictable SQL, fast server-side rendering and a
+self-host-friendly deployment.
+
+## 2. Technology decisions
+
+| Area | Decision | Notes |
+|---|---|---|
+| ORM | **Drizzle ORM + PostgreSQL** | SQL-first, no query-engine binary. Schema in TypeScript under `packages/db/src/schema/`. |
+| Migrations | **Auto-applied on API startup** | `migrateDb()` from `packages/db` runs before the HTTP server starts. Self-hosters never run a migration command. |
+| Backend | **Hono on Node.js** | Web-standard `Request`/`Response`; no Express. Routes are unit-tested with `app.request()`. |
+| Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
+| Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. |
+| OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. |
+| Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
+| Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
+| Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
+| File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
+| E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests and status-page subscriptions still work in-app/API-only. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
+| Runtime | **Node.js ≥ 22 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
+| Logging | **pino** | Structured logs only; no `console.log`. |
+| Tests | **Vitest + Playwright** | Coverage thresholds enforced in CI. Playwright covers dashboard/status-page flows against a live stack. |
+
+### Monitoring behavior
+
+- **Failure threshold:** each monitor has `failure_threshold` (1–10). A monitor
+  flips to `down` and opens an incident only after N *consecutive* failed
+  checks. Any success resets the counter. The counter is persisted in
+  `monitors.consecutive_failures`, so worker restarts do not lose state. The
+  state machine is pure (`apps/monitor/src/incident.ts`).
+- **Push/heartbeat monitors:** `monitor_type = 'push'` with a `push_token`,
+  `last_pushed_at` and `grace_seconds`. External jobs call
+  `GET|POST /v1/push/:token` (no auth; the token is the secret). The worker
+  does not probe these monitors; it marks them late when
+  `now - coalesce(last_pushed_at, created_at) > interval + grace` (grace
+  defaults to one interval, i.e. a 2× interval tolerance). Late pings flow
+  through the same `processCheck` path as every other check, including
+  thresholding, incident handling and notifications. The ping endpoint only
+  records the check and `last_pushed_at`; status transitions always happen in
+  the worker. The token is returned only to write-capable roles and can be
+  regenerated with `POST /v1/monitors/:id/regenerate-token`.
+- **Advanced HTTP:** `http_method` (null = GET), `http_headers` (≤ 15 headers,
+  name ≤ 64 chars, value ≤ 512), `http_body` (≤ 8192 bytes),
+  `http_expected_status` (a compact grammar: comma-separated codes, class
+  wildcards such as `2xx`, and inclusive ranges such as `200-299`). Default is
+  `2xx`. Redirects are followed; assertions apply only to the final response.
+  If a body is present and no content type is set, JSON bodies are sent as
+  `application/json`, otherwise `text/plain; charset=utf-8`. GET/HEAD bodies
+  are rejected. Keyword assertions run after the status assertion and require
+  a text-like body.
+- **Retention:** check results are pruned by `CHECKS_RETENTION_DAYS` (default
+  14); audit events by `AUDIT_LOG_RETENTION_DAYS` (default 90; `0` disables
+  pruning).
+
+### Notifications
+
+- Notification targets are relational: `notification_channels` (workspace
+  scoped; `name` required; types `slack`, `telegram`, `email`, `webhook`,
+  `discord`) plus the `monitor_notification_channels` join table. The API
+  accepts `notificationChannelIds: string[]` per monitor.
+- **Delivery preference:** `notify_on` is `all` (default), `down_only` or
+  `recovery_only`, enforced by a Zod enum and a database CHECK constraint, and
+  filtered by the pure `shouldNotifyFor` helper in the worker.
+- **Generic webhooks:** any HTTPS endpoint with an optional
+  `webhook_secret`. Every attempt carries
+  `X-Monitoring-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw JSON body.
+  The payload matches the legacy per-monitor webhook shape
+  `{ event, monitor, outcome }`.
+- **Discord:** incoming-webhook URL only; payload is `{ content, embeds }`
+  (Slack `attachments`/`blocks` are not supported by Discord).
+- All senders share `packages/notifications` (`deliverWithRetry`: timeout +
+  one delayed retry), so the worker and API test-send behave identically.
+- Legacy per-monitor fields (`notify_email`, `slack_webhook_url`,
+  `telegram_chat_id`, `webhookUrl`) keep working during the transition. On
+  startup, a workspace that agrees on one value per type gets an idempotent
+  "Legacy *" channel; nothing is silently dropped.
+- **Weekly digest:** sent at `DIGEST_HOUR_UTC` on the workspace's digest day.
+- **Status-page subscribers:** double opt-in. Confirm/unsubscribe tokens are
+  single-purpose; incident open/resolve e-mails go to confirmed subscribers
+  only. Subscription endpoints always answer `202 {ok:true}` and never reveal
+  whether an address is already subscribed. The in-memory limiter (10
+  req/min/IP) is per process; multi-instance deployments should rate-limit at
+  the reverse proxy.
+
+### Workspaces and access control
+
+Everything is scoped to a workspace, not a user. Middleware resolves the
+workspace from `x-workspace-id`, otherwise the user's first workspace
+(auto-creating a personal one if missing). Roles:
+
+| Role | Capabilities |
+|---|---|
+| `owner` | Everything, including deletion and ownership transfer |
+| `admin` | Members, invites, settings, write operations |
+| `member` | Write operations on monitors/status pages |
+| `viewer` | Read-only |
+
+Invites are 7-day, single-use tokens accepted only by the invited e-mail.
+Workspace deletion requires the owner to type the workspace name and cascades
+through monitors, status pages, channels, maintenance windows and members.
+Ownership transfer promotes the target member to owner and demotes the current
+owner to admin in one transaction.
+
+### Status pages
+
+- Branding: logo URL, accent colour, background colour; optional R2 upload.
+- Component groups, incident history, announcements, maintenance notices.
+- Custom domains are DNS-verified before they resolve.
+- RSS 2.0 feed of the 30 most recent incidents (open + resolved) at
+  `/{slug}/feed.xml`, `/feed.xml` on custom-domain hosts, and
+  `GET /v1/public/status-pages/:slug/feed` on the API.
+- Embeddable status badges and a public JSON summary.
+
+## 3. Repository layout
+
+```
+staysgreen/
+├── LICENSE                     # Elastic License 2.0
+├── CLA.md                      # Contributor License Agreement
+├── CONTRIBUTING.md
+├── ARCHITECTURE.md             # this file
+├── AGENTS.md                   # contributor/agent conventions
+├── docker-compose.yml          # local development: PostgreSQL + Redis
+├── docker-compose.prod.yml     # self-host stack: db + api + worker + web apps
+├── Dockerfile                  # API image (monorepo-aware)
+├── apps/
+│   ├── api/                    # Hono backend; applies migrations on startup
+│   ├── dashboard/              # Next.js authenticated dashboard
+│   ├── statuspage/             # Next.js public status pages
+│   └── monitor/                # check worker + DB-driven scheduler
+├── packages/
+│   ├── db/                     # Drizzle schema, client, migrations, SQL helpers
+│   ├── mailer/                 # shared nodemailer wrapper
+│   └── notifications/          # shared Slack/Telegram/Discord/webhook senders
+└── docs/
+    ├── self-hosting.md
+    └── screenshots/
+```
+
+`packages/queue` (a BullMQ wrapper) exists only for future scale-out and is
+not used by the apps.
+
+## 4. Migration strategy
+
+1. Change the schema in `packages/db/src/schema/`.
+2. Run `pnpm db:generate`; commit the generated SQL under
+   `packages/db/drizzle/`.
+3. The API calls `migrateDb()` on startup, tracked in the
+   `_monitoring_oss_migrations` table. The historical table name is kept for
+   compatibility.
+4. Self-hosters only need `docker compose ... up`; there is no manual
+   migration step.
+
+## 5. Memory and performance targets
+
+- Hono keeps dependency and per-request overhead low compared with Express.
+- Drizzle has no query-engine binary; memory is essentially the `pg` driver
+  plus schema metadata.
+- Rules:
+  - pino for structured logs; no `console.log`.
+  - Caches are bounded (LRU/TTL); no unbounded `Map`s.
+  - Check results are persisted and pruned; no unbounded in-memory history.
+  - Images use `node:22-alpine` and `NODE_ENV=production`.
+  - Workers are separate processes from the API and scale independently.
+- Target: an idle API process stays well under ~60 MB RSS.
+
+## 6. Testing strategy
+
+- **Unit/integration:** Vitest. API tests use Hono's `app.request()` without a
+  real HTTP server. Repositories are faked (`fakeRepos` in `app.test.ts`), so
+  route handlers remain pure and fast to test.
+- **Coverage:** v8 provider. Thresholds enforced in CI:
+
+  | Metric | Threshold |
+  |---|---|
+  | Lines / Statements | ≥ 80% |
+  | Functions | ≥ 75% |
+  | Branches | ≥ 70% |
+
+- **Database-backed paths:** exercised in CI with a PostgreSQL service
+  container. Raw SQL results are mapped field-by-field; `sum()` and bigints
+  come back as strings and are converted explicitly.
+- **Worker checks:** `apps/monitor` tests spin real local HTTP/TCP servers on
+  ports 39001+ instead of globally mocking the network.
+- **E2E:** Playwright (`apps/dashboard/e2e`) against a live stack via
+  `E2E_DASHBOARD_URL` and `E2E_STATUSPAGE_URL`. Plain-HTTP local stacks need
+  `COOKIE_SECURE=false` or login breaks.
+
+## 7. License and contributions
+
+- **License:** Elastic License 2.0. Free to use, modify and self-host for
+  personal or commercial purposes. Providing the software to third parties as
+  a hosted or managed service is reserved by the licensor.
+- **CLA:** contributors grant the licensor the right to use contributions
+  under any license, keeping the door open for future dual-licensing.
+- **Trademark:** the StaysGreen name and logo are not covered by the code
+  license; see [TRADEMARK.md](TRADEMARK.md).
+
+## 8. Roadmap
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Monorepo, core schema, API with auto-migrations, CI | Done |
+| 2 | Monitoring worker (HTTP/TCP), incidents, e-mail/webhook notifications | Done |
+| 3 | Dashboard, registration, teams, GitHub OAuth | Done |
+| 4 | SSR status pages, custom domains, RSS, subscriptions, badges | Done |
+| 5 | Private `ee/` edition (billing, admin) and production deployment | Private repo |
+
+## 9. Self-hosting and deployment
+
+The public repository ships a production Compose stack with PostgreSQL, the
+API, the worker and both Next.js apps. The API applies migrations on startup;
+the worker waits for the API to become healthy. See
+[docs/self-hosting.md](docs/self-hosting.md) for the full guide.
+
+Deployment-specific infrastructure (host names, credentials, the commercial
+edition) lives outside this repository. Keep the public tree self-hostable
+end-to-end.

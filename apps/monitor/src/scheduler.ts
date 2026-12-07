@@ -1,0 +1,206 @@
+/**
+ * Check scheduler: claims due monitors straight from PostgreSQL and executes
+ * them. No external queue required — `FOR UPDATE SKIP LOCKED` makes this
+ * safe to run in multiple worker replicas concurrently.
+ */
+import {
+  claimDueMonitors,
+  claimLatePushMonitors,
+  isMonitorInMaintenance,
+  listMonitorNotificationChannels,
+  pruneOldAuditLogs,
+  pruneOldChecks,
+  runHourlyRollup,
+  type Db,
+} from "@staysgreen/db";import pino from "pino";
+import type { Mailer } from "@staysgreen/mailer";
+import { runCheck } from "./check";
+import { processCheck } from "./processor";
+import { pushExpiryOutcome } from "./push";
+import type { EmailSender } from "./notify-email";
+import { createTelegramSender, type TelegramSender } from "./notify-telegram";
+import { startDigestScheduler } from "./digest";
+import { createSubscriberNotifier } from "./notify-subscribers";
+
+const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
+
+export interface SchedulerOptions {
+  db: Db;
+  /** How often to scan for due monitors, in ms. */
+  scanIntervalMs?: number;
+  /** Max monitors claimed per scan. */
+  batchSize?: number;
+  /** Raw checks older than this are pruned (days). 0 disables pruning. */
+  retentionDays?: number;
+  /** Audit-log entries older than this are pruned daily (days). 0 disables. Default 90. */
+  auditRetentionDays?: number;
+  /** Sends incident e-mails when a monitor has notifyEmail set. */
+  emailNotifier?: EmailSender | null;
+  /** Sends Telegram messages when a monitor has telegramChatId set. */
+  telegramToken?: string | null;
+  /** Weekly digest task; null/omitted = disabled (e.g. SMTP not configured). */
+  digest?: { mailer: Mailer | null; hourUtc: number } | null;
+  /**
+   * Public status-page subscriber notifications: the SMTP mailer plus the
+   * statuspage app's public base URL (STATUSPAGE_PUBLIC_URL). Without a
+   * mailer nothing is sent (one warn); without the base URL e-mails would
+   * have no links, so sends are skipped. null/omitted = feature off.
+   */
+  subscribers?: { mailer: Mailer | null; publicUrlBase: string | null } | null;
+}
+
+export function startScheduler(opts: SchedulerOptions): { stop(): void } {
+  const scanIntervalMs = opts.scanIntervalMs ?? 5000;
+  const batchSize = opts.batchSize ?? 50;
+  const retentionDays = opts.retentionDays ?? 14;
+  const auditRetentionDays = opts.auditRetentionDays ?? 90;
+  const telegramNotifier: TelegramSender | null = opts.telegramToken
+    ? createTelegramSender(opts.telegramToken)
+    : null;
+  // One fan-out notifier shared by every check (injected into processCheck).
+  const subscriberNotifier = opts.subscribers
+    ? createSubscriberNotifier({
+        db: opts.db,
+        mailer: opts.subscribers.mailer,
+        publicUrlBase: opts.subscribers.publicUrlBase,
+        logger,
+      })
+    : null;
+  let running = false;
+
+  const tick = async (): Promise<void> => {
+    if (running) return; // previous scan still executing
+    running = true;
+    try {
+      const due = await claimDueMonitors(opts.db, batchSize);
+      // push (heartbeat) monitors are not executed — silence is evaluated
+      // against last_pushed_at and flows through the same processCheck path
+      const latePush = await claimLatePushMonitors(opts.db, batchSize);
+      await Promise.all([
+        ...due.map(async (monitor) => {
+          const startedAt = Date.now();
+          try {
+            const outcome = await processCheck(
+              {
+                db: opts.db,
+                emailNotifier: opts.emailNotifier ?? null,
+                // one indexed query per check: active maintenance windows
+                maintenanceLookup: (m) => isMonitorInMaintenance(opts.db, m),
+                // relational notification channels, resolved in one joined query
+                channelLookup: (m) => listMonitorNotificationChannels(opts.db, m.id),
+                telegramNotifier,
+                subscriberNotifier,
+                logger,
+              },
+              monitor,
+              runCheck,
+            );
+            logger.info(
+              {
+                monitorId: monitor.id,
+                target: monitor.target,
+                ok: outcome.ok,
+                responseTimeMs: outcome.responseTimeMs,
+                error: outcome.error ?? undefined,
+                durationMs: Date.now() - startedAt,
+              },
+              "check executed",
+            );
+          } catch (err) {
+            logger.error(
+              { monitorId: monitor.id, err: err instanceof Error ? err.message : String(err) },
+              "check failed",
+            );
+          }
+        }),
+        ...latePush.map(async (monitor) => {
+          const now = new Date();
+          try {
+            const outcome = await processCheck(
+              {
+                db: opts.db,
+                emailNotifier: opts.emailNotifier ?? null,
+                maintenanceLookup: (m) => isMonitorInMaintenance(opts.db, m),
+                telegramNotifier,
+                subscriberNotifier,
+                logger,
+              },
+              monitor,
+              // synthetic outcome from the monitor row + injected clock — no
+              // network I/O for push monitors
+              (m) => Promise.resolve(pushExpiryOutcome(m, now)),
+            );
+            logger.info(
+              {
+                monitorId: monitor.id,
+                kind: "push-expiry",
+                ok: outcome.ok,
+                error: outcome.error ?? undefined,
+              },
+              "push expiry evaluated",
+            );
+          } catch (err) {
+            logger.error(
+              { monitorId: monitor.id, err: err instanceof Error ? err.message : String(err) },
+              "push expiry evaluation failed",
+            );
+          }
+        }),
+      ]);
+    } catch (err) {
+      logger.error({ err: err instanceof Error ? err.message : String(err) }, "scheduler tick failed");
+    } finally {
+      running = false;
+    }
+  };
+
+  const timer = setInterval(() => void tick(), scanIntervalMs);
+
+  // housekeeping: roll up complete hours (every 5 min), prune raw checks (hourly)
+  const rollupTimer = setInterval(
+    () =>
+      void runHourlyRollup(opts.db)
+        .then((hours) => {
+          if (hours > 0) logger.info({ hours }, "hourly rollup completed");
+        })
+        .catch((err) => logger.error({ err: String(err) }, "hourly rollup failed")),
+    5 * 60_000,
+  );
+  const retentionTimer = setInterval(
+    () =>
+      void pruneOldChecks(opts.db, retentionDays)
+        .then((deleted) => {
+          if (deleted > 0) logger.info({ deleted }, "old checks pruned");
+        })
+        .catch((err) => logger.error({ err: String(err) }, "check pruning failed")),
+    60 * 60_000,
+  );
+  // audit-log retention: workspace activity entries expire after N days (daily)
+  const auditTimer =
+    auditRetentionDays > 0
+      ? setInterval(
+          () =>
+            void pruneOldAuditLogs(opts.db, auditRetentionDays)
+              .then((deleted) => {
+                if (deleted > 0) logger.info({ deleted, retentionDays: auditRetentionDays }, "old audit logs pruned");
+              })
+              .catch((err) => logger.error({ err: String(err) }, "audit log pruning failed")),
+          24 * 60 * 60_000,
+        )
+      : null;
+  // weekly digest scanner (workspace opt-in; a no-op without SMTP)
+  const digestScheduler = opts.digest
+    ? startDigestScheduler({ db: opts.db, mailer: opts.digest.mailer, hourUtc: opts.digest.hourUtc })
+    : null;
+  void tick(); // first run immediately
+
+  return {
+    stop() {
+      clearInterval(timer);
+      clearInterval(rollupTimer);
+      clearInterval(retentionTimer);
+      if (auditTimer) clearInterval(auditTimer);
+      digestScheduler?.stop();
+    },
+  };
+}

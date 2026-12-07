@@ -1,0 +1,43 @@
+# dependencies
+node_modules/
+
+# builds
+dist/
+.next/
+out/
+coverage/
+.turbo/
+
+# playwright
+playwright-report/
+test-results/
+
+# env
+.env
+.env.local
+.env.*.local
+
+# databases
+*.sqlite
+*.db
+
+# logs
+logs/
+*.log
+
+# os/editor
+.DS_Store
+.idea/
+
+# design experiments (worktree copies for preview only)
+/design-experiments/
+
+# generated drizzle artifacts (SQL files are committed, journal is too)
+packages/db/drizzle/meta/_journal.json.bak
+
+# build info
+*.tsbuildinfo
+
+# local tooling / infra (never publish)
+opencode.json
+.opencode/
