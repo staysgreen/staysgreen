@@ -13,8 +13,8 @@
     "@staysgreen/db": "workspace:*",
     "@staysgreen/mailer": "workspace:*",
     "@staysgreen/notifications": "workspace:*",
-    "nodemailer": "^6.9.14",
-    "pino": "^9.4.0"
+    "nodemailer": "^10.6.3",
+    "pino": "^10.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",
