@@ -18,7 +18,12 @@ async function main(): Promise<void> {
   }
 
   const { db, pool } = createDb(databaseUrl);
-  const retentionDays = Number(process.env.CHECKS_RETENTION_DAYS ?? "14") || 14;
+  // Same bounds as the API: a bad env value must never prune the whole table.
+  const retentionRaw = Number(process.env.CHECKS_RETENTION_DAYS ?? "14");
+  const retentionDays =
+    Number.isInteger(retentionRaw) && retentionRaw >= 1 && retentionRaw <= 3650
+      ? retentionRaw
+      : 14;
   const auditRetentionRaw = Number(process.env.AUDIT_LOG_RETENTION_DAYS ?? "90");
   // 0 = disabled; invalid values fall back to the 90-day default
   const auditRetentionDays = Number.isFinite(auditRetentionRaw) && auditRetentionRaw >= 0 ? auditRetentionRaw : 90;

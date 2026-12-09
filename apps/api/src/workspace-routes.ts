@@ -4,6 +4,7 @@ import type { Mailer } from "@staysgreen/mailer";
 import { inviteEmailMessage } from "@staysgreen/mailer";
 import type { Repos } from "./repositories";
 import type { AppEnv } from "./app";
+import type { RetentionPolicy } from "./retention-policy";
 import { canManage } from "./roles";
 import { audit } from "./audit";
 import { notify } from "./notify";
@@ -19,19 +20,49 @@ const acceptInviteSchema = z.object({ token: z.string().min(10).max(200) });
 const deleteWorkspaceSchema = z.object({ name: z.string().trim().min(1).max(100) });
 const transferOwnershipSchema = z.object({ userId: z.guid() });
 // Weekly digest settings; 0–6 follows getUTCDay() (0 = Sunday … 6 = Saturday).
+// `retentionDays: null` means "fall back to the instance default".
 const updateWorkspaceSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     digestEnabled: z.boolean(),
     digestDay: z.number().int().min(0).max(6),
+    retentionDays: z.number().int().min(1).max(3650).nullable(),
   })
   .partial()
   .refine((body) => Object.keys(body).length > 0, { message: "empty_body" });
 
 const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
 
-export function createWorkspaceRoutes(repos: Repos, mailer: Mailer | null): Hono<AppEnv> {
+export interface WorkspaceRouteOptions {
+  /** Deployment-managed retention policy; absent = workspaces may edit. */
+  retentionPolicy?: RetentionPolicy | null;
+  /** Fallback when a workspace has no explicit retention override. */
+  retentionDefaultDays?: number;
+}
+
+export function createWorkspaceRoutes(
+  repos: Repos,
+  mailer: Mailer | null,
+  options: WorkspaceRouteOptions = {},
+): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
+  const retentionDefaultDays = options.retentionDefaultDays ?? 14;
+
+  /** Effective retention plus the deployment's editability decision. */
+  function retentionView(
+    workspaceDays: number | null,
+    policy: { editable: boolean; hint?: string | null } | null,
+  ) {
+    return {
+      days: workspaceDays ?? retentionDefaultDays,
+      editable: policy?.editable ?? true,
+      hint: policy?.hint ?? null,
+    };
+  }
+
+  async function getRetentionPolicy(workspaceId: string) {
+    return options.retentionPolicy ? options.retentionPolicy.get(workspaceId) : null;
+  }
 
   app.get("/", async (c) => {
     return c.json(await repos.listWorkspacesForUser(c.get("userId")));
@@ -47,7 +78,7 @@ export function createWorkspaceRoutes(repos: Repos, mailer: Mailer | null): Hono
 
   // ---- workspace settings ----
 
-  // Single workspace (any member): name + weekly digest fields.
+  // Single workspace (any member): name, digest and retention settings.
   app.get("/:id", async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ error: "invalid_id" }, 400);
@@ -55,10 +86,15 @@ export function createWorkspaceRoutes(repos: Repos, mailer: Mailer | null): Hono
     if (!me) return c.json({ error: "not_found" }, 404);
     const workspace = await repos.getWorkspace(id);
     if (!workspace) return c.json({ error: "not_found" }, 404);
-    return c.json({ ...workspace, role: me.role });
+    const policy = await getRetentionPolicy(id);
+    return c.json({
+      ...workspace,
+      role: me.role,
+      retention: retentionView(workspace.retentionDays, policy),
+    });
   });
 
-  // Weekly digest opt-in. Owner/admin only — viewers cannot turn mail on.
+  // Workspace settings. Owner/admin only — viewers cannot change mail or retention.
   app.patch("/:id", async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ error: "invalid_id" }, 400);
@@ -68,9 +104,42 @@ export function createWorkspaceRoutes(repos: Repos, mailer: Mailer | null): Hono
 
     const body = updateWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+
+    const policy = await getRetentionPolicy(id);
+    if (body.data.retentionDays !== undefined && policy && !policy.editable) {
+      return c.json(
+        {
+          error: "setting_locked",
+          message: policy.hint ?? "This setting is managed by your deployment.",
+        },
+        409,
+      );
+    }
+
+    const previous = await repos.getWorkspace(id);
+    if (!previous) return c.json({ error: "not_found" }, 404);
     const updated = await repos.updateWorkspace(id, body.data);
     if (!updated) return c.json({ error: "not_found" }, 404);
-    return c.json({ ...updated, role: me.role });
+
+    if (
+      body.data.retentionDays !== undefined &&
+      updated.retentionDays !== previous.retentionDays
+    ) {
+      await audit(
+        c,
+        repos,
+        "workspace.retention_updated",
+        { type: "workspace", id },
+        { from: previous.retentionDays, to: updated.retentionDays },
+        { workspaceId: id },
+      );
+    }
+
+    return c.json({
+      ...updated,
+      role: me.role,
+      retention: retentionView(updated.retentionDays, policy),
+    });
   });
 
   /**

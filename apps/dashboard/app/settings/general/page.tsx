@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { MicroLabel } from "@/components/stat";
 import { WorkspaceNameForm } from "./workspace-name-form";
 import { DigestToggle } from "./digest-toggle";
+import { RetentionForm } from "./retention-form";
 import { WorkspaceDangerZone } from "./workspace-danger-zone";
 
 export const dynamic = "force-dynamic";
@@ -85,6 +86,28 @@ export default async function GeneralSettingsPage() {
                 Only workspace owners and admins can change this setting.
               </p>
             </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <MicroLabel className="block">Check history</MicroLabel>
+        </CardHeader>
+        <CardContent>
+          {current.retention ? (
+            <RetentionForm
+              workspaceId={workspace.id}
+              days={current.retention.days}
+              editable={current.retention.editable}
+              hint={current.retention.hint}
+              canManage={canManage}
+            />
+          ) : (
+            <p className="text-[12px] text-muted-foreground">
+              Retention settings could not be loaded. Reload the page to try
+              again.
+            </p>
           )}
         </CardContent>
       </Card>

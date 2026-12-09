@@ -68,6 +68,7 @@ async function main(): Promise<void> {
     telegramBotToken: env.telegramBotToken,
     oauth: env.oauth,
     statuspagePublicUrl: process.env.STATUSPAGE_PUBLIC_URL ?? null,
+    retentionDefaultDays: env.retentionDefaultDays,
   });
   if (env.oauth.github) {
     logger.info("github oauth login enabled");

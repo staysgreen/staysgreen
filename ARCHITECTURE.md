@@ -63,9 +63,10 @@ self-host-friendly deployment.
   `application/json`, otherwise `text/plain; charset=utf-8`. GET/HEAD bodies
   are rejected. Keyword assertions run after the status assertion and require
   a text-like body.
-- **Retention:** check results are pruned by `CHECKS_RETENTION_DAYS` (default
+- **Retention:** check results are pruned per workspace using its
+  `retention_days` override, falling back to `CHECKS_RETENTION_DAYS` (default
   14); audit events by `AUDIT_LOG_RETENTION_DAYS` (default 90; `0` disables
-  pruning).
+  pruning). Hourly rollups are kept separately.
 
 ### Notifications
 

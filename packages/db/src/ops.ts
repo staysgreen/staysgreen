@@ -872,10 +872,24 @@ export async function runHourlyRollup(db: Db, now = new Date()): Promise<number>
   return hours.length;
 }
 
-/** Deletes raw check rows older than the retention window. */
-export async function pruneOldChecks(db: Db, days: number): Promise<number> {
+/**
+ * Deletes raw check rows older than each workspace's retention window.
+ * `defaultDays` applies to workspaces without a `retention_days` override.
+ * Hourly rollups are intentionally kept: they power long uptime windows and
+ * status-page history independently of raw check retention.
+ */
+export async function pruneOldChecks(db: Db, defaultDays: number): Promise<number> {
+  // Defensive: an invalid fallback must not delete everything (or nothing).
+  const fallbackDays =
+    Number.isInteger(defaultDays) && defaultDays >= 1 && defaultDays <= 3650 ? defaultDays : 14;
   const result = await db.execute(
-    sql`DELETE FROM checks WHERE checked_at < now() - (${days} * interval '1 day')`,
+    sql`
+      DELETE FROM checks c
+      USING monitors m, workspaces w
+      WHERE c.monitor_id = m.id
+        AND m.workspace_id = w.id
+        AND c.checked_at < now() - make_interval(days => COALESCE(w.retention_days, ${fallbackDays}::int))
+    `,
   );
   return (result as { rowCount?: number }).rowCount ?? 0;
 }
