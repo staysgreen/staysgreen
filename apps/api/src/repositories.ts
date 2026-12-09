@@ -193,10 +193,15 @@ export function createRepositories(db: Database["db"]) {
       return rows[0] ?? null;
     },
 
-    /** Patches workspace settings (name + weekly digest opt-in fields). */
+    /** Patches workspace settings (name, weekly digest and retention fields). */
     async updateWorkspace(
       id: string,
-      patch: { name?: string; digestEnabled?: boolean; digestDay?: number },
+      patch: {
+        name?: string;
+        digestEnabled?: boolean;
+        digestDay?: number;
+        retentionDays?: number | null;
+      },
     ): Promise<Workspace | null> {
       const rows = await db.update(workspaces).set(patch).where(eq(workspaces.id, id)).returning();
       return rows[0] ?? null;

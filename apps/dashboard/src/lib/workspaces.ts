@@ -13,6 +13,12 @@ export interface Workspace {
   digestEnabled?: boolean;
   /** Send weekday, 0–6 (0 = Sunday … 6 = Saturday), default 1 = Monday. */
   digestDay?: number;
+  /** Raw check-history retention; present on the single-workspace endpoint. */
+  retention?: {
+    days: number;
+    editable: boolean;
+    hint?: string | null;
+  };
 }
 
 /**

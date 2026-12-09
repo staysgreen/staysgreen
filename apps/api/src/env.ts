@@ -13,6 +13,14 @@ export interface Env {
   telegramBotToken: string | null;
   /** OAuth login config; github = null when the feature is off (self-host default). */
   oauth: OAuthConfig;
+  /** Raw check retention for workspaces without an explicit override. */
+  retentionDefaultDays: number;
+}
+
+/** Same env var as the worker; invalid values fall back to 14 days. */
+function loadRetentionDefaultDays(source: Record<string, string | undefined>): number {
+  const raw = Number(source.CHECKS_RETENTION_DAYS ?? "14");
+  return Number.isInteger(raw) && raw >= 1 && raw <= 3650 ? raw : 14;
 }
 
 export function loadEnv(source: Record<string, string | undefined>): Env {
@@ -51,6 +59,7 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     r2: loadR2Config(source),
     telegramBotToken: source.TELEGRAM_BOT_TOKEN ?? null,
     oauth: loadOAuthConfig(source, port),
+    retentionDefaultDays: loadRetentionDefaultDays(source),
   };
 }
 

@@ -175,8 +175,8 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     deleteDomain: vi.fn().mockResolvedValue(true),
     updateDomainVerification: vi.fn().mockResolvedValue(undefined),
     // workspace/invite methods (middleware defaults)
-    createWorkspace: vi.fn().mockResolvedValue({ id: WS_ID, name: "Test workspace", createdAt: new Date() }),
-    getWorkspace: vi.fn().mockResolvedValue({ id: WS_ID, name: "Test workspace", createdAt: new Date(), digestEnabled: false, digestDay: 1 }),
+    createWorkspace: vi.fn().mockResolvedValue({ id: WS_ID, name: "Test workspace", createdAt: new Date(), retentionDays: null }),
+    getWorkspace: vi.fn().mockResolvedValue({ id: WS_ID, name: "Test workspace", createdAt: new Date(), digestEnabled: false, digestDay: 1, retentionDays: null }),
     updateWorkspace: vi
       .fn()
       .mockImplementation((id: string, patch: Record<string, unknown>) =>
@@ -186,6 +186,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
           createdAt: new Date(),
           digestEnabled: false,
           digestDay: 1,
+          retentionDays: null,
           ...patch,
         }) as never,
       ),
@@ -3177,6 +3178,139 @@ describe("workspaces & invites", () => {
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(`/v1/workspaces/${WS_ID}`, { headers: authed(await authedToken()) });
     expect(res.status).toBe(404);
+  });
+
+  // ---- check-history retention ----
+
+  it("returns the effective retention and default editability", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos(),
+      retentionDefaultDays: 21,
+    });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      retention: { days: number; editable: boolean; hint: string | null };
+    };
+    expect(body.retention).toEqual({ days: 21, editable: true, hint: null });
+  });
+
+  it("returns a workspace retention override", async () => {
+    const repos = fakeRepos({
+      getWorkspace: vi.fn().mockResolvedValue({
+        id: WS_ID,
+        name: "Test workspace",
+        createdAt: new Date(),
+        digestEnabled: false,
+        digestDay: 1,
+        retentionDays: 90,
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, retentionDefaultDays: 21 });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, { headers: authed(await authedToken()) });
+    const body = (await res.json()) as { retention: { days: number } };
+    expect(body.retention.days).toBe(90);
+  });
+
+  it("returns the deployment retention policy", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos(),
+      retentionPolicy: {
+        get: vi.fn().mockResolvedValue({ editable: false, hint: "Managed by your deployment." }),
+      },
+    });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, { headers: authed(await authedToken()) });
+    const body = (await res.json()) as {
+      retention: { editable: boolean; hint: string | null };
+    };
+    expect(body.retention).toMatchObject({ editable: false, hint: "Managed by your deployment." });
+  });
+
+  it("updates retention and audits the change", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ retentionDays: 30 }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { retention: { days: number } };
+    expect(body.retention.days).toBe(30);
+    expect(repos.updateWorkspace).toHaveBeenCalledWith(WS_ID, { retentionDays: 30 });
+    expect(repos.insertAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "workspace.retention_updated",
+        metadata: { from: null, to: 30 },
+      }),
+    );
+  });
+
+  it("resets retention to the instance default with null", async () => {
+    const repos = fakeRepos({
+      getWorkspace: vi.fn().mockResolvedValue({
+        id: WS_ID,
+        name: "Test workspace",
+        createdAt: new Date(),
+        digestEnabled: false,
+        digestDay: 1,
+        retentionDays: 30,
+      }),
+    });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      retentionDefaultDays: 21,
+    });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ retentionDays: null }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { retention: { days: number } };
+    expect(body.retention.days).toBe(21);
+    expect(repos.updateWorkspace).toHaveBeenCalledWith(WS_ID, { retentionDays: null });
+  });
+
+  it("rejects retention changes when the policy locks them", async () => {
+    const repos = fakeRepos();
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      retentionPolicy: {
+        get: vi.fn().mockResolvedValue({ editable: false, hint: "Managed by your deployment." }),
+      },
+    });
+    const res = await app.request(`/v1/workspaces/${WS_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ retentionDays: 30 }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body).toEqual({ error: "setting_locked", message: "Managed by your deployment." });
+    expect(repos.updateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid retention values", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const retentionDays of [0, 3651, 1.5, "7"]) {
+      const res = await app.request(`/v1/workspaces/${WS_ID}`, {
+        method: "PATCH",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify({ retentionDays }),
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(repos.updateWorkspace).not.toHaveBeenCalled();
   });
 
   it("toggles the weekly digest as owner", async () => {

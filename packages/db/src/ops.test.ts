@@ -12,6 +12,7 @@ import {
   listHoursToRollup,
   recordPushPing,
   pruneOldAuditLogs,
+  pruneOldChecks,
   resolveOpenIncidents,
 } from "./ops";
 import { incidents, incidentUpdates } from "./schema";
@@ -71,6 +72,39 @@ describe("auditRetentionCutoff", () => {
   it("survives DST-ish month boundaries (Feb → Mar)", () => {
     const feb = new Date("2026-02-20T00:00:00.000Z");
     expect(auditRetentionCutoff(28, feb).toISOString()).toBe("2026-01-23T00:00:00.000Z");
+  });
+});
+
+describe("pruneOldChecks", () => {
+  it("uses each workspace's retention with the instance default as fallback", async () => {
+    const db = {
+      execute: vi.fn().mockResolvedValue({ rowCount: 12 }),
+    } as unknown as Database["db"];
+    const deleted = await pruneOldChecks(db, 21);
+    expect(deleted).toBe(12);
+
+    const query = (db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    const sqlText = sqlChunksToString(query);
+    expect(sqlText).toContain("DELETE FROM checks c");
+    expect(sqlText).toContain("workspaces");
+    expect(sqlText).toContain("retention_days");
+    expect(sqlText).toContain("make_interval");
+    expect(JSON.stringify(query)).toContain("21");
+  });
+
+  it("falls back to 14 days when the default is invalid", async () => {
+    const db = {
+      execute: vi.fn().mockResolvedValue({ rowCount: 0 }),
+    } as unknown as Database["db"];
+    await pruneOldChecks(db, 0);
+
+    const query = (db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(JSON.stringify(query)).toContain("14");
+  });
+
+  it("returns 0 when the driver reports no rowCount", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
+    expect(await pruneOldChecks(db, 14)).toBe(0);
   });
 });
 

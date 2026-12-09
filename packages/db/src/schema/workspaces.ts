@@ -16,6 +16,12 @@ export const workspaces = pgTable("workspaces", {
    * compare it directly against `new Date().getUTCDay()` with no mapping.
    */
   digestDay: integer("digest_day").notNull().default(1),
+  /**
+   * Raw check-history retention in days. Null means "use the instance
+   * default" (`CHECKS_RETENTION_DAYS`), so existing workspaces keep their
+   * current behaviour until someone explicitly overrides it.
+   */
+  retentionDays: integer("retention_days"),
 });
 
 export const workspaceMembers = pgTable(

@@ -14,7 +14,7 @@ export async function GET(_req: Request, { params }: RouteParams): Promise<Respo
   return new NextResponse(res.body, { status: res.status, headers: { "content-type": "application/json" } });
 }
 
-/** Weekly digest settings (owner/admin enforced by the API). */
+/** Workspace settings such as digest and retention (owner/admin enforced by the API). */
 export async function PATCH(req: Request, { params }: RouteParams): Promise<Response> {
   if (!(await getSessionToken())) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const { id } = await params;

@@ -58,6 +58,7 @@ import {
   type BadgeUptime,
 } from "./badge";
 import { createWorkspaceRoutes } from "./workspace-routes";
+import type { RetentionPolicy } from "./retention-policy";
 import { createAccountRoutes } from "./account-routes";
 import {
   createMaintenanceWindowSchema,
@@ -138,6 +139,10 @@ export interface AppDeps {
   statuspagePublicUrl?: string | null;
   /** Subscribe throttler; injectable in tests (defaults to 10 req/min per IP). */
   rateLimiter?: RateLimiter;
+  /** Optional deployment policy that can lock workspace retention. */
+  retentionPolicy?: RetentionPolicy | null;
+  /** Fallback retention for workspaces without an explicit override (days). */
+  retentionDefaultDays?: number;
 }
 
 export interface AppEnv {
@@ -522,7 +527,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   // ---- workspaces & invites ----
 
-  app.route("/v1/workspaces", createWorkspaceRoutes(repos, mailer));
+  app.route(
+    "/v1/workspaces",
+    createWorkspaceRoutes(repos, mailer, {
+      retentionPolicy: deps.retentionPolicy ?? null,
+      retentionDefaultDays: deps.retentionDefaultDays ?? 14,
+    }),
+  );
 
   app.post("/v1/invites/accept", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { token?: string } | null;

@@ -11,6 +11,14 @@ describe("loadEnv", () => {
     expect(env.logLevel).toBe("info");
     expect(env.redisUrl).toBeNull();
     expect(env.r2).toBeNull();
+    expect(env.retentionDefaultDays).toBe(14);
+  });
+
+  it("reads CHECKS_RETENTION_DAYS and falls back on invalid values", () => {
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, CHECKS_RETENTION_DAYS: "30" }).retentionDefaultDays).toBe(30);
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, CHECKS_RETENTION_DAYS: "0" }).retentionDefaultDays).toBe(14);
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, CHECKS_RETENTION_DAYS: "nope" }).retentionDefaultDays).toBe(14);
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, CHECKS_RETENTION_DAYS: "99999" }).retentionDefaultDays).toBe(14);
   });
 
   it("reads optional REDIS_URL", () => {
