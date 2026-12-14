@@ -17,7 +17,7 @@
     "pino": "^10.4.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.15",
