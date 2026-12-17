@@ -143,61 +143,34 @@ export function DomainList({
       {domains.map((d, i) => (
         <div key={d.id}>
           {i > 0 && <Separator className="my-3" />}
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[13px] font-medium">
-                  {d.domain}
-                </span>
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 break-all font-mono text-[13px] font-medium">
+                {d.domain}
+              </span>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1.5 text-[12px] ${
+                  d.status === "verified"
+                    ? "text-up-text"
+                    : d.status === "failed"
+                      ? "text-down-text"
+                      : "text-pending-text"
+                }`}
+              >
                 <span
-                  className={`inline-flex items-center gap-1.5 text-[12px] ${
+                  aria-hidden="true"
+                  className={`size-1.5 rounded-full ${
                     d.status === "verified"
-                      ? "text-up-text"
+                      ? "bg-up"
                       : d.status === "failed"
-                        ? "text-down-text"
-                        : "text-pending-text"
+                        ? "bg-down"
+                        : "bg-pending"
                   }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 rounded-full ${
-                      d.status === "verified"
-                        ? "bg-up"
-                        : d.status === "failed"
-                          ? "bg-down"
-                          : "bg-pending"
-                    }`}
-                  />
-                  {d.status}
-                </span>
-              </div>
-              <div className="mt-1 text-[12px] text-muted-foreground">
-                {d.lastError ? `last error: ${d.lastError}` : ""}
-              </div>
-              {d.status !== "verified" && (
-                <div className="mt-1 break-all text-[12px] text-muted-foreground">
-                  TXT name:{" "}
-                  <code className="font-mono text-[11.5px]">
-                    _monitoring-verify.{d.domain}
-                  </code>
-                  <div className="mt-0.5 flex items-center gap-2">
-                    token:{" "}
-                    <code className="font-mono text-[11.5px]">
-                      {d.verificationToken}
-                    </code>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => copyToken(d.id, d.verificationToken)}
-                    >
-                      <Copy className="size-3" />
-                      copy
-                    </Button>                  </div>
-                </div>
-              )}
+                />
+                {d.status}
+              </span>
             </div>
-            <span className="inline-flex shrink-0 gap-1.5">
+            <span className="ml-auto inline-flex shrink-0 gap-1.5">
               {d.status !== "verified" && (
                 <Button
                   variant="outline"
@@ -226,6 +199,38 @@ export function DomainList({
               />
             </span>
           </div>
+          {d.lastError && (
+            <div className="mt-1 break-words text-[12px] text-muted-foreground">
+              last error: {d.lastError}
+            </div>
+          )}
+          {d.status !== "verified" && (
+            <div className="mt-2 space-y-1.5 text-[12px] text-muted-foreground">
+              <div>
+                <div>TXT name:</div>
+                <code className="block break-all font-mono text-[11.5px]">
+                  _monitoring-verify.{d.domain}
+                </code>
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>token:</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => copyToken(d.id, d.verificationToken)}
+                  >
+                    <Copy className="size-3" />
+                    copy
+                  </Button>
+                </div>
+                <code className="block break-all font-mono text-[11.5px]">
+                  {d.verificationToken}
+                </code>
+              </div>
+            </div>
+          )}
         </div>
       ))}
     </div>
