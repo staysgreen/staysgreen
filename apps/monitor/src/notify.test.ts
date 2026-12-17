@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DEFAULT_RETRY_DELAY_MS, deliverWithRetry, notifyWebhook } from "./notify";
+import { DEFAULT_RETRY_DELAY_MS, deliverWithRetry } from "./notify";
 
 const PORT = 39003;
 
@@ -41,17 +41,17 @@ afterAll(async () => {
   server.close();
 });
 
-describe("notifyWebhook", () => {
+describe("deliverWithRetry — HTTP delivery", () => {
   it("posts a JSON payload and returns true on 2xx", async () => {
     respondStatus = 200;
-    const ok = await notifyWebhook(`http://127.0.0.1:${PORT}/hook`, { event: "incident.opened" });
+    const ok = await deliverWithRetry(`http://127.0.0.1:${PORT}/hook`, { event: "incident.opened" });
     expect(ok).toBe(true);
     expect(JSON.parse(lastBody)).toEqual({ event: "incident.opened" });
   });
 
   it("retries once after a failure and succeeds", async () => {
     flakyHits = 0;
-    const ok = await notifyWebhook(
+    const ok = await deliverWithRetry(
       `http://127.0.0.1:${PORT}/flaky`,
       { event: "x" },
       { retryDelayMs: 10 },
@@ -63,7 +63,7 @@ describe("notifyWebhook", () => {
   it("returns false on 5xx after exhausting the single retry", async () => {
     respondStatus = 500;
     requestCount = 0;
-    const ok = await notifyWebhook(
+    const ok = await deliverWithRetry(
       `http://127.0.0.1:${PORT}/hook`,
       { event: "x" },
       { retryDelayMs: 1 },
@@ -75,7 +75,7 @@ describe("notifyWebhook", () => {
   it("does not retry when the first attempt succeeds", async () => {
     respondStatus = 200;
     requestCount = 0;
-    const ok = await notifyWebhook(
+    const ok = await deliverWithRetry(
       `http://127.0.0.1:${PORT}/hook`,
       { event: "x" },
       { retryDelayMs: 1 },
@@ -85,13 +85,13 @@ describe("notifyWebhook", () => {
   });
 
   it("returns false on connection error", async () => {
-    const ok = await notifyWebhook("http://127.0.0.1:1/hook", { event: "x" }, { retryDelayMs: 1 });
+    const ok = await deliverWithRetry("http://127.0.0.1:1/hook", { event: "x" }, { retryDelayMs: 1 });
     expect(ok).toBe(false);
   });
 
   it("returns false on timeout", async () => {
     respondStatus = 200;
-    const ok = await notifyWebhook(
+    const ok = await deliverWithRetry(
       `http://127.0.0.1:${PORT}/slow`,
       { event: "x" },
       { timeoutMs: 300, retryDelayMs: 1 },

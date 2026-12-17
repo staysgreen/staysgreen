@@ -17,7 +17,7 @@ import { type EmailSender } from "./notify-email";
 import { notifySlack } from "./notify-slack";
 import { notifyDiscord } from "./notify-discord";
 import { type TelegramSender } from "./notify-telegram";
-import { notifyWebhook, notifyWebhookChannel, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
+import { notifyWebhookChannel, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
 import { runCheck } from "./check";
 
 export interface ProcessDeps {
@@ -28,7 +28,6 @@ export interface ProcessDeps {
    * that don't exercise scheduled silence.
    */
   maintenanceLookup?: (monitor: Monitor) => Promise<boolean>;
-  webhookNotifier?: typeof notifyWebhook;
   emailNotifier?: EmailSender | null;
   /** Slack notifications; monitors with slackWebhookUrl get them. */
   slackNotifier?: typeof notifySlack | null;
@@ -60,7 +59,7 @@ export interface ProcessDeps {
 /**
  * Runs one check for a monitor and persists the outcome:
  * check row → monitor status + consecutive-failure count → incident
- * open/close → notifications (webhook, Slack, Telegram, e-mail).
+ * open/close → notifications (legacy flat fields + linked channels).
  * All state transitions live in the pure incident module (unit-tested).
  *
  * Status and the consecutive-failure counter are persisted in a single UPDATE
@@ -80,7 +79,6 @@ export async function processCheck(
   execute: (monitor: Monitor) => Promise<CheckOutcome> = (m) => runCheck(m),
 ): Promise<CheckOutcome> {
   const { db } = deps;
-  const notify = deps.webhookNotifier ?? notifyWebhook;
   const email = deps.emailNotifier ?? null;
   const slack = deps.slackNotifier ?? notifySlack;
   const telegram = deps.telegramNotifier ?? null;
@@ -132,13 +130,6 @@ export async function processCheck(
     // Each channel is independent (timeout + single retry internally) and
     // runs concurrently; a failure never breaks the check loop.
     const channels = await Promise.all([
-      monitor.webhookUrl
-        ? notify(monitor.webhookUrl, {
-            event: action === "open" ? "incident.opened" : "incident.resolved",
-            monitor: info,
-            outcome: notifyOutcome,
-          })
-        : Promise.resolve(true),
       monitor.slackWebhookUrl
         ? slack(monitor.slackWebhookUrl, info, event, notifyOutcome, {}, link)
         : Promise.resolve(true),
@@ -147,10 +138,7 @@ export async function processCheck(
         : Promise.resolve(true),
     ]);
 
-    const [webhookSent, slackSent, telegramSent] = channels;
-    if (monitor.webhookUrl && !webhookSent) {
-      deps.logger?.warn({ monitorId: monitor.id }, "webhook notification could not be delivered");
-    }
+    const [slackSent, telegramSent] = channels;
     if (monitor.slackWebhookUrl && !slackSent) {
       deps.logger?.warn({ monitorId: monitor.id }, "slack notification could not be delivered");
     }
@@ -264,8 +252,8 @@ export async function dispatchChannel(
     return sent;
   }
   if (channel.type === "webhook") {
-    // Generic JSON endpoint; same incident payload shape as the legacy flat
-    // webhookUrl field, optionally HMAC-signed with the channel secret.
+    // Generic JSON endpoint; generic incident payload shape, optionally
+    // HMAC-signed with the channel secret.
     if (!channel.webhookUrl) return false;
     const sent = await (deps.webhookChannelNotifier ?? notifyWebhookChannel)(
       channel.webhookUrl,

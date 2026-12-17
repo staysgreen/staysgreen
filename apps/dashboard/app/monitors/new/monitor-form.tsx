@@ -46,7 +46,6 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [failureThreshold, setFailureThreshold] = useState(
     monitor?.failureThreshold?.toString() ?? "1",
   );
-  const [webhookUrl, setWebhookUrl] = useState(monitor?.webhookUrl ?? "");
   const [notifyEmail, setNotifyEmail] = useState(monitor?.notifyEmail ?? "");
   const [keyword, setKeyword] = useState(monitor?.keyword ?? "");
   const [invertKeyword, setInvertKeyword] = useState(
@@ -144,7 +143,6 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           intervalSeconds: Number(interval),
           timeoutSeconds: Number(timeout_),
           failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
-          webhookUrl: webhookUrl || null,
           // channel selection: present = replace (empty array clears)
           notificationChannelIds: channelIds,
           // legacy per-monitor fields: only sent when their input is rendered
@@ -187,7 +185,6 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           intervalSeconds: Number(interval),
           timeoutSeconds: Number(timeout_),
           failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
-          webhookUrl: webhookUrl || null,
           notificationChannelIds: channelIds,
           keyword: type === "http" && keyword ? keyword : null,
           ...(type === "http" && keyword ? { invertKeyword } : {}),
@@ -686,20 +683,6 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
-
-      <div className="mb-4">
-        <Label htmlFor="m-webhook" className="text-[13px]">
-          Webhook URL <span className="text-muted-foreground">(optional)</span>
-        </Label>
-        <Input
-          id="m-webhook"
-          type="url"
-          value={webhookUrl}
-          onChange={(e) => setWebhookUrl(e.target.value)}
-          placeholder="https://hooks.example.com/..."
-          className="mt-1.5 font-mono text-[13px]"
-        />
       </div>
 
       {legacyEmail && (

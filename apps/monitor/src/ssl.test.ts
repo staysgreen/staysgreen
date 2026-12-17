@@ -19,7 +19,6 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     status: "up",
     failureThreshold: 1,
     consecutiveFailures: 0,
-    webhookUrl: null,
     notifyEmail: null,
     slackWebhookUrl: null,
     telegramChatId: null,

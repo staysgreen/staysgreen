@@ -15,7 +15,6 @@ export interface Monitor {
   /** Consecutive failed checks so far (reset by any successful check). */
   consecutiveFailures: number;
   status: "up" | "down" | "paused" | "pending";
-  webhookUrl: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
   /** Legacy flat fields still supported during the channels transition. */

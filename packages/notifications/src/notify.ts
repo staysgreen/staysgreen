@@ -82,12 +82,3 @@ export async function deliverWithRetry(
   await sleep(retryDelayMs);
   return postJson(url, payload, timeoutMs, headers);
 }
-
-/** Fire-and-forget generic webhook notification (one delayed retry on failure). */
-export async function notifyWebhook(
-  url: string,
-  payload: Record<string, unknown>,
-  options: DeliveryOptions = {},
-): Promise<boolean> {
-  return deliverWithRetry(url, payload, options);
-}

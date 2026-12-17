@@ -1,8 +1,6 @@
 /**
- * Generic webhook channel: a plain JSON POST of the incident payload — the
- * exact same shape the legacy per-monitor `webhookUrl` flat field has always
- * sent (`{ event, monitor, outcome }`), so a receiver built for one works for
- * the other.
+ * Generic webhook channel: a plain JSON POST of the incident payload
+ * (`{ event, monitor, outcome }`).
  *
  * Optional HMAC signing: when the channel has a `webhook_secret`, every
  * attempt carries `X-Monitoring-Signature: sha256=<hex>` — an HMAC-SHA256
@@ -24,7 +22,7 @@ export type { DeliveryOptions };
 
 export const SIGNATURE_HEADER = "x-monitoring-signature";
 
-/** Pure: builds the incident JSON payload (same shape as the legacy flat webhook). */
+/** Pure: builds the incident JSON payload. */
 export function incidentWebhookPayload(
   monitor: MonitorInfo,
   event: IncidentEvent,
