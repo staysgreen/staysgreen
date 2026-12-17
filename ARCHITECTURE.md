@@ -25,6 +25,7 @@ self-host-friendly deployment.
 | Migrations | **Auto-applied on API startup** | `migrateDb()` from `packages/db` runs before the HTTP server starts. Self-hosters never run a migration command. |
 | Backend | **Hono on Node.js** | Web-standard `Request`/`Response`; no Express. Routes are unit-tested with `app.request()`. |
 | Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
+| UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
 | Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
@@ -147,7 +148,8 @@ staysgreen/
 ├── packages/
 │   ├── db/                     # Drizzle schema, client, migrations, SQL helpers
 │   ├── mailer/                 # shared nodemailer wrapper
-│   └── notifications/          # shared Slack/Telegram/Discord/webhook senders
+│   ├── notifications/          # shared Slack/Telegram/Discord/webhook senders
+│   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── self-hosting.md
     └── screenshots/

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BellRing, History, Settings2, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn } from "@staysgreen/ui";
 
 const NAV_ITEMS = [
   { href: "/settings/general", label: "General", icon: Settings2 },

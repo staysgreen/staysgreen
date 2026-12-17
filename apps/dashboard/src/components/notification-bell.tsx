@@ -20,7 +20,7 @@ import {
   UserRoundCog,
 } from "lucide-react";
 import type { UserEvent } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn } from "@staysgreen/ui";
 
 const ICONS: Record<string, { icon: typeof Bell; className?: string }> = {
   "incident.opened": { icon: TriangleAlert, className: "text-down" },

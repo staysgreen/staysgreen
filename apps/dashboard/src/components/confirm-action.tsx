@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,7 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
+} from "@staysgreen/ui";
 
 /**
  * Confirm dialog for destructive actions (replaces window.confirm).

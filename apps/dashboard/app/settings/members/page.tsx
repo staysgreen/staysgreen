@@ -7,16 +7,18 @@ import {
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { InviteForm } from "./invite-form";
 import { InviteActions, MemberActions, MemberRoleSelect } from "./actions";
-import { MicroLabel } from "@/components/stat";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
+  MicroLabel,
+  Card,
+  CardContent,
+  CardHeader,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
 
 export const dynamic = "force-dynamic";
 

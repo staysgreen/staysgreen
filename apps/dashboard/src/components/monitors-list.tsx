@@ -6,31 +6,27 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Search } from "lucide-react";
 import { SslBadge } from "@/components/ssl-badge";
-import { StatusBadge } from "@/components/status-badge";
-import MonitorActions from "@/components/monitor-actions";
-import { ConfirmAction } from "@/components/confirm-action";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
+  StatusBadge,
+  Button,
+  Input,
+  Checkbox,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import {
   Card,
   CardContent,
-} from "@/components/ui/card";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
+import MonitorActions from "@/components/monitor-actions";
+import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
 
 type TypeFilter = "all" | "http" | "tcp" | "ping" | "ssl" | "dns" | "push";

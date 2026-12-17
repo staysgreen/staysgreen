@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { getSessionToken } from "@/lib/session";
 import AcceptInvite from "./accept-invite";
 import { CenteredCardSkeleton } from "@/components/skeletons";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@staysgreen/ui";
 import { BrandLockup } from "@/components/brand";
 
 export const dynamic = "force-dynamic";

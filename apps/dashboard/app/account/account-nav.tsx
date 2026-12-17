@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { KeyRound, MonitorSmartphone, UserRound } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn } from "@staysgreen/ui";
 
 const ITEMS = [
   { href: "/account", label: "Profile", icon: UserRound, exact: true },

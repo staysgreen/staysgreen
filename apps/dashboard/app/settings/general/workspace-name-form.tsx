@@ -3,9 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Button, Input, Label } from "@staysgreen/ui";
 
 /** Rename the active workspace. Owner/admin only (enforced again by the API). */
 export function WorkspaceNameForm({

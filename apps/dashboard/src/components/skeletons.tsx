@@ -1,20 +1,11 @@
-import { cn } from "@/lib/utils";
+import { Skeleton, cn } from "@staysgreen/ui";
 
 /**
  * Suspense fallbacks matching the real page layouts (Geist design system:
- * muted blocks with a shimmer sweep, see .skeleton in globals.css). Sized to
+ * muted blocks with a shimmer sweep, see .skeleton in
+ * packages/ui/src/globals.css). Sized to
  * the actual content so swapping in the data causes no layout shift.
  */
-
-export function Skeleton({
-  className,
-  style,
-}: {
-  className?: string;
-  style?: React.CSSProperties;
-}) {
-  return <div className={cn("skeleton", className)} style={style} />;
-}
 
 /** Page head: tight title + summary line, actions right. */
 export function PageHeaderSkeleton({

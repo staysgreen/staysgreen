@@ -8,8 +8,9 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
-import { Card, CardContent } from "@/components/ui/card";
+  Card,
+  CardContent,
+} from "@staysgreen/ui";
 
 export const dynamic = "force-dynamic";
 

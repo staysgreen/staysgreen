@@ -15,33 +15,30 @@ import IncidentsTable from "@/components/incidents-table";
 import { SslBadge } from "@/components/ssl-badge";
 import PushMonitorPanel from "@/components/push-monitor-panel";
 import ResponseTimePanel from "@/components/response-time-panel";
-import { StatusBadge } from "@/components/status-badge";
-import { MonitorDetailSkeleton } from "@/components/skeletons";
-import { MicroLabel, Stat } from "@/components/stat";
-import ThresholdEditor from "@/components/threshold-editor";
-import { API_URL } from "@/lib/api";
 import {
+  StatusBadge,
+  MicroLabel,
+  Stat,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
-import {
   Breadcrumb,
   BreadcrumbItem,
   BreadcrumbLink,
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
+import { MonitorDetailSkeleton } from "@/components/skeletons";
+import ThresholdEditor from "@/components/threshold-editor";
+import { API_URL } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 

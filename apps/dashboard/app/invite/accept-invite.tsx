@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 
 export default function AcceptInvite({ token }: { token: string }) {
   const router = useRouter();

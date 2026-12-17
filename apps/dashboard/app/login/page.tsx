@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getSessionToken } from "@/lib/session";
 import AuthForm from "./auth-form";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@staysgreen/ui";
 import { BrandLockup } from "@/components/brand";
 
 export const dynamic = "force-dynamic";

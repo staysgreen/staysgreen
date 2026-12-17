@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { MaintenanceWindow, Monitor } from "@/lib/api";
 import WindowDialog from "./window-dialog";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 
 /** Edit + delete controls for one maintenance window row. */
 export default function WindowActions({

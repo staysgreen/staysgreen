@@ -3,15 +3,15 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { ConfirmAction } from "@/components/confirm-action";
 import {
+  Button,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@staysgreen/ui";
+import { ConfirmAction } from "@/components/confirm-action";
 import { copyText } from "@/lib/clipboard";
 import { Copy, X } from "lucide-react";
 

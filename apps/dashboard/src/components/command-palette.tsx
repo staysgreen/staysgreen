@@ -29,7 +29,7 @@ import { toast } from "sonner";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
 import { normalizeWorkspaces, type Workspace } from "@/lib/workspaces";
-import { cn } from "@/lib/utils";
+import { cn } from "@staysgreen/ui";
 
 /*
  * Command palette (⌘K / Ctrl+K) — cmdk inside a Radix dialog, styled with the
