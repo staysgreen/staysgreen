@@ -11,7 +11,7 @@ import {
 const monitor = { id: "m1", name: "example", target: "https://example.com", type: "http" };
 
 describe("incidentWebhookPayload", () => {
-  it("keeps the legacy incident payload shape ({ event, monitor, outcome })", () => {
+  it("builds the incident payload shape ({ event, monitor, outcome })", () => {
     const payload = incidentWebhookPayload(monitor, "opened", { responseTimeMs: null, error: "HTTP 500" });
     expect(payload).toEqual({
       event: "incident.opened",

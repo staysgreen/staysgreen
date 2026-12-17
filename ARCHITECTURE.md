@@ -81,14 +81,13 @@ self-host-friendly deployment.
 - **Generic webhooks:** any HTTPS endpoint with an optional
   `webhook_secret`. Every attempt carries
   `X-Monitoring-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw JSON body.
-  The payload matches the legacy per-monitor webhook shape
-  `{ event, monitor, outcome }`.
+  The payload is `{ event, monitor, outcome }`.
 - **Discord:** incoming-webhook URL only; payload is `{ content, embeds }`
   (Slack `attachments`/`blocks` are not supported by Discord).
 - All senders share `packages/notifications` (`deliverWithRetry`: timeout +
   one delayed retry), so the worker and API test-send behave identically.
 - Legacy per-monitor fields (`notify_email`, `slack_webhook_url`,
-  `telegram_chat_id`, `webhookUrl`) keep working during the transition. On
+  `telegram_chat_id`) keep working during the transition. On
   startup, a workspace that agrees on one value per type gets an idempotent
   "Legacy *" channel; nothing is silently dropped.
 - **Weekly digest:** sent at `DIGEST_HOUR_UTC` on the workspace's digest day.

@@ -216,7 +216,6 @@ async function MonitorDetailContent({
         {monitor.type === "push"
           ? ` · grace ${monitor.graceSeconds ?? `${monitor.intervalSeconds}s (default)`}`
           : ""}
-        {monitor.webhookUrl ? " · webhook ✓" : ""}
         {monitor.slackWebhookUrl ? " · slack ✓" : ""}
         {monitor.telegramChatId ? " · telegram ✓" : ""}
         {channelNames.length > 0 ? ` · ${channelNames.join(", ")}` : ""}

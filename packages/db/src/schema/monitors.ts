@@ -55,7 +55,6 @@ export const monitors = pgTable(
     // consecutive failed checks so far; persisted on the monitor row so worker
     // restarts (and multiple workers) don't lose the count
     consecutiveFailures: integer("consecutive_failures").notNull().default(0),
-    webhookUrl: text("webhook_url"), // optional: incident open/close notifications
     notifyEmail: text("notify_email"), // optional: incident open/close e-mail recipient
     slackWebhookUrl: text("slack_webhook_url"), // optional: Slack incoming-webhook notifications
     telegramChatId: text("telegram_chat_id"), // optional: Telegram chat id (token comes from env)

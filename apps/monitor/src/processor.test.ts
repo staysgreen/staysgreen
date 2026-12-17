@@ -31,7 +31,6 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     status: "up",
     failureThreshold: 1,
     consecutiveFailures: 0,
-    webhookUrl: null,
     notifyEmail: null,
     slackWebhookUrl: null,
     telegramChatId: null,
@@ -96,46 +95,6 @@ describe("processCheck — threshold 1 (legacy behavior)", () => {
 
     expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
-  });
-
-  it("calls webhook with incident.opened on first failure", async () => {
-    const { db } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
-    await processCheck(
-      { db, webhookNotifier: notifier },
-      makeMonitor({ status: "up", webhookUrl: "https://hooks.example/x" }),
-      async () => fail("timeout"),
-    );
-
-    expect(notifier).toHaveBeenCalledTimes(1);
-    const [url, payload] = notifier.mock.calls[0]!;
-    expect(url).toBe("https://hooks.example/x");
-    expect((payload as { event: string }).event).toBe("incident.opened");
-  });
-
-  it("calls webhook with incident.resolved on recovery", async () => {
-    const { db } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
-    await processCheck(
-      { db, webhookNotifier: notifier },
-      makeMonitor({ status: "down", webhookUrl: "https://hooks.example/x" }),
-      async () => ({ ok: true, responseTimeMs: 10, error: null }),
-    );
-
-    expect(notifier).toHaveBeenCalledTimes(1);
-    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.resolved");
-  });
-
-  it("does not call webhook without webhookUrl", async () => {
-    const { db } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
-    await processCheck(
-      { db, webhookNotifier: notifier },
-      makeMonitor({ status: "up", webhookUrl: null }),
-      async () => fail("boom"),
-    );
-
-    expect(notifier).not.toHaveBeenCalled();
   });
 
   it("sends an e-mail on incident open when notifyEmail is set", async () => {
@@ -253,23 +212,20 @@ describe("processCheck — threshold 1 (legacy behavior)", () => {
     expect(db.insert).toHaveBeenCalled(); // check + incident still recorded
   });
 
-  it("dispatches webhook, slack and telegram concurrently on open", async () => {
+  it("dispatches slack and telegram concurrently on open", async () => {
     const { db } = makeDb();
-    const webhookNotifier = vi.fn().mockResolvedValue(true);
     const slackNotifier = vi.fn().mockResolvedValue(true);
     const telegramNotifier = vi.fn().mockResolvedValue(true);
     await processCheck(
-      { db, webhookNotifier, slackNotifier, telegramNotifier },
+      { db, slackNotifier, telegramNotifier },
       makeMonitor({
         status: "up",
-        webhookUrl: "https://hooks.example/x",
         slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
         telegramChatId: "12345",
       }),
       async () => ({ ok: false, responseTimeMs: null, error: "boom" }),
     );
 
-    expect(webhookNotifier).toHaveBeenCalledTimes(1);
     expect(slackNotifier).toHaveBeenCalledTimes(1);
     expect(telegramNotifier).toHaveBeenCalledTimes(1);
   });
@@ -303,44 +259,51 @@ describe("processCheck — consecutive failure threshold", () => {
     return makeMonitor({ failureThreshold: 3, ...overrides });
   }
 
-  it("keeps the monitor up below the threshold: no incident, no webhook, counter persisted", async () => {
+  it("keeps the monitor up below the threshold: no incident, no notification, counter persisted", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     const outcome = await processCheck(
-      { db, webhookNotifier: notifier },
-      failingMonitor({ status: "up", consecutiveFailures: 0 }),
+      { db, slackNotifier },
+      failingMonitor({
+        status: "up",
+        consecutiveFailures: 0,
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      }),
       async () => fail(),
     );
 
     expect(outcome.ok).toBe(false);
     expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 1 });
     expect(insert).toHaveBeenCalledTimes(1); // check row only — no incident row
-    expect(notifier).not.toHaveBeenCalled();
+    expect(slackNotifier).not.toHaveBeenCalled();
   });
 
   it("goes down exactly on the Nth consecutive failure", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     await processCheck(
-      { db, webhookNotifier: notifier },
-      failingMonitor({ status: "up", consecutiveFailures: 2, webhookUrl: "https://hooks.example/x" }),
+      { db, slackNotifier },
+      failingMonitor({
+        status: "up",
+        consecutiveFailures: 2,
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      }),
       async () => fail("timeout"),
     );
 
     expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 3 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
-    expect(notifier).toHaveBeenCalledTimes(1);
-    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.opened");
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![2]).toBe("opened");
   });
 
   it("does not open anything when N < threshold failures are followed by a success", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
     const emailNotifier = vi.fn().mockResolvedValue(true);
 
     // fail once (threshold 3)...
     await processCheck(
-      { db, webhookNotifier: notifier, emailNotifier },
+      { db, emailNotifier },
       failingMonitor({ status: "up", consecutiveFailures: 0, notifyEmail: "ops@example.com" }),
       async () => fail(),
     );
@@ -348,29 +311,32 @@ describe("processCheck — consecutive failure threshold", () => {
 
     // ...then succeed: counter resets, nothing opened, nothing notified
     await processCheck(
-      { db, webhookNotifier: notifier, emailNotifier },
+      { db, emailNotifier },
       failingMonitor({ status: "up", consecutiveFailures: 1, notifyEmail: "ops@example.com" }),
       async () => ok,
     );
 
     expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 0 });
     expect(insert).toHaveBeenCalledTimes(2); // two check rows, zero incident rows
-    expect(notifier).not.toHaveBeenCalled();
     expect(emailNotifier).not.toHaveBeenCalled();
   });
 
   it("does not reopen an incident while already down", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     await processCheck(
-      { db, webhookNotifier: notifier },
-      failingMonitor({ status: "down", consecutiveFailures: 3 }),
+      { db, slackNotifier },
+      failingMonitor({
+        status: "down",
+        consecutiveFailures: 3,
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      }),
       async () => fail(),
     );
 
     expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 4 });
     expect(insert).toHaveBeenCalledTimes(1); // check row only
-    expect(notifier).not.toHaveBeenCalled();
+    expect(slackNotifier).not.toHaveBeenCalled();
   });
 
   it("closes the incident and resets the counter on recovery from down", async () => {
@@ -404,20 +370,24 @@ describe("processCheck — maintenance window", () => {
 
   it("records the check but keeps status, incidents and notifications frozen", async () => {
     const { db } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     const emailNotifier = vi.fn().mockResolvedValue(true);
     const logger = { debug: vi.fn() } as never;
 
     const outcome = await processCheck(
-      { db, maintenanceLookup: () => Promise.resolve(true), webhookNotifier: notifier, emailNotifier, logger },
-      makeMonitor({ status: "up", webhookUrl: "https://hooks.example/x", notifyEmail: "ops@example.com" }),
+      { db, maintenanceLookup: () => Promise.resolve(true), slackNotifier, emailNotifier, logger },
+      makeMonitor({
+        status: "up",
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+        notifyEmail: "ops@example.com",
+      }),
       failing,
     );
 
     expect(outcome.ok).toBe(false);
     expect(db.insert).toHaveBeenCalledTimes(1); // check row only — no incident row
     expect(db.update).not.toHaveBeenCalled(); // monitor status untouched
-    expect(notifier).not.toHaveBeenCalled();
+    expect(slackNotifier).not.toHaveBeenCalled();
     expect(emailNotifier).not.toHaveBeenCalled();
   });
 
@@ -829,27 +799,27 @@ describe("processCheck — push (heartbeat) expiry", () => {
 
   it("opens ONE incident on lateness (threshold 1) — not repeatedly on later evaluations", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     const monitor = makeMonitor({
       type: "push",
       failureThreshold: 1,
-      webhookUrl: "https://hooks.example/x",
+      slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
     });
 
     // first overdue evaluation: down + incident + notification
-    await processCheck({ db, webhookNotifier: notifier }, monitor, async () => late(180, 120));
+    await processCheck({ db, slackNotifier }, monitor, async () => late(180, 120));
     expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
-    expect(notifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
 
     // scheduler re-evaluates later: still no heartbeat — nothing new happens
     await processCheck(
-      { db, webhookNotifier: notifier },
+      { db, slackNotifier },
       makeMonitor({ ...monitor, status: "down", consecutiveFailures: 1 }),
       async () => late(600, 120),
     );
     expect(insert).toHaveBeenCalledTimes(3); // only another failed check row
-    expect(notifier).toHaveBeenCalledTimes(1); // no duplicate notification
+    expect(slackNotifier).toHaveBeenCalledTimes(1); // no duplicate notification
   });
 
   it("applies failureThreshold to lateness like any other check type", async () => {
@@ -877,23 +847,23 @@ describe("processCheck — push (heartbeat) expiry", () => {
 
   it("a late ping that finally arrives closes the incident and notifies recovery", async () => {
     const { db, set, insert } = makeDb();
-    const notifier = vi.fn().mockResolvedValue(true);
+    const slackNotifier = vi.fn().mockResolvedValue(true);
     const emailNotifier = vi.fn().mockResolvedValue(true);
     const monitor = makeMonitor({
       type: "push",
       status: "down",
       consecutiveFailures: 2,
-      webhookUrl: "https://hooks.example/x",
+      slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
       notifyEmail: "ops@example.com",
     });
 
     // the ping endpoint only records; the worker's recovery claim evaluates ok
-    await processCheck({ db, webhookNotifier: notifier, emailNotifier }, monitor, async () => fresh);
+    await processCheck({ db, slackNotifier, emailNotifier }, monitor, async () => fresh);
 
     expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
     expect(insert).toHaveBeenCalledTimes(1); // ok check row only — no new incident
-    expect(notifier).toHaveBeenCalledTimes(1);
-    expect((notifier.mock.calls[0]![1] as { event: string }).event).toBe("incident.resolved");
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
     expect(emailNotifier.mock.calls[0]![2]).toBe("resolved");
   });
 

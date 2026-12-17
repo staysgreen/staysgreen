@@ -59,8 +59,8 @@ export const notificationChannels = pgTable(
     emailTo: text("email_to"),
     /**
      * webhook (generic): arbitrary HTTPS endpoint. Receives a JSON POST of
-     * the incident payload (same shape as the legacy per-monitor webhookUrl
-     * field). Optionally HMAC-signed via webhook_secret.
+     * the incident payload (`{ event, monitor, outcome }`). Optionally
+     * HMAC-signed via webhook_secret.
      */
     webhookUrl: text("webhook_url"),
     /** webhook: optional HMAC secret — X-Monitoring-Signature: sha256=<hex> over the raw JSON body. */

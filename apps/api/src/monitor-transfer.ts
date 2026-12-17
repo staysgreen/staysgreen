@@ -41,7 +41,6 @@ export interface ExportedMonitor {
   /** dns monitors only (forward-compatible; omitted until the field exists) */
   dnsRecordType?: string | null;
   dnsExpectedValue?: string | null;
-  webhookUrl: string | null;
   notifyEmail: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
@@ -74,7 +73,6 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     httpExpectedStatus: m.httpExpectedStatus ?? null,
     expiryReminderDays: m.expiryReminderDays,
     ignoreTlsErrors: m.ignoreTlsErrors,
-    webhookUrl: m.webhookUrl,
     notifyEmail: m.notifyEmail,
     slackWebhookUrl: m.slackWebhookUrl,
     telegramChatId: m.telegramChatId,

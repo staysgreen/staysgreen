@@ -149,7 +149,6 @@ const snakeRow = {
   status: "up",
   failure_threshold: 3,
   consecutive_failures: 2,
-  webhook_url: null,
   notify_email: null,
   slack_webhook_url: null,
   telegram_chat_id: null,
@@ -168,7 +167,6 @@ describe("claimDueMonitors", () => {
     // critical: a NaN or undefined timeout would abort every check instantly
     expect(m.timeoutSeconds).toBe(30);
     expect(Number.isFinite(m.timeoutSeconds * 1000)).toBe(true);
-    expect(m.webhookUrl).toBeNull();
     // threshold/counter survive the raw-SQL → camelCase hop (worker restarts rely on this)
     expect(m.failureThreshold).toBe(3);
     expect(m.consecutiveFailures).toBe(2);
