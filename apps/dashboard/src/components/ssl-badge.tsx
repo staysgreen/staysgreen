@@ -1,4 +1,4 @@
-import { cn } from "@/lib/utils";
+import { cn } from "@staysgreen/ui";
 
 const DAY_MS = 86_400_000;
 

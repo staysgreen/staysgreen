@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { Monitor } from "@/lib/api";
 import WindowDialog from "./window-dialog";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 import { Plus } from "lucide-react";
 
 /** Trigger + dialog for scheduling a new maintenance window. */

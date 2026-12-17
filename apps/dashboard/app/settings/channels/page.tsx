@@ -3,19 +3,17 @@ import { apiFetch, type NotificationChannel } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import NewChannelButton from "./new-channel-button";
 import { ChannelActions } from "./channel-dialog";
-import { Badge } from "@/components/ui/badge";
 import {
+  Badge,
   Card,
   CardContent,
-} from "@/components/ui/card";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
 
 export const dynamic = "force-dynamic";
 

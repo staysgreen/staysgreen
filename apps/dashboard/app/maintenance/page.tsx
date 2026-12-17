@@ -4,20 +4,18 @@ import { apiFetch, type MaintenanceWindow, type Monitor } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import NewWindowButton from "./new-window-button";
 import WindowActions from "./window-actions";
-import { StatusBadge } from "@/components/status-badge";
-import { MonitorTabs } from "@/components/monitor-tabs";
 import {
+  StatusBadge,
   Card,
   CardContent,
-} from "@/components/ui/card";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
+import { MonitorTabs } from "@/components/monitor-tabs";
 
 export const dynamic = "force-dynamic";
 

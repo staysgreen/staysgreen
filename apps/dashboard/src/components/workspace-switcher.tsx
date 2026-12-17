@@ -11,8 +11,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
+  cn,
+} from "@staysgreen/ui";
 import type { Workspace } from "@/lib/workspaces";
 
 type SetBusy = (id: string | null) => void;

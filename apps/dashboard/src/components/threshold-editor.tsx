@@ -2,8 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@staysgreen/ui";
 
 /**
  * Inline "Retry / failure threshold" editor on the monitor detail page.

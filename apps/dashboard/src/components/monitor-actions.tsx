@@ -5,7 +5,7 @@ import { Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
 

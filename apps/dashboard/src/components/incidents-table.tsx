@@ -1,33 +1,29 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
 import type { Incident, IncidentUpdate } from "@/lib/api";
 
 const NOTES_MAX = 5000;
@@ -241,8 +237,8 @@ export default function IncidentsTable({
               const expanded = expandedId === i.id;
               const updates = updatesByIncident[i.id];
               return (
-                <>
-                  <TableRow key={i.id} aria-expanded={expanded}>
+                <Fragment key={i.id}>
+                  <TableRow aria-expanded={expanded}>
                     <TableCell className="py-2 pl-4">
                       <button
                         type="button"
@@ -259,10 +255,10 @@ export default function IncidentsTable({
                         <span className="sr-only">Toggle incident timeline</span>
                       </button>
                     </TableCell>
-                    <TableCell className="py-2 font-mono text-[12.5px] text-muted-foreground">
+                    <TableCell suppressHydrationWarning className="py-2 font-mono text-[12.5px] text-muted-foreground">
                       {new Date(i.startedAt).toLocaleString()}
                     </TableCell>
-                    <TableCell className="py-2 font-mono text-[12.5px] text-muted-foreground">
+                    <TableCell suppressHydrationWarning className="py-2 font-mono text-[12.5px] text-muted-foreground">
                       {i.resolvedAt ? new Date(i.resolvedAt).toLocaleString() : <span className="text-down-text">open</span>}
                     </TableCell>
                     <TableCell className="py-2 text-[12.5px] text-muted-foreground">
@@ -274,7 +270,7 @@ export default function IncidentsTable({
                           <span aria-hidden="true" className="size-1.5 rounded-full bg-up" />
                           <span>
                             {byLabel(i)}
-                            <span className="ml-1.5 font-mono text-[11.5px] text-muted-foreground">
+                            <span suppressHydrationWarning className="ml-1.5 font-mono text-[11.5px] text-muted-foreground">
                               {new Date(i.acknowledgedAt!).toLocaleString()}
                             </span>
                           </span>
@@ -324,7 +320,7 @@ export default function IncidentsTable({
                                   />
                                   <div className="flex flex-wrap items-center gap-2">
                                     <UpdateChip status={u.status} />
-                                    <span className="font-mono text-[11.5px] text-muted-foreground">
+                                    <span suppressHydrationWarning className="font-mono text-[11.5px] text-muted-foreground">
                                       {new Date(u.createdAt).toLocaleString()}
                                     </span>
                                     <span className="text-[11.5px] text-muted-foreground">
@@ -374,7 +370,7 @@ export default function IncidentsTable({
                       </TableCell>
                     </TableRow>
                   )}
-                </>
+                </Fragment>
               );
             })}
           </TableBody>

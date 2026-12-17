@@ -3,25 +3,23 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { MaintenanceWindow, Monitor } from "@/lib/api";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
+  Input,
+  Label,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@staysgreen/ui";
 
 /** ISO instant → value for a datetime-local input (browser-local time). */
 function toLocalInput(iso: string): string {

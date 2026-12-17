@@ -5,7 +5,7 @@ import { getSessionToken, getWorkspaceId } from "@/lib/session";
 import { WorkspacesPageSkeleton } from "@/components/skeletons";
 import { CreateWorkspace } from "./create-workspace";
 import { OpenSettingsButton } from "./open-settings-button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@staysgreen/ui";
 
 export const dynamic = "force-dynamic";
 

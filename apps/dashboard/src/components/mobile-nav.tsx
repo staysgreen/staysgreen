@@ -14,12 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { ThemeToggle } from "./theme-toggle";
+import { ThemeToggle, buttonVariants, cn } from "@staysgreen/ui";
 import { BrandLockup } from "./brand";
 import { openCommandPalette } from "./command-palette";
 import { WorkspaceSwitcherList } from "./workspace-switcher";
-import { buttonVariants } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/workspaces";
 
 const LINKS = [

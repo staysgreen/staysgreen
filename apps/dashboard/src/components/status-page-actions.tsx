@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ExternalLink, Rss } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 import { ConfirmAction } from "@/components/confirm-action";
 import { EmbedBadgeDialog } from "@/components/embed-badge-dialog";
 import { copyText } from "@/lib/clipboard";

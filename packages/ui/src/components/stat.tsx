@@ -1,4 +1,4 @@
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 
 /** 11px uppercase micro-label caption (Geist stat/stat-group labels). */
 export function MicroLabel({

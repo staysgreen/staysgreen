@@ -3,14 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@staysgreen/ui";
 
 /** Send weekday options, 0–6 following getUTCDay() (0 = Sunday). */
 const DAY_OPTIONS: Array<{ value: string; label: string }> = [

@@ -34,6 +34,7 @@ Monorepo (pnpm workspace). Apps run TS directly via `tsx` in dev/prod-test; shar
 - `packages/db` — Drizzle schema + client + `claimDueMonitors` etc. Schema changes → `pnpm db:generate` → **commit the generated SQL**.
 - `packages/queue` — BullMQ wrapper kept for future scale-out; currently **unused by apps**.
 - `packages/mailer` — shared nodemailer wrapper; `SMTP_HOST` unset = e-mail disabled (self-host friendly).
+- `packages/ui` — shared design system for the dashboard: Tailwind v4 tokens in `src/globals.css`, shadcn primitives, status/stat/skeleton components, and theme helpers. Dashboard imports from `@staysgreen/ui` and loads styles with `@import "@staysgreen/ui/globals.css"`. The package stylesheet includes `@source "./"` so its own components' utilities are generated without dashboard config.
 
 ### Ownership model (workspaces)
 

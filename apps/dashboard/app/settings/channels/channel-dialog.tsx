@@ -4,9 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { NotificationChannel } from "@/lib/api";
-import { Button } from "@/components/ui/button";
-import { ConfirmAction } from "@/components/confirm-action";
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -14,16 +13,15 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
+  Input,
+  Label,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@staysgreen/ui";
+import { ConfirmAction } from "@/components/confirm-action";
 
 type ChannelType = NotificationChannel["type"];
 type NotifyOn = NotificationChannel["notifyOn"];

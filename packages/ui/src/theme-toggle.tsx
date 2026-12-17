@@ -7,33 +7,21 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
-
-type Theme = "light" | "dark" | "system";
-
-const STORAGE_KEY = "theme";
-/** Broadcast so every mounted theme control stays in sync in the same tab. */
-const THEME_EVENT = "mos-theme-change";
+} from "./components/ui/dropdown-menu";
+import { cn } from "./lib/utils";
+import {
+  applyTheme,
+  isTheme,
+  THEME_EVENT,
+  THEME_STORAGE_KEY,
+  type Theme,
+} from "./theme";
 
 const OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: "light", label: "Light", icon: Sun },
   { value: "dark", label: "Dark", icon: Moon },
   { value: "system", label: "System", icon: Monitor },
 ];
-
-function isTheme(value: unknown): value is Theme {
-  return value === "light" || value === "dark" || value === "system";
-}
-
-function applyTheme(t: Theme) {
-  const root = document.documentElement;
-  const dark =
-    t === "dark" ||
-    (t === "system" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches);
-  root.classList.toggle("dark", dark);
-}
 
 /**
  * Reads the persisted theme ("theme" in localStorage) and exposes a `select`
@@ -44,7 +32,7 @@ export function useTheme() {
   const [theme, setTheme] = useState<Theme>("system");
 
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
     if (isTheme(stored)) setTheme(stored);
 
     const onChange = (event: Event) => {
@@ -57,7 +45,7 @@ export function useTheme() {
 
   const select = useCallback((t: Theme) => {
     setTheme(t);
-    localStorage.setItem(STORAGE_KEY, t);
+    localStorage.setItem(THEME_STORAGE_KEY, t);
     applyTheme(t);
     window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: t }));
   }, []);

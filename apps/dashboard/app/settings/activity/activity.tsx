@@ -2,18 +2,20 @@
 
 import { useState } from "react";
 import type { AuditLogEntry, WorkspaceMember } from "@/lib/api";
-import { MicroLabel } from "@/components/stat";
-import { Skeleton } from "@/components/skeletons";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import {
+  MicroLabel,
+  Skeleton,
+  Card,
+  CardContent,
+  CardHeader,
+  Button,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
 
 const PAGE_SIZE = 20;
 

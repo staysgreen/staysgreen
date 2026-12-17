@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { Check, ChecksWindow, UptimeWindows } from "@/lib/api";
-import { Stat } from "@/components/stat";
 import {
+  Stat,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+  cn,
+} from "@staysgreen/ui";
 
 const RANGES = ["1h", "24h", "7d"] as const satisfies readonly ChecksWindow[];
 type Range = (typeof RANGES)[number];

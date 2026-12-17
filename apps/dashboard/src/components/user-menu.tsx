@@ -11,9 +11,9 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useTheme } from "./theme-toggle";
-import { cn } from "@/lib/utils";
+  useTheme,
+  cn,
+} from "@staysgreen/ui";
 
 const THEME_OPTIONS = [
   { value: "light", label: "Light", icon: Sun },

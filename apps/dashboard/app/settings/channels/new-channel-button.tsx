@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import ChannelDialog from "./channel-dialog";
-import { Button } from "@/components/ui/button";
+import { Button } from "@staysgreen/ui";
 import { Plus } from "lucide-react";
 
 /** Trigger + dialog for creating a new notification channel. */

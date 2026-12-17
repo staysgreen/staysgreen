@@ -5,19 +5,17 @@ import { apiFetch, type StatusPage } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import StatusPageActions from "@/components/status-page-actions";
 import { StatusPagesPageSkeleton } from "@/components/skeletons";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   Card,
   CardContent,
-} from "@/components/ui/card";
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@staysgreen/ui";
 import { Plus } from "lucide-react";
 
 export const dynamic = "force-dynamic";

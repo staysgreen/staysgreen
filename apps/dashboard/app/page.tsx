@@ -7,11 +7,7 @@ import MonitorsList from "@/components/monitors-list";
 import ImportExportActions from "@/components/import-export-actions";
 import { MonitorTabs } from "@/components/monitor-tabs";
 import { MonitorsPageSkeleton } from "@/components/skeletons";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-} from "@/components/ui/card";
+import { Button, Card, CardContent } from "@staysgreen/ui";
 import { Plus } from "lucide-react";
 
 export const dynamic = "force-dynamic";

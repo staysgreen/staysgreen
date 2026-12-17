@@ -3,8 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@staysgreen/ui";
 import { ConfirmAction } from "@/components/confirm-action";
 import { copyText } from "@/lib/clipboard";
 

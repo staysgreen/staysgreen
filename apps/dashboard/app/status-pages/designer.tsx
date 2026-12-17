@@ -16,22 +16,22 @@ import type { Monitor, StatusPage, StatusPageDomain, StatusPageGroup } from "@/l
 import type { PublicPage, PreviewMonitor, PreviewWindow } from "./preview";
 import SpPreview from "./preview";
 import { CreateDomain, DomainList } from "./domain-list";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
-import { MicroLabel } from "@/components/stat";
+  Input,
+  Label,
+  Separator,
+  MicroLabel,
+  cn,
+} from "@staysgreen/ui";
 import { copyText } from "@/lib/clipboard";
-import { cn } from "@/lib/utils";
 
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 const HEX = /^#[0-9a-fA-F]{6}$/;
