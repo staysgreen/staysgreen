@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { apiFetch } from "@/lib/api";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { getSessionToken } from "@/lib/session";
 import { SettingsNav } from "./settings-nav";
@@ -17,6 +18,8 @@ export default async function SettingsLayout({
   if (!workspace) redirect("/workspaces");
 
   const canManage = workspace.role === "owner" || workspace.role === "admin";
+  const mcpRes = await apiFetch("/v1/mcp/meta");
+  const mcpEnabled = mcpRes.ok;
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:py-10">
@@ -28,7 +31,7 @@ export default async function SettingsLayout({
       </div>
 
       <div className="grid gap-6 md:grid-cols-[200px_minmax(0,1fr)] md:gap-8">
-        <SettingsNav canManage={canManage} />
+        <SettingsNav canManage={canManage} mcpEnabled={mcpEnabled} />
         <div className="min-w-0">{children}</div>
       </div>
     </div>
