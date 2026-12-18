@@ -13,6 +13,7 @@ vi.mock("@staysgreen/db", () => ({
   runHourlyRollup: vi.fn().mockResolvedValue(0),
   pruneOldChecks: vi.fn().mockResolvedValue(0),
   pruneOldAuditLogs: vi.fn().mockResolvedValue(4),
+  pruneOldMcpToolCalls: vi.fn().mockResolvedValue(2),
   openIncident: vi.fn(),
   recordCheck: vi.fn(),
   resolveOpenIncidents: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("@staysgreen/db", () => ({
   setMonitorSslExpiry: vi.fn(),
 }));
 
-import { claimDueMonitors, pruneOldAuditLogs } from "@staysgreen/db";
+import { claimDueMonitors, pruneOldAuditLogs, pruneOldMcpToolCalls } from "@staysgreen/db";
 import { startScheduler } from "./scheduler";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -78,5 +79,17 @@ describe("scheduler audit-log retention", () => {
     await vi.advanceTimersByTimeAsync(DAY_MS);
     expect(pruneOldAuditLogs).toHaveBeenCalledTimes(2);
     scheduler.stop();
+  });
+
+  it("prunes old MCP tool-call rows daily and can be disabled", async () => {
+    const scheduler = startScheduler({ db, mcpLogRetentionDays: 45 });
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(pruneOldMcpToolCalls).toHaveBeenCalledWith(db, 45);
+    scheduler.stop();
+    vi.clearAllMocks();
+    const disabled = startScheduler({ db, mcpLogRetentionDays: 0 });
+    await vi.advanceTimersByTimeAsync(3 * DAY_MS);
+    expect(pruneOldMcpToolCalls).not.toHaveBeenCalled();
+    disabled.stop();
   });
 });

@@ -12,6 +12,8 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1186.0",
     "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/hono": "^2.0.2",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@staysgreen/db": "workspace:*",
     "@staysgreen/mailer": "workspace:*",
     "@staysgreen/notifications": "workspace:*",

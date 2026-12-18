@@ -27,6 +27,8 @@ async function main(): Promise<void> {
   const auditRetentionRaw = Number(process.env.AUDIT_LOG_RETENTION_DAYS ?? "90");
   // 0 = disabled; invalid values fall back to the 90-day default
   const auditRetentionDays = Number.isFinite(auditRetentionRaw) && auditRetentionRaw >= 0 ? auditRetentionRaw : 90;
+  const mcpLogRetentionRaw = Number(process.env.MCP_LOG_RETENTION_DAYS ?? "90");
+  const mcpLogRetentionDays = Number.isFinite(mcpLogRetentionRaw) && mcpLogRetentionRaw >= 0 ? mcpLogRetentionRaw : 90;
 
   const emailConfig = loadEmailConfig(process.env);
   const emailNotifier = emailConfig ? createEmailSender(emailConfig) : null;
@@ -63,6 +65,7 @@ async function main(): Promise<void> {
     db,
     retentionDays,
     auditRetentionDays,
+    mcpLogRetentionDays,
     emailNotifier,
     telegramToken,
     digest: { mailer: digestMailer, hourUtc: digestHourUtc },

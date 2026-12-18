@@ -202,7 +202,65 @@ R2_BUCKET=statuspage-assets
 
 Unset integrations are disabled cleanly; no startup failure.
 
-## 8. Backups
+## 8. MCP server (optional)
+
+StaysGreen can expose an MCP (Model Context Protocol) server so AI agents can
+operate monitors, incidents, status pages, channels, maintenance windows and
+workspace settings using scoped credentials. It is **disabled by default**.
+
+```dotenv
+MCP_ENABLED=true
+# Canonical public URL of the MCP endpoint (required when enabled).
+MCP_PUBLIC_URL=https://api.example.com/mcp
+# Optional extra origins allowed to make browser-originated /mcp requests.
+# MCP_ALLOWED_ORIGINS=https://app.example.com
+# MCP_RATE_LIMIT_PER_MINUTE=120
+# MCP_MAX_CONCURRENCY=8
+# MCP_ACCESS_TOKEN_TTL_SECONDS=3600
+# MCP_REFRESH_TOKEN_TTL_DAYS=30
+# MCP_DCR_ENABLED=true
+# MCP_CIMD_ENABLED=true
+# MCP_LOG_RETENTION_DAYS=90
+```
+
+What is exposed when enabled:
+
+- `POST /mcp` — stateless Streamable HTTP MCP endpoint implementing protocol
+  revision `2026-07-28` only (GET/DELETE return 405; there are no sessions).
+- `/.well-known/oauth-protected-resource` — RFC 9728 protected-resource
+  metadata pointing at this server's authorization server.
+- `/.well-known/oauth-authorization-server` — RFC 8414 OAuth 2.1 metadata
+  (authorization code + PKCE S256, refresh-token rotation; optional DCR/CIMD).
+- `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`, `/oauth/register`.
+- Dashboard **Settings → MCP & AI access**: create/revoke personal access
+  tokens, inspect connected OAuth applications and approve OAuth consent.
+
+Authentication:
+
+- **OAuth 2.1** for MCP clients that support remote authorization (consent is
+  approved in the dashboard; tokens are bound to the user and optionally one
+  workspace, and can span all accessible workspaces).
+- **Personal access tokens** created in Settings for clients that only accept
+  a bearer header. Tokens are stored hashed and shown once.
+
+Security notes:
+
+- Tokens are scoped (`monitors:*`, `statuspages:*`, `workspace:admin`,
+  `secrets:read`, `danger:write`, …), and effective permission is the
+  intersection of the token's scopes and the user's current workspace role.
+- Secret values (push tokens, webhook URLs/secrets, invite links) are redacted
+  in MCP output unless the token has `secrets:read`.
+- Destructive tools require `danger:write`, a sufficient role, and
+  confirmation (MCP elicitation when supported, otherwise an explicit
+  `confirm: true` retry).
+- Every MCP tool call is audited. Rate limits and concurrency caps are
+  in-process; for multiple API replicas also rate-limit at the reverse proxy.
+- Keep `MCP_PUBLIC_URL` on HTTPS and make sure your reverse proxy forwards
+  `/mcp`, `/.well-known/*` and `/oauth/*` to the API service. If you configure
+  SSE-capable clients/proxies, disable response buffering for `/mcp`
+  (`proxy_buffering off` in nginx); the server responds in JSON mode by default.
+
+## 9. Backups
 
 Back up PostgreSQL regularly:
 
@@ -223,7 +281,7 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
 Also back up the `pgdata` volume or your volume snapshots. Uploaded status-page
 logos live in R2 and are covered by your bucket policy.
 
-## 9. Upgrades
+## 10. Upgrades
 
 ```bash
 git pull
@@ -241,7 +299,7 @@ versions. The worker waits for the API health check before starting.
 > `pgdata` volume, start the new stack, then restore the dump. Node 26 (current
 > LTS) or newer is required to run the services outside Docker.
 
-## 10. Scaling
+## 11. Scaling
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
   monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated.
@@ -250,7 +308,7 @@ versions. The worker waits for the API health check before starting.
   proxy.
 - **Dashboard/statuspage:** stateless; scale behind the proxy.
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -262,7 +320,7 @@ versions. The worker waits for the API health check before starting.
 | Worker does not check | API healthy first; `docker compose ... logs monitor` |
 | `JWT_SECRET is required` | Set it in `.env` and restart |
 
-## 12. Security checklist
+## 13. Security checklist
 
 - Strong `POSTGRES_PASSWORD` and `JWT_SECRET`
 - PostgreSQL and Redis not published to the internet
@@ -270,4 +328,6 @@ versions. The worker waits for the API health check before starting.
 - Firewall: expose only 80/443 (and SSH) publicly
 - Keep images and dependencies updated
 - Back up and test restores
+- If MCP is enabled: keep `MCP_PUBLIC_URL` on HTTPS, review issued tokens and
+  connected OAuth apps in Settings, and use least-privilege scopes
 - Review [SECURITY.md](../SECURITY.md)

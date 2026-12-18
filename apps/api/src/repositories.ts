@@ -20,6 +20,18 @@ import {
   statusPageGroups,
   statusPageMonitors,
   statusPages,
+  mcpAuthCodes,
+  mcpClients,
+  mcpTokens,
+  mcpToolCalls,
+  type McpAuthCode,
+  type McpClient,
+  type McpToken,
+  type McpToolCall,
+  type NewMcpAuthCode,
+  type NewMcpClient,
+  type NewMcpToken,
+  type NewMcpToolCall,
   userEvents,
   userSessions,
   users,
@@ -1240,6 +1252,111 @@ export function createRepositories(db: Database["db"]) {
         .where(and(eq(userEvents.userId, userId), isNull(userEvents.readAt)))
         .returning({ id: userEvents.id });
       return rows.length;
+    },
+
+    // ---- MCP credentials & audit ----
+
+    async createMcpToken(values: NewMcpToken): Promise<McpToken> {
+      const rows = await db.insert(mcpTokens).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getMcpTokenByHash(tokenHash: string): Promise<McpToken | null> {
+      const rows = await db.select().from(mcpTokens).where(eq(mcpTokens.tokenHash, tokenHash)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async touchMcpToken(id: string, ip: string | null, userAgent: string | null): Promise<void> {
+      await db
+        .update(mcpTokens)
+        .set({ lastUsedAt: new Date(), lastUsedIp: ip, userAgent })
+        .where(eq(mcpTokens.id, id));
+    },
+
+    async revokeMcpToken(id: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(mcpTokens.id, id), eq(mcpTokens.userId, userId), isNull(mcpTokens.revokedAt)))
+        .returning({ id: mcpTokens.id });
+      return rows.length > 0;
+    },
+
+    async revokeMcpTokenByHash(tokenHash: string): Promise<McpToken | null> {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(mcpTokens.tokenHash, tokenHash), isNull(mcpTokens.revokedAt)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /** Revokes every token in a refresh-token family (reuse detection / sign-out). */
+    async revokeMcpTokenFamily(familyId: string): Promise<number> {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(mcpTokens.familyId, familyId), isNull(mcpTokens.revokedAt)))
+        .returning({ id: mcpTokens.id });
+      return rows.length;
+    },
+
+    async listMcpTokensForUser(userId: string): Promise<McpToken[]> {
+      return db
+        .select()
+        .from(mcpTokens)
+        .where(eq(mcpTokens.userId, userId))
+        .orderBy(desc(mcpTokens.createdAt))
+        .limit(200);
+    },
+
+    async revokeMcpClientTokens(userId: string, clientId: string): Promise<number> {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(mcpTokens.userId, userId),
+            eq(mcpTokens.clientId, clientId),
+            isNull(mcpTokens.revokedAt),
+          ),
+        )
+        .returning({ id: mcpTokens.id });
+      return rows.length;
+    },
+
+    async createMcpClient(values: NewMcpClient): Promise<McpClient> {
+      const rows = await db.insert(mcpClients).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getMcpClient(clientId: string): Promise<McpClient | null> {
+      const rows = await db.select().from(mcpClients).where(eq(mcpClients.clientId, clientId)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async createMcpAuthCode(values: NewMcpAuthCode): Promise<McpAuthCode> {
+      const rows = await db.insert(mcpAuthCodes).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getMcpAuthCodeByHash(codeHash: string): Promise<McpAuthCode | null> {
+      const rows = await db.select().from(mcpAuthCodes).where(eq(mcpAuthCodes.codeHash, codeHash)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async consumeMcpAuthCode(id: string): Promise<boolean> {
+      const rows = await db
+        .update(mcpAuthCodes)
+        .set({ usedAt: new Date() })
+        .where(and(eq(mcpAuthCodes.id, id), isNull(mcpAuthCodes.usedAt)))
+        .returning({ id: mcpAuthCodes.id });
+      return rows.length > 0;
+    },
+
+    async insertMcpToolCall(values: NewMcpToolCall): Promise<McpToolCall | null> {
+      const rows = await db.insert(mcpToolCalls).values(values).returning();
+      return rows[0] ?? null;
     },
   };
 }

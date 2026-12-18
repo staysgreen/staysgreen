@@ -13,6 +13,7 @@ import {
   recordPushPing,
   pruneOldAuditLogs,
   pruneOldChecks,
+  pruneOldMcpToolCalls,
   resolveOpenIncidents,
 } from "./ops";
 import { incidents, incidentUpdates } from "./schema";
@@ -124,6 +125,22 @@ describe("pruneOldAuditLogs", () => {
   it("returns 0 when the driver reports no rowCount", async () => {
     const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
     expect(await pruneOldAuditLogs(db, 90)).toBe(0);
+  });
+});
+
+describe("pruneOldMcpToolCalls", () => {
+  it("deletes old MCP tool-call rows with the computed cutoff", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({ rowCount: 3 }) } as unknown as Database["db"];
+    const deleted = await pruneOldMcpToolCalls(db, 90, new Date("2026-12-02T12:00:00.000Z"));
+    expect(deleted).toBe(3);
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("mcp_tool_calls");
+    expect(call).toContain("2026-09-03T12:00:00.000Z");
+  });
+
+  it("returns 0 when rowCount is missing", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
+    expect(await pruneOldMcpToolCalls(db, 90)).toBe(0);
   });
 });
 
