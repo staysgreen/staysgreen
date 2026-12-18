@@ -31,15 +31,15 @@
 
 .sp-logo-zone {
   position: relative;
-  width: fit-content;
+  display: flex;
+  align-items: flex-start;
   margin-bottom: 10px;
 }
 
 .sp-logo-zone .sp-logo {
-  /* width: 100% resolves against the fit-content zone's intrinsic size; without
-     it, SVGs with only a viewBox (no width/height attributes) collapse to 0×0
-     inside a shrink-to-fit container even though they render on the live page. */
-  width: 100%;
+  /* Let the logo size naturally like on the live page. Shrink-wrapping the zone
+     with fit-content collapses viewBox-only SVGs to 0×0. */
+  flex: 0 0 auto;
   margin-bottom: 0;
 }
 
@@ -71,11 +71,13 @@
 
 /* Replace/remove buttons floating over an existing logo */
 .sp-logo-tools {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+  /* Stay in the flex flow after the logo and pull back over its top-right
+     corner (two 26px buttons + 4px gap + 6px inset). */
+  position: relative;
+  z-index: 1;
   display: flex;
   gap: 4px;
+  margin: 6px 0 0 -62px;
   opacity: 0;
   transition: opacity 0.15s;
 }
