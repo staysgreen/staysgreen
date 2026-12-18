@@ -36,6 +36,10 @@
 }
 
 .sp-logo-zone .sp-logo {
+  /* width: 100% resolves against the fit-content zone's intrinsic size; without
+     it, SVGs with only a viewBox (no width/height attributes) collapse to 0×0
+     inside a shrink-to-fit container even though they render on the live page. */
+  width: 100%;
   margin-bottom: 0;
 }
 
