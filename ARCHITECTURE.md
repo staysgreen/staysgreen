@@ -28,6 +28,7 @@ self-host-friendly deployment.
 | UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
 | Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. |
+| MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
 | Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
@@ -117,6 +118,34 @@ through monitors, status pages, channels, maintenance windows and members.
 Ownership transfer promotes the target member to owner and demotes the current
 owner to admin in one transaction.
 
+### MCP server (AI agents)
+
+- Opt-in: `MCP_ENABLED=false` by default; when enabled `MCP_PUBLIC_URL` is
+  required and the API serves `POST /mcp` (protocol revision 2026-07-28 only,
+  no sessions, GET/DELETE 405), RFC 9728/8414 metadata and `/oauth/*` endpoints.
+- Tokens live in `mcp_tokens` (SHA-256 hashes only), owned by a user and
+  optionally pinned to one workspace (`workspace_id = NULL` means
+  multi-workspace; every call must pass `workspaceId` and membership is
+  re-checked). Effective permission = current workspace role ∩ token scopes.
+- Scopes: domain `read`/`write` pairs (`monitors`, `incidents`, `maintenance`,
+  `channels`, `statuspages`, `notifications`), `account:*`, `workspace:admin`,
+  `audit:read`, `secrets:read`, `danger:write`, plus extension-contributed
+  scopes. Presets: read_only / operator / admin / full.
+- Core tools mirror the REST API via in-process `app.request()` calls (shared
+  validation, authorization, audit, notifications); resources expose docs and
+  workspace context; prompts provide reusable agent workflows. Secret fields
+  are redacted unless `secrets:read`; destructive tools need `danger:write` +
+  confirmation (MRTR elicitation, fallback `confirm: true` retry).
+- Every tool call is written to `mcp_tool_calls` with redacted arguments and
+  duration/error. Secret values and Authorization headers are never logged.
+- Extensions: `createApp({ extensions })` and optional runtime module
+  `apps/api/src/ee/index.ts` (auto-loaded if present). An `McpExtension` can add
+  scopes/presets/tools/resources/prompts, wrap tool calls with middleware
+  (e.g. plan/entitlement gate returning `plan_required`), and transform tool
+  listings/responses per request. The public repo ships only the contract and a
+  no-op loader; the private cloud edition adds its own files without modifying
+  shared sources.
+
 ### Status pages
 
 - Branding: logo URL, accent colour, background colour; optional R2 upload.
@@ -141,6 +170,7 @@ staysgreen/
 ├── Dockerfile                  # API image (monorepo-aware)
 ├── apps/
 │   ├── api/                    # Hono backend; applies migrations on startup
+│   │   └── src/mcp/            # MCP server, OAuth/PAT auth, tools, extension contract
 │   ├── dashboard/              # Next.js authenticated dashboard
 │   ├── statuspage/             # Next.js public status pages
 │   └── monitor/                # check worker + DB-driven scheduler
@@ -185,7 +215,9 @@ not used by the apps.
 
 - **Unit/integration:** Vitest. API tests use Hono's `app.request()` without a
   real HTTP server. Repositories are faked (`fakeRepos` in `app.test.ts`), so
-  route handlers remain pure and fast to test.
+  route handlers remain pure and fast to test. MCP tests cover protocol
+  headers/origin/auth errors, scope and workspace isolation, secret redaction,
+  destructive confirmation state, OAuth PKCE/refresh reuse and extension hooks.
 - **Coverage:** v8 provider. Thresholds enforced in CI:
 
   | Metric | Threshold |

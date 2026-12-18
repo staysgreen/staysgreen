@@ -64,6 +64,7 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Workspaces with owner / admin / member / viewer roles
 - E-mail invites, GitHub OAuth login, revocable sessions
 - Audit log, workspace lifecycle and ownership transfer
+- MCP server for AI agents (opt-in): scoped personal access tokens and OAuth 2.1, ~50 tools, resources and prompts, per-call audit
 - Database-driven scheduler (no Redis/BullMQ required for checks)
 - Migrations applied automatically on API startup
 - Dark mode and responsive UI
@@ -128,6 +129,7 @@ Highlights:
 - `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` — GitHub OAuth login
 - `R2_*` — status-page logo uploads (Cloudflare R2 / S3-compatible)
 - `TELEGRAM_BOT_TOKEN` — Telegram notifications
+- `MCP_ENABLED` + `MCP_PUBLIC_URL` — MCP server for AI agents (disabled by default)
 - `PRIMARY_STATUSPAGE_DOMAINS` — hosts served by the status-page app itself
 
 ## Architecture
