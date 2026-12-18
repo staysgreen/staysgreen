@@ -462,6 +462,43 @@
   background: #f5a623;
 }
 
+/* ---- 404 not-found ---- */
+
+.sp-not-found {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 70vh;
+  text-align: center;
+}
+
+.sp-brand-logo {
+  display: block;
+  width: 220px;
+  max-width: 75vw;
+  height: auto;
+  margin-bottom: 28px;
+}
+
+.sp-not-found-code {
+  margin: 0;
+  font-size: 4rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--sp-accent, #1a2233);
+  opacity: 0.85;
+}
+
+.sp-not-found .sp-title {
+  margin: 12px 0 4px;
+}
+
+.sp-not-found .sp-muted {
+  max-width: 460px;
+  line-height: 1.5;
+}
+
 /* narrow screens: name owns the first line, badge + uptime share the second */
 @media (max-width: 480px) {
   .sp-row-top {

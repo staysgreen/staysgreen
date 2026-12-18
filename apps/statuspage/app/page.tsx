@@ -1,6 +1,13 @@
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { fetchPublicHistory, fetchPublicPage, parseHistoryPage, resolveHostToSlug, StatusPageView } from "./view";
+import {
+  fetchPublicHistory,
+  fetchPublicPage,
+  isPrimaryHost,
+  parseHistoryPage,
+  resolveHostToSlug,
+  StatusPageView,
+} from "./view";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -11,6 +18,8 @@ export const revalidate = 0;
  * - On the primary hosts (env PRIMARY_STATUSPAGE_DOMAINS): landing placeholder.
  * - On any other host: treated as a custom domain — resolved via the API's
  *   public domain lookup (DNS-verified domains only) and renders that page.
+ *   An unverified or unknown custom host returns 404 (custom not-found screen)
+ *   instead of falling back to the primary-host landing placeholder.
  */
 export default async function StatusHome({
   searchParams,
@@ -18,19 +27,21 @@ export default async function StatusHome({
   searchParams: Promise<{ page?: string }>;
 }) {
   const host = (await headers()).get("host");
-  const slug = await resolveHostToSlug(host);
 
-  if (slug) {
-    const page = await fetchPublicPage(slug);
-    if (!page) notFound();
-    const history = await fetchPublicHistory(slug, parseHistoryPage((await searchParams).page));
-    return <StatusPageView page={page} history={history} />;
+  if (!host || isPrimaryHost(host)) {
+    return (
+      <main style={{ fontFamily: "sans-serif", padding: "3rem 1rem", textAlign: "center" }}>
+        <h1>Status Pages</h1>
+        <p style={{ color: "#666" }}>Public status pages are served at <code>/[slug]</code>.</p>
+      </main>
+    );
   }
 
-  return (
-    <main style={{ fontFamily: "sans-serif", padding: "3rem 1rem", textAlign: "center" }}>
-      <h1>Status Pages</h1>
-      <p style={{ color: "#666" }}>Public status pages are served at <code>/[slug]</code>.</p>
-    </main>
-  );
+  const slug = await resolveHostToSlug(host);
+  if (!slug) notFound();
+
+  const page = await fetchPublicPage(slug);
+  if (!page) notFound();
+  const history = await fetchPublicHistory(slug, parseHistoryPage((await searchParams).page));
+  return <StatusPageView page={page} history={history} />;
 }

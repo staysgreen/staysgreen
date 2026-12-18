@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { SubscribeForm } from "./subscribe-form";
 import "./status.css";
 import { groupStatusClass, layoutGroups } from "./groups";
+import { isPrimaryHost as matchesPrimaryHost, normalizeHost } from "./host";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -17,6 +18,11 @@ const PRIMARY_HOSTS = (process.env.PRIMARY_STATUSPAGE_DOMAINS ?? "")
   .split(",")
   .map((h) => h.trim().toLowerCase())
   .filter(Boolean);
+
+/** True when the host belongs to this app (primary domains or localhost). */
+export function isPrimaryHost(host: string | null): boolean {
+  return matchesPrimaryHost(host, PRIMARY_HOSTS);
+}
 
 export interface PublicCheck {
   ok: boolean;
@@ -442,9 +448,9 @@ export function parseHistoryPage(value: string | undefined): number {
 
 /** Resolves a custom host to its verified status page (null when unknown). */
 export async function resolveHostToSlug(host: string | null): Promise<string | null> {
-  if (!host) return null;
-  const normalized = host.toLowerCase().split(":")[0]!;
-  if (PRIMARY_HOSTS.includes(normalized) || normalized === "localhost") return null;
+  if (isPrimaryHost(host)) return null;
+  const normalized = normalizeHost(host);
+  if (!normalized) return null;
   const res = await fetch(`${API_URL}/v1/public/domains/${encodeURIComponent(normalized)}`, {
     cache: "no-store",
   });
