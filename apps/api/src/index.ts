@@ -12,6 +12,8 @@ import pino from "pino";
 import { createApp } from "./app";
 import { loadEnv } from "./env";
 import { createR2Storage } from "./storage";
+import { loadAppExtensions } from "./extensions";
+import { createRepositories } from "./repositories";
 
 async function main(): Promise<void> {
   const env = loadEnv(process.env);
@@ -37,6 +39,15 @@ async function main(): Promise<void> {
   }
 
   const database: Database = { db, pool };
+  const extensions = await loadAppExtensions({
+    db: database,
+    repos: createRepositories(db),
+    env,
+    logger,
+  });
+  if ((extensions.mcp?.length ?? 0) > 0) {
+    logger.info({ extensions: extensions.mcp?.map((e) => e.name) }, "MCP extensions loaded");
+  }
 
   // optional redis ping for /ready (used by future notifications/scale-out)
   let redisPing: (() => Promise<boolean>) | null = null;
@@ -69,7 +80,14 @@ async function main(): Promise<void> {
     oauth: env.oauth,
     statuspagePublicUrl: process.env.STATUSPAGE_PUBLIC_URL ?? null,
     retentionDefaultDays: env.retentionDefaultDays,
+    mcpConfig: env.mcp,
+    extensions,
   });
+  if (env.mcp.enabled) {
+    logger.info({ publicUrl: env.mcp.publicUrl }, "MCP endpoint enabled");
+  } else {
+    logger.info("MCP disabled (set MCP_ENABLED=true and MCP_PUBLIC_URL to enable)");
+  }
   if (env.oauth.github) {
     logger.info("github oauth login enabled");
   } else {

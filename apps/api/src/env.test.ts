@@ -99,4 +99,23 @@ describe("loadEnv", () => {
     expect(env.oauth.redirectBase).toBe("https://api.example.com");
     expect(env.oauth.dashboardUrl).toBe("https://app.example.com");
   });
+
+  it("keeps MCP disabled by default and requires MCP_PUBLIC_URL when enabled", () => {
+    const off = loadEnv({ DATABASE_URL, JWT_SECRET });
+    expect(off.mcp.enabled).toBe(false);
+    expect(off.mcp.publicUrl).toBeNull();
+
+    const on = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      MCP_ENABLED: "true",
+      MCP_PUBLIC_URL: "https://api.example.com/mcp",
+      DASHBOARD_URL: "https://app.example.com",
+    });
+    expect(on.mcp.enabled).toBe(true);
+    expect(on.mcp.publicUrl).toBe("https://api.example.com/mcp");
+    expect(on.mcp.allowedOrigins).toContain("https://app.example.com");
+
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, MCP_ENABLED: "true" })).toThrow(/MCP_PUBLIC_URL/);
+  });
 });
