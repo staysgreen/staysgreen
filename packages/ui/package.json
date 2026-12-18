@@ -16,8 +16,8 @@
   "dependencies": {
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
-    "lucide-react": "^1.88.0",
-    "radix-ui": "^1.8.2",
+    "lucide-react": "^1.91.0",
+    "radix-ui": "^1.8.4",
     "shadcn": "^4.24.1",
     "sonner": "^2.0.8",
     "tailwindcss": "^4.3.5",
