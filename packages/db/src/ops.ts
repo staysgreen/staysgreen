@@ -914,6 +914,20 @@ export async function pruneOldAuditLogs(db: Db, days: number, now: Date = new Da
   return (result as { rowCount?: number }).rowCount ?? 0;
 }
 
+/**
+ * Deletes MCP tool-call audit rows older than the retention window. MCP is
+ * opt-in, but rows can accumulate quickly with busy agents; the worker prunes
+ * daily alongside the workspace audit trail. `0` disables pruning at the
+ * scheduler level.
+ */
+export async function pruneOldMcpToolCalls(db: Db, days: number, now: Date = new Date()): Promise<number> {
+  const cutoff = auditRetentionCutoff(days, now).toISOString();
+  const result = await db.execute(
+    sql`DELETE FROM mcp_tool_calls WHERE created_at < ${cutoff}::timestamptz`,
+  );
+  return (result as { rowCount?: number }).rowCount ?? 0;
+}
+
 export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise<PublicMonitorStatus> {
   const monitor = (await db.select().from(monitors).where(eq(monitors.id, monitorId)).limit(1))[0];
   if (!monitor) {

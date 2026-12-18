@@ -10,6 +10,7 @@ import {
   listMonitorNotificationChannels,
   pruneOldAuditLogs,
   pruneOldChecks,
+  pruneOldMcpToolCalls,
   runHourlyRollup,
   type Db,
 } from "@staysgreen/db";import pino from "pino";
@@ -34,6 +35,8 @@ export interface SchedulerOptions {
   retentionDays?: number;
   /** Audit-log entries older than this are pruned daily (days). 0 disables. Default 90. */
   auditRetentionDays?: number;
+  /** MCP tool-call audit rows older than this are pruned daily (days). 0 disables. Default 90. */
+  mcpLogRetentionDays?: number;
   /** Sends incident e-mails when a monitor has notifyEmail set. */
   emailNotifier?: EmailSender | null;
   /** Sends Telegram messages when a monitor has telegramChatId set. */
@@ -54,6 +57,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
   const batchSize = opts.batchSize ?? 50;
   const retentionDays = opts.retentionDays ?? 14;
   const auditRetentionDays = opts.auditRetentionDays ?? 90;
+  const mcpLogRetentionDays = opts.mcpLogRetentionDays ?? 90;
   const telegramNotifier: TelegramSender | null = opts.telegramToken
     ? createTelegramSender(opts.telegramToken)
     : null;
@@ -188,6 +192,18 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
           24 * 60 * 60_000,
         )
       : null;
+  const mcpLogTimer =
+    mcpLogRetentionDays > 0
+      ? setInterval(
+          () =>
+            void pruneOldMcpToolCalls(opts.db, mcpLogRetentionDays)
+              .then((deleted) => {
+                if (deleted > 0) logger.info({ deleted, retentionDays: mcpLogRetentionDays }, "old MCP tool-call logs pruned");
+              })
+              .catch((err) => logger.error({ err: String(err) }, "MCP tool-call log pruning failed")),
+          24 * 60 * 60_000,
+        )
+      : null;
   // weekly digest scanner (workspace opt-in; a no-op without SMTP)
   const digestScheduler = opts.digest
     ? startDigestScheduler({ db: opts.db, mailer: opts.digest.mailer, hourUtc: opts.digest.hourUtc })
@@ -200,6 +216,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       clearInterval(rollupTimer);
       clearInterval(retentionTimer);
       if (auditTimer) clearInterval(auditTimer);
+      if (mcpLogTimer) clearInterval(mcpLogTimer);
       digestScheduler?.stop();
     },
   };
