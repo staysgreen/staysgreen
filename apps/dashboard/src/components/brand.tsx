@@ -79,6 +79,31 @@ export function BrandLockup({
  * light/dark choice; `display: none` also keeps the unused asset out of the
  * accessibility tree.
  */
+/**
+ * Standalone wordmark logo (light/dark variants), for centered auth screens.
+ * Unlike BrandLockup (mark + text), this uses the full brand wordmark asset.
+ */
+export function BrandWordmark({ className = "" }: { className?: string }) {
+  return (
+    <span className={`inline-flex items-center ${className}`}>
+      <img
+        src="/brand/wordmark.svg"
+        alt="StaysGreen"
+        width={139}
+        height={28}
+        className="h-7 w-auto dark:hidden"
+      />
+      <img
+        src="/brand/wordmark-inverse.svg"
+        alt="StaysGreen"
+        width={139}
+        height={28}
+        className="hidden h-7 w-auto dark:block"
+      />
+    </span>
+  );
+}
+
 export function BrandHeaderLockup({ className = "" }: { className?: string }) {
   return (
     <span className={`inline-flex items-center ${className}`}>

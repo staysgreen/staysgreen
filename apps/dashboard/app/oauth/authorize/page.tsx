@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import { Card, CardContent } from "@staysgreen/ui";
-import { BrandLockup } from "@/components/brand";
+import { BrandWordmark } from "@/components/brand";
 import { OAuthConsent } from "./oauth-consent";
 
 export const dynamic = "force-dynamic";
@@ -32,8 +32,8 @@ export default async function OAuthAuthorizePage({
       | null;
     return (
       <div className="mx-auto flex min-h-[calc(100vh-56px)] max-w-lg flex-col items-center justify-center px-4 py-12">
-        <div className="mb-6 flex flex-col items-center gap-2.5">
-          <BrandLockup size={28} vertical />
+        <div className="mb-6 flex flex-col items-center">
+          <BrandWordmark />
         </div>
         <Card className="w-full">
           <CardContent className="py-6">
