@@ -26,6 +26,9 @@ POSTGRES_PASSWORD=<a long random password>
 JWT_SECRET=<openssl rand -hex 32>
 ```
 
+`STAYSGREEN_VERSION` selects the application image tag (default `latest`). For
+predictable upgrades, pin an exact release such as `STAYSGREEN_VERSION=0.2.0`.
+
 `DATABASE_URL` in `.env.example` points at `localhost` for development; the
 production Compose file overrides the host to the `postgres` service, so you
 do not need to change it.
@@ -33,10 +36,11 @@ do not need to change it.
 ## 2. Start the stack
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml up -d
 ```
 
-This starts:
+This pulls the published application images from GitHub Container Registry
+(`ghcr.io/staysgreen/*`) and starts:
 
 | Service | Default port | Purpose |
 |---|---|---|
@@ -46,6 +50,13 @@ This starts:
 | `monitor` | — | Check worker + scheduler |
 | `dashboard` | 3001 | Authenticated dashboard |
 | `statuspage` | 3002 | Public status pages |
+
+To build the application images from source instead of pulling them, add the
+build override:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --build
+```
 
 Check health:
 
@@ -284,14 +295,36 @@ logos live in R2 and are covered by your bucket policy.
 
 ## 10. Upgrades
 
-```bash
-git pull
-docker compose -f docker-compose.prod.yml up -d --build
+Set `STAYSGREEN_VERSION` in `.env` to the release you want to run (including
+`latest` if you prefer to track the newest release):
+
+```dotenv
+STAYSGREEN_VERSION=0.2.0
 ```
 
-The API applies pending migrations automatically on startup. Migrations are
-forward-only — take a backup before upgrading, especially across minor
-versions. The worker waits for the API health check before starting.
+Then pull the new images and recreate the services:
+
+```bash
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+```
+
+Review the GitHub release notes before upgrading for manual steps or new
+environment variables. The API applies pending migrations automatically on
+startup. Migrations are forward-only — take a backup before upgrading,
+especially across minor versions. The worker waits for the API health check
+before starting.
+
+There is no automated downgrade. To roll back, restore the database backup and
+start the previous `STAYSGREEN_VERSION`.
+
+To build the application images from source (for example from a git checkout),
+use the build override:
+
+```bash
+git pull
+docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --build
+```
 
 > **PostgreSQL 17 → 19:** the stack now ships `postgres:19-alpine` and keeps
 > its volume at `/var/lib/postgresql` (the layout the official image expects

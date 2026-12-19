@@ -1,7 +1,13 @@
 # Production self-host stack: PostgreSQL, API, worker and both Next.js apps.
 #
 #   cp .env.example .env      # set POSTGRES_PASSWORD and JWT_SECRET
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Application images are pulled from GitHub Container Registry and pinned by
+# STAYSGREEN_VERSION in .env (default: latest). To build them from source,
+# add the build override:
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --build
 #
 # Put a reverse proxy (Caddy, nginx, Traefik) in front of ports 3001/3002 and
 # expose only 80/443 publicly. See docs/self-hosting.md.
@@ -37,9 +43,7 @@ services:
       retries: 20
 
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/staysgreen/api:${STAYSGREEN_VERSION:-latest}
     restart: unless-stopped
     env_file:
       - .env
@@ -63,9 +67,7 @@ services:
       start_period: 30s
 
   monitor:
-    build:
-      context: .
-      dockerfile: apps/monitor/Dockerfile
+    image: ghcr.io/staysgreen/monitor:${STAYSGREEN_VERSION:-latest}
     restart: unless-stopped
     env_file:
       - .env
@@ -77,9 +79,7 @@ services:
         condition: service_healthy
 
   dashboard:
-    build:
-      context: .
-      dockerfile: apps/dashboard/Dockerfile
+    image: ghcr.io/staysgreen/dashboard:${STAYSGREEN_VERSION:-latest}
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -100,9 +100,7 @@ services:
       start_period: 30s
 
   statuspage:
-    build:
-      context: .
-      dockerfile: apps/statuspage/Dockerfile
+    image: ghcr.io/staysgreen/statuspage:${STAYSGREEN_VERSION:-latest}
     restart: unless-stopped
     environment:
       NODE_ENV: production

@@ -80,9 +80,14 @@ cd staysgreen
 cp .env.example .env
 # Set at least POSTGRES_PASSWORD and JWT_SECRET in .env:
 #   openssl rand -hex 32
+# Optionally pin STAYSGREEN_VERSION in .env (default: latest).
 
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml up -d
 ```
+
+This pulls the published application images from GitHub Container Registry. To
+build them from source instead, see the
+[self-hosting guide](docs/self-hosting.md#2-start-the-stack).
 
 | Service      | URL                   |
 | ------------ | --------------------- |
