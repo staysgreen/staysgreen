@@ -1,11 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
   Button,
   Card,
   CardContent,
   CardHeader,
+  Checkbox,
   Input,
   Label,
   MicroLabel,
@@ -219,7 +221,10 @@ export function McpAccess({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => void navigator.clipboard?.writeText(createdToken)}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(createdToken);
+                  toast.success("Token copied to clipboard.");
+                }}
               >
                 Copy token
               </Button>
@@ -317,11 +322,11 @@ export function McpAccess({
                     <div className="space-y-2">
                       {list.map((scope) => (
                         <label key={scope.name} className="flex items-start gap-2 text-[12px]">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             className="mt-0.5"
                             checked={scopes.includes(scope.name)}
-                            onChange={() => toggleScope(scope.name)}
+                            onCheckedChange={() => toggleScope(scope.name)}
+                            aria-label={`${scope.title} (${scope.name})`}
                           />
                           <span>
                             <span className="font-medium">{scope.title}</span>{" "}

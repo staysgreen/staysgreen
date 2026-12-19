@@ -74,10 +74,12 @@ export function OAuthConsent({
         <CardContent className="space-y-4">
           <div>
             <p className="text-[15px] font-semibold">{info.client.name}</p>
-            <p className="mt-1 break-all text-[12px] text-muted-foreground">
-              wants access to your StaysGreen workspace and will redirect back to{" "}
-              <code className="font-mono">{info.redirectUri}</code>
+            <p className="mt-1 text-[12px] text-muted-foreground">
+              wants access to your StaysGreen workspace and will redirect back to:
             </p>
+            <code className="mt-1.5 block break-all rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px]">
+              {info.redirectUri}
+            </code>
             {isLocalhost && (
               <p className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[12px] text-muted-foreground">
                 This client redirects to a localhost address. Make sure you started this
