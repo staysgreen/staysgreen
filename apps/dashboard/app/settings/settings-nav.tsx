@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BellRing, History, Settings2, Users } from "lucide-react";
+import { BellRing, Bot, History, Settings2, Users } from "lucide-react";
 import { cn } from "@staysgreen/ui";
 
 const NAV_ITEMS = [
@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: "/settings/members", label: "Members & access", icon: Users },
   { href: "/settings/channels", label: "Notification channels", icon: BellRing },
   { href: "/settings/activity", label: "Activity", icon: History },
+  { href: "/settings/mcp", label: "MCP & AI access", icon: Bot },
 ] as const;
 
 function isActive(pathname: string, href: string): boolean {
@@ -17,9 +18,19 @@ function isActive(pathname: string, href: string): boolean {
 }
 
 /** Workspace settings navigation: sidebar on md+, scrollable pills on mobile. */
-export function SettingsNav({ canManage }: { canManage: boolean }) {
+export function SettingsNav({
+  canManage,
+  mcpEnabled = false,
+}: {
+  canManage: boolean;
+  mcpEnabled?: boolean;
+}) {
   const pathname = usePathname();
-  const items = NAV_ITEMS.filter((item) => item.href !== "/settings/activity" || canManage);
+  const items = NAV_ITEMS.filter(
+    (item) =>
+      (item.href !== "/settings/activity" || canManage) &&
+      (item.href !== "/settings/mcp" || mcpEnabled),
+  );
 
   return (
     <div data-testid="settings-nav">

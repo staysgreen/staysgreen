@@ -59,6 +59,9 @@ import {
 } from "./badge";
 import { createWorkspaceRoutes } from "./workspace-routes";
 import type { RetentionPolicy } from "./retention-policy";
+import type { McpConfig } from "./mcp/config";
+import type { AppExtensions } from "./mcp/extension";
+import { createMcpModule } from "./mcp/server";
 import { createAccountRoutes } from "./account-routes";
 import {
   createMaintenanceWindowSchema,
@@ -143,6 +146,10 @@ export interface AppDeps {
   retentionPolicy?: RetentionPolicy | null;
   /** Fallback retention for workspaces without an explicit override (days). */
   retentionDefaultDays?: number;
+  /** MCP configuration; omitted/disabled keeps every MCP route absent (404). */
+  mcpConfig?: McpConfig | null;
+  /** Deployment extensions (empty for self-host; cloud injects its own). */
+  extensions?: AppExtensions | null;
 }
 
 export interface AppEnv {
@@ -286,6 +293,19 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   };
   /** Post-OAuth failure redirect back to the dashboard login form. */
   const oauthFail = (c: Context, code: string) => c.redirect(`${oauth.dashboardUrl.replace(/\/+$/, "")}/login?error=${code}`);
+
+  const mcpModule =
+    deps.mcpConfig?.enabled === true
+      ? createMcpModule({
+          app,
+          repos,
+          jwtSecret: deps.jwtSecret,
+          config: deps.mcpConfig,
+          dashboardUrl: oauth.dashboardUrl,
+          extensions: deps.extensions?.mcp ?? [],
+        })
+      : null;
+  if (mcpModule) app.route("/", mcpModule.publicRoutes);
 
   /**
    * Creates a revocable session row and returns a JWT carrying its id. The
@@ -520,6 +540,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   app.route("/v1/auth", createAccountRoutes(repos));
+
+  if (mcpModule) app.route("/v1/mcp", mcpModule.managementRoutes);
 
   // Feature availability for the dashboard (authed): whether the Telegram bot
   // token / SMTP are configured on the server.

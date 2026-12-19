@@ -28,7 +28,7 @@ public disclosure.
 
 In scope:
 
-- Authentication and session handling (JWT, cookies, OAuth, invites)
+- Authentication and session handling (JWT, cookies, OAuth, invites, MCP tokens)
 - Workspace isolation and authorization bypasses
 - SQL injection, XSS, SSRF and command injection
 - Secret leakage, unsafe defaults and Docker image issues
@@ -54,3 +54,7 @@ Out of scope:
 - Restrict `PRIMARY_STATUSPAGE_DOMAINS` to hosts you control.
 - Back up the database and test restores.
 - Keep the images and dependencies up to date.
+- If MCP is enabled: serve `MCP_PUBLIC_URL` over HTTPS, create least-privilege
+  tokens (avoid `danger:write`/`secrets:read` unless needed), review and revoke
+  tokens/connected apps in Settings, and rate-limit `/mcp` and `/oauth/*` at
+  the reverse proxy for multi-instance deployments.

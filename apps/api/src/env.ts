@@ -1,5 +1,6 @@
 import { loadR2Config, type R2Config } from "./storage";
 import type { OAuthConfig } from "./oauth";
+import { loadMcpConfig, type McpConfig } from "./mcp/config";
 
 export interface Env {
   port: number;
@@ -15,6 +16,8 @@ export interface Env {
   oauth: OAuthConfig;
   /** Raw check retention for workspaces without an explicit override. */
   retentionDefaultDays: number;
+  /** MCP server / OAuth authorization server configuration (opt-in). */
+  mcp: McpConfig;
 }
 
 /** Same env var as the worker; invalid values fall back to 14 days. */
@@ -50,6 +53,7 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     throw new Error(`Invalid LOG_LEVEL: ${logLevelRaw}. Expected one of ${logLevels.join(", ")}`);
   }
 
+  const oauth = loadOAuthConfig(source, port);
   return {
     port,
     databaseUrl,
@@ -58,8 +62,9 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     logLevel: logLevelRaw as Env["logLevel"],
     r2: loadR2Config(source),
     telegramBotToken: source.TELEGRAM_BOT_TOKEN ?? null,
-    oauth: loadOAuthConfig(source, port),
+    oauth,
     retentionDefaultDays: loadRetentionDefaultDays(source),
+    mcp: loadMcpConfig(source, { dashboardUrl: oauth.dashboardUrl }),
   };
 }
 
