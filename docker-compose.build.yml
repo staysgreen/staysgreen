@@ -1,0 +1,28 @@
+# Optional override to build the application images from source instead of
+# pulling the published GHCR images:
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --build
+#
+# Built images are tagged with the same ghcr.io names and STAYSGREEN_VERSION as
+# the default stack.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  monitor:
+    build:
+      context: .
+      dockerfile: apps/monitor/Dockerfile
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: apps/dashboard/Dockerfile
+
+  statuspage:
+    build:
+      context: .
+      dockerfile: apps/statuspage/Dockerfile

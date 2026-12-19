@@ -259,9 +259,14 @@ not used by the apps.
 ## 9. Self-hosting and deployment
 
 The public repository ships a production Compose stack with PostgreSQL, the
-API, the worker and both Next.js apps. The API applies migrations on startup;
-the worker waits for the API to become healthy. See
-[docs/self-hosting.md](docs/self-hosting.md) for the full guide.
+API, the worker and both Next.js apps. Application images are published to
+GitHub Container Registry (`ghcr.io/staysgreen/*`, amd64 + arm64) by the
+tag-triggered `Release` workflow, and the Compose stack pulls them using the
+`STAYSGREEN_VERSION` tag from `.env`; `docker-compose.build.yml` is an optional
+override for building from source. The API applies migrations on startup; the
+worker waits for the API to become healthy. See
+[docs/self-hosting.md](docs/self-hosting.md) for the full guide and
+[docs/releasing.md](docs/releasing.md) for the release process.
 
 Deployment-specific infrastructure (host names, credentials, the commercial
 edition) lives outside this repository. Keep the public tree self-hostable

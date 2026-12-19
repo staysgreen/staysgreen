@@ -43,15 +43,19 @@ Everything is scoped to workspaces (owner/admin/member/viewer), not users. The A
 ## Deployment
 
 The public repo ships a production Compose stack (`docker-compose.prod.yml`)
-and per-app Dockerfiles. Self-hosters run:
+and per-app Dockerfiles. Releases are driven by `v*` git tags:
+`.github/workflows/release.yml` publishes amd64+arm64 images to GHCR
+(`ghcr.io/staysgreen/{api,monitor,dashboard,statuspage}`) and creates the
+GitHub Release. Self-hosters run:
 
 ```bash
-cp .env.example .env    # set POSTGRES_PASSWORD + JWT_SECRET
-docker compose -f docker-compose.prod.yml up -d --build
+cp .env.example .env    # set POSTGRES_PASSWORD + JWT_SECRET (and STAYSGREEN_VERSION)
+docker compose -f docker-compose.prod.yml up -d
 ```
 
+`docker-compose.build.yml` is the optional override for building from source.
 See `docs/self-hosting.md` for reverse proxy, TLS, custom domains, SMTP,
-backups and upgrades.
+backups and upgrades, and `docs/releasing.md` for the release process.
 
 The commercial hosted edition is deployed separately from a private repo that
 tracks this one as upstream. Keep this repo self-hostable end-to-end: no
