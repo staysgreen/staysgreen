@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button, Card, CardContent, CardHeader, Label, MicroLabel } from "@staysgreen/ui";
+import { BrandLockup } from "@/components/brand";
 
 interface AuthorizeInfo {
   client: { clientId: string; name: string };
@@ -66,8 +67,11 @@ export function OAuthConsent({
   }
 
   return (
-    <div className="mx-auto flex min-h-[calc(100vh-56px)] max-w-lg flex-col justify-center px-4 py-12">
-      <Card>
+    <div className="mx-auto flex min-h-[calc(100vh-56px)] max-w-lg flex-col items-center justify-center px-4 py-12">
+      <div className="mb-6 flex flex-col items-center gap-2.5">
+        <BrandLockup size={28} vertical />
+      </div>
+      <Card className="w-full">
         <CardHeader>
           <MicroLabel className="block">Authorize MCP client</MicroLabel>
         </CardHeader>
