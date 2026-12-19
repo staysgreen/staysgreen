@@ -109,11 +109,11 @@ function makeFakeRepos(overrides: Partial<Repos> = {}) {
       }
       return false;
     }),
-    revokeMcpTokenByHash: vi.fn(async (hash: string) => {
-      const t = tokens.get(hash);
-      if (!t || t.revokedAt) return null;
-      t.revokedAt = new Date();
-      return t;
+    getMcpTokenForUser: vi.fn(async (id: string, userId: string) => {
+      for (const t of tokens.values()) {
+        if (t.id === id && t.userId === userId) return t;
+      }
+      return null;
     }),
     revokeMcpTokenFamily: vi.fn(async (familyId: string) => {
       let n = 0;
@@ -184,6 +184,13 @@ function makeFakeRepos(overrides: Partial<Repos> = {}) {
       createdAt: new Date(),
     })),
     insertAuditLog: calls.insertAuditLog,
+    getUserByEmail: vi.fn(async () => null),
+    createInvite: vi.fn(async (values: Record<string, unknown>) => ({
+      id: "dddddddd-4444-4444-8444-444444444444",
+      status: "pending",
+      createdAt: new Date(),
+      ...values,
+    })),
     // internal REST endpoints used by tools
     listMonitors: vi.fn(async () => [makeMonitor({ name: "site", pushToken: PUSH_TOKEN, slackWebhookUrl: "https://hooks.slack.com/services/x" })]),
     getMonitor: vi.fn(async (id: string, ws: string) =>
@@ -193,6 +200,15 @@ function makeFakeRepos(overrides: Partial<Repos> = {}) {
     listMaintenanceWindows: vi.fn(async () => []),
     listMonitorNotificationChannelMap: vi.fn(async () => new Map()),
     listMonitorNotificationChannelIds: vi.fn(async () => []),
+    insertNotificationChannel: vi.fn(async (values: Record<string, unknown>) => ({
+      id: "eeeeeeee-5555-4555-8555-555555555555",
+      createdAt: new Date(),
+      ...values,
+    })),
+    insertMonitor: vi.fn(async (_ws: string, _userId: string, values: Record<string, unknown>) =>
+      makeMonitor({ name: String(values.name ?? "new"), type: String(values.type ?? "http") }),
+    ),
+    setMonitorNotificationChannels: vi.fn(async () => undefined),
     listNotificationChannels: vi.fn(async () => []),
     listStatusPages: vi.fn(async () => []),
     listUserEvents: vi.fn(async () => ({ events: [], hasMore: false })),
@@ -630,6 +646,16 @@ describe("mcp module", () => {
       body: JSON.stringify({ client_name: "Evil", redirect_uris: ["http://evil.example/cb"] }),
     });
     expect(badReg.status).toBe(400);
+    const badGrants = await app.request("/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Refresh only",
+        redirect_uris: ["https://client.example/cb"],
+        grant_types: ["refresh_token"],
+      }),
+    });
+    expect(badGrants.status).toBe(400);
 
     const pkce = generatePkcePair();
     const authParams: Record<string, string> = {
@@ -750,6 +776,152 @@ describe("mcp module", () => {
 
     const connections = await rpcJson(await app.request("/v1/mcp/tokens", { headers: authHeaders() }));
     expect(Array.isArray(connections.connections)).toBe(true);
+
+    // An expired access token with a still-valid refresh token remains a connected app.
+    await repo.createMcpToken({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      tokenHash: "refresh-only-access-hash",
+      tokenPrefix: "sgmo_old",
+      name: "OAuth: Refresh Test",
+      kind: "oauth_access",
+      scopes: ["monitors:read"],
+      resource: PUBLIC_URL,
+      clientId: "sgclient_refresh_test",
+      familyId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      expiresAt: new Date(Date.now() - 1000),
+      userAgent: null,
+    });
+    await repo.createMcpToken({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      tokenHash: "refresh-only-refresh-hash",
+      tokenPrefix: "sgmr_old",
+      name: "OAuth refresh: Refresh Test",
+      kind: "oauth_refresh",
+      scopes: ["monitors:read", "monitors:write"],
+      resource: PUBLIC_URL,
+      clientId: "sgclient_refresh_test",
+      familyId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      expiresAt: new Date(Date.now() + 3600_000),
+      userAgent: null,
+    });
+    const withRefresh = await rpcJson(await app.request("/v1/mcp/tokens", { headers: authHeaders() }));
+    const refreshConn = withRefresh.connections.find(
+      (c: { clientId: string }) => c.clientId === "sgclient_refresh_test",
+    );
+    expect(refreshConn).toBeDefined();
+    expect(refreshConn.scopes).toEqual(expect.arrayContaining(["monitors:read", "monitors:write"]));
+  });
+
+  it("handles refresh-only/expired access connections, audit redaction, invite token redaction and output redaction", async () => {
+    await initDashboardToken();
+    const { repo, raw, calls } = makeFakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: repo, mcpConfig });
+
+    // Revoke invalid uuid
+    const badId = await app.request("/v1/mcp/tokens/not-a-uuid", {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    expect(badId.status).toBe(400);
+
+    // Invite creation returns the raw invite row (token) over REST; MCP must redact it.
+    const inviteToken = await addPat(repo, ["workspace:admin"]);
+    const inviteRes = await rpcJson(
+      await app.request(
+        "/mcp",
+        rpcRequest(
+          "tools/call",
+          { name: "invites_create", arguments: { email: "new@example.com", role: "member" } },
+          inviteToken,
+        ),
+      ),
+    );
+    expect(inviteRes.result.isError).not.toBe(true);
+    expect(raw.createInvite).toHaveBeenCalled();
+    const inviteMock = raw.createInvite as unknown as ReturnType<typeof vi.fn>;
+    const inviteValues = inviteMock.mock.calls[0]?.[0] as { token?: string };
+    expect(typeof inviteValues.token).toBe("string");
+    const inviteText = JSON.stringify(inviteRes.result);
+    expect(inviteText).not.toContain(inviteValues.token!);
+    expect(inviteText).not.toContain(`/invite?token=${inviteValues.token}`);
+    expect(inviteText).toContain("[redacted]");
+
+    // Audit log redacts webhook URLs, HTTP headers/body and invite links/tokens.
+    const writeToken = await addPat(repo, ["channels:write", "monitors:write"]);
+    await app.request(
+      "/mcp",
+      rpcRequest(
+        "tools/call",
+        {
+          name: "channels_create",
+          arguments: {
+            name: "ops",
+            type: "webhook",
+            webhookUrl: "https://hooks.example.com/super-secret",
+            webhookSecret: "whsec_abc",
+          },
+        },
+        writeToken,
+      ),
+    );
+    const lastAudit = calls.toolCalls.at(-1) as { arguments: Record<string, unknown> };
+    expect(JSON.stringify(lastAudit.arguments)).not.toContain("super-secret");
+    expect(JSON.stringify(lastAudit.arguments)).not.toContain("whsec_abc");
+
+    // HTTP header/body secret values are redacted from output and audit without secrets:read.
+    (raw.getMonitor as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeMonitor({
+        httpHeaders: { Authorization: "Bearer header-secret", "X-Trace": "trace-1" },
+        httpBody: "password=body-secret",
+      }),
+    );
+    const readToken = await addPat(repo, ["monitors:read"]);
+    const getRes = await rpcJson(
+      await app.request(
+        "/mcp",
+        rpcRequest("tools/call", { name: "monitors_get", arguments: { id: MONITOR_ID } }, readToken),
+      ),
+    );
+    expect(JSON.stringify(getRes.result)).not.toContain("header-secret");
+    expect(JSON.stringify(getRes.result)).not.toContain("body-secret");
+    expect(JSON.stringify(getRes.result)).toContain("trace-1");
+
+    await app.request(
+      "/mcp",
+      rpcRequest(
+        "tools/call",
+        {
+          name: "monitors_create",
+          arguments: {
+            name: "api",
+            type: "http",
+            target: "https://example.com",
+            httpMethod: "POST",
+            httpHeaders: { Authorization: "Bearer header-secret" },
+            httpBody: "password=body-secret",
+            slackWebhookUrl: null,
+          },
+        },
+        writeToken,
+      ),
+    );
+    const createAudit = calls.toolCalls.at(-1) as { arguments: Record<string, unknown> };
+    expect(JSON.stringify(createAudit.arguments)).not.toContain("header-secret");
+    expect(JSON.stringify(createAudit.arguments)).not.toContain("body-secret");
+    expect(JSON.stringify(createAudit.arguments)).toContain("[redacted]");
+  });
+
+  it("accepts case-insensitive Bearer scheme", async () => {
+    const { repo } = makeFakeRepos();
+    const token = await addPat(repo, ["monitors:read"]);
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: repo, mcpConfig });
+    const res = await app.request(
+      "/mcp",
+      rpcRequest("tools/list", {}, token, { headers: { authorization: `bearer ${token}` } }),
+    );
+    expect(res.status).toBe(200);
   });
 
   it("supports deny consent and validates OAuth resource/PKCE redirects", async () => {
@@ -777,12 +949,27 @@ describe("mcp module", () => {
       `/oauth/authorize?${new URLSearchParams({ ...params, resource: "https://other.example/mcp" })}`,
       { redirect: "manual" },
     );
-    expect(bad.status).toBe(400);
+    expect(bad.status).toBe(302);
+    expect(bad.headers.get("location")).toContain("error=invalid_target");
+    expect(bad.headers.get("location")).toContain("state=s");
+    expect(bad.headers.get("location")).toContain("iss=https%3A%2F%2Fapi.example.com");
     const badMethod = await app.request(
       `/oauth/authorize?${new URLSearchParams({ ...params, code_challenge_method: "plain" })}`,
       { redirect: "manual" },
     );
-    expect(badMethod.status).toBe(400);
+    expect(badMethod.status).toBe(302);
+    expect(badMethod.headers.get("location")).toContain("error=invalid_request");
+    // Invalid redirect/auth client must not redirect anywhere.
+    const badRedirect = await app.request(
+      `/oauth/authorize?${new URLSearchParams({ ...params, redirect_uri: "https://evil.example/cb" })}`,
+      { redirect: "manual" },
+    );
+    expect(badRedirect.status).toBe(400);
+    const unknownClient = await app.request(
+      `/oauth/authorize?${new URLSearchParams({ ...params, client_id: "unknown" })}`,
+      { redirect: "manual" },
+    );
+    expect(unknownClient.status).toBe(400);
     const deny = await app.request("/v1/mcp/oauth/approve", {
       method: "POST",
       headers: authHeaders(),
@@ -853,8 +1040,20 @@ describe("mcp module", () => {
           return result;
         },
       ],
-      transformTool: async (_ctx, tool) =>
-        tool.name === "channels_test" ? null : { ...tool, description: `${tool.description} [cloud]` },
+      transformTool: async (_ctx, tool) => {
+        if (tool.name === "channels_test") return null;
+        if (tool.name === "monitors_list") {
+          const base = tool.handler;
+          return {
+            ...tool,
+            handler: async (ctx, input) => {
+              const result = await base(ctx, input);
+              return result;
+            },
+          };
+        }
+        return { ...tool, description: `${tool.description} [cloud]` };
+      },
     };
     const app = createApp({
       db: fakeDb,

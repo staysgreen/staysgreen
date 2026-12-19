@@ -141,6 +141,12 @@ describe("core MCP tools", () => {
       mimeType: "image/png",
     });
     expect(parseToolError(empty)?.code).toBe("invalid_file");
+    const dataUrl = await logo.handler.call(logo, ctx, {
+      statusPageId: ID,
+      contentBase64: "data:image/png;base64,aGVsbG8=",
+      mimeType: "image/png",
+    });
+    expect(parseToolError(dataUrl)?.code).toBe("invalid_file");
     const tooBig = await logo.handler.call(logo, ctx, {
       statusPageId: ID,
       contentBase64: "A".repeat(2_900_000),

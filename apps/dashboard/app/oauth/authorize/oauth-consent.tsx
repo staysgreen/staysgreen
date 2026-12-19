@@ -20,9 +20,11 @@ export function OAuthConsent({
   info: AuthorizeInfo;
   params: Record<string, string>;
 }) {
-  const [workspaceMode, setWorkspaceMode] = useState<string>(
-    info.defaultWorkspaceId ?? "__all__",
-  );
+  const initialWorkspace =
+    info.defaultWorkspaceId && info.workspaces.some((w) => w.id === info.defaultWorkspaceId)
+      ? info.defaultWorkspaceId
+      : "__all__";
+  const [workspaceMode, setWorkspaceMode] = useState<string>(initialWorkspace);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

@@ -248,8 +248,9 @@ Security notes:
 - Tokens are scoped (`monitors:*`, `statuspages:*`, `workspace:admin`,
   `secrets:read`, `danger:write`, …), and effective permission is the
   intersection of the token's scopes and the user's current workspace role.
-- Secret values (push tokens, webhook URLs/secrets, invite links) are redacted
-  in MCP output unless the token has `secrets:read`.
+- Secret values (push tokens, webhook URLs/secrets, invite links, sensitive
+  HTTP monitor headers and request bodies) are redacted in MCP output unless
+  the token has `secrets:read`.
 - Destructive tools require `danger:write`, a sufficient role, and
   confirmation (MCP elicitation when supported, otherwise an explicit
   `confirm: true` retry).

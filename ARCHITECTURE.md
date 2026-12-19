@@ -133,9 +133,10 @@ owner to admin in one transaction.
   scopes. Presets: read_only / operator / admin / full.
 - Core tools mirror the REST API via in-process `app.request()` calls (shared
   validation, authorization, audit, notifications); resources expose docs and
-  workspace context; prompts provide reusable agent workflows. Secret fields
-  are redacted unless `secrets:read`; destructive tools need `danger:write` +
-  confirmation (MRTR elicitation, fallback `confirm: true` retry).
+  workspace context; prompts provide reusable agent workflows. Sensitive
+  fields (push tokens, webhook URLs/secrets, invite links/tokens, HTTP monitor
+  headers/bodies) are redacted unless `secrets:read`; destructive tools need
+  `danger:write` + confirmation (MRTR elicitation, fallback `confirm: true`).
 - Every tool call is written to `mcp_tool_calls` with redacted arguments and
   duration/error. Secret values and Authorization headers are never logged.
 - Extensions: `createApp({ extensions })` and optional runtime module

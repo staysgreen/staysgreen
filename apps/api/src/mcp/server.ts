@@ -34,7 +34,6 @@ import {
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
   createStoredMcpToken,
-  fetchCimdClient,
   generateAuthCode,
   generateClientId,
   hashSecret,
@@ -88,8 +87,21 @@ export interface McpModule {
 
 const ROLES: readonly Role[] = ["viewer", "member", "admin", "owner"];
 const ROLE_RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
-const SECRET_KEYS = new Set(["pushToken", "slackWebhookUrl", "webhookUrl", "webhookSecret", "discordWebhookUrl", "inviteUrl"]);
-const ACCESS_TOKEN_SENTINEL_RE = /secret|token|password|authorization|cookie|apikey|api_key/i;
+const SECRET_KEYS = new Set([
+  "pushToken",
+  "slackWebhookUrl",
+  "webhookUrl",
+  "webhookSecret",
+  "discordWebhookUrl",
+  "inviteUrl",
+  // HTTP monitor request bodies may contain credentials/tokens
+  "httpBody",
+  // workspace_invites POST returns the raw invite row (including its secret token)
+  "token",
+]);
+const SENSITIVE_HEADER_RE = /authorization|cookie|token|secret|api[-_]?key/i;
+const ACCESS_TOKEN_SENTINEL_RE =
+  /secret|token|password|authorization|cookie|apikey|api_key|webhook|inviteurl|httpbody/i;
 
 function asRole(value: string): Role {
   return (ROLES as readonly string[]).includes(value) ? (value as Role) : "viewer";
@@ -97,6 +109,7 @@ function asRole(value: string): Role {
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj).sort();
@@ -114,6 +127,13 @@ function redactSecretsDeep(value: unknown, key?: string): unknown {
   if (key && SECRET_KEYS.has(key)) {
     return value === null || value === undefined ? value : "[redacted]";
   }
+  if (key === "httpHeaders" && value && typeof value === "object" && !Array.isArray(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [name, headerValue] of Object.entries(value)) {
+      out[name] = SENSITIVE_HEADER_RE.test(name) ? "[redacted]" : redactSecretsDeep(headerValue);
+    }
+    return out;
+  }
   if (Array.isArray(value)) return value.map((item) => redactSecretsDeep(item));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -126,6 +146,7 @@ function redactSecretsDeep(value: unknown, key?: string): unknown {
 function redactAuditValue(value: unknown, key?: string, depth = 0): unknown {
   if (depth > 6) return "[truncated]";
   if (key === "contentBase64" && typeof value === "string") return `<base64:${value.length} chars>`;
+  if (key === "httpHeaders") return "[redacted]";
   if (key && ACCESS_TOKEN_SENTINEL_RE.test(key)) return "[redacted]";
   if (typeof value === "string") return value.length > 1000 ? `${value.slice(0, 1000)}…` : value;
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => redactAuditValue(v, key, depth + 1));
@@ -179,6 +200,9 @@ interface ValidatedAuthRequest {
 interface AuthorizationError {
   error: string;
   error_description: string;
+  /** Present only after client + redirect_uri were validated (can be redirected to). */
+  redirectUri?: string;
+  state?: string;
 }
 
 type OAuthQueryParams = Record<string, string | undefined>;
@@ -233,7 +257,6 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
   const catalog = buildMcpCatalog(extensions);
   const publicUrl = config.publicUrl!;
   const issuer = issuerFor(config);
-  const multiWorkspace = (token: McpToken) => token.workspaceId === null;
 
   const mcpLimiter = createRateLimiter({
     limit: config.rateLimitPerMinute,
@@ -241,6 +264,7 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
     maxIps: 50_000,
   });
   const authEndpointLimiter = createRateLimiter({ limit: 60, windowMs: 60_000, maxIps: 20_000 });
+  const authorizeLimiter = createRateLimiter({ limit: 120, windowMs: 60_000, maxIps: 20_000 });
   const dcrLimiter = createRateLimiter({ limit: 20, windowMs: 60_000, maxIps: 10_000 });
   const concurrency = createConcurrencyGuard(config.maxConcurrency);
 
@@ -336,7 +360,12 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       if (!ext.transformTool) continue;
       const next: McpToolDefinition[] = [];
       for (const tool of list) {
-        const transformed = await ext.transformTool(tokenCtx, tool);
+        // Bind the handler to its definition so extensions can wrap it with a
+        // plain `originalHandler(ctx, input)` call without losing per-tool
+        // runtime metadata (shared handler uses `this` for its API spec).
+        const candidate =
+          tool.handler === undefined ? tool : { ...tool, handler: tool.handler.bind(tool) };
+        const transformed = await ext.transformTool(tokenCtx, candidate);
         if (transformed) next.push(transformed);
       }
       list = next;
@@ -449,7 +478,35 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
   ): Promise<McpToolResult> {
     const startedAt = Date.now();
     const rawInput = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
-    const resolved = await resolveCallContext(tokenCtx, tool, rawInput);
+    const writeAudit = async (workspaceId: string | null, result: McpToolResult): Promise<void> => {
+      const error = isInputRequired(result) ? null : parseToolError(result);
+      try {
+        await repos.insertMcpToolCall({
+          workspaceId,
+          userId: tokenCtx.userId,
+          tokenId: tokenCtx.tokenId,
+          toolName: tool.name,
+          clientId: tokenCtx.clientId,
+          isError: Boolean(!isInputRequired(result) && result.isError),
+          errorCode: error?.code ?? null,
+          durationMs: Date.now() - startedAt,
+          arguments: redactAuditValue(rawInput) as Record<string, unknown> | null,
+          requestId: tokenCtx.requestId,
+        });
+      } catch (err) {
+        logger.warn({ err, tool: tool.name }, "MCP tool-call audit write failed");
+      }
+    };
+
+    let resolved: Awaited<ReturnType<typeof resolveCallContext>>;
+    try {
+      resolved = await resolveCallContext(tokenCtx, tool, rawInput);
+    } catch (err) {
+      logger.error({ err, tool: tool.name }, "MCP tool workspace resolution failed");
+      const failure = toolError("internal_error", "Could not resolve workspace context.");
+      await writeAudit(tokenCtx.tokenWorkspaceId, failure);
+      return failure;
+    }
     let result: McpToolResult;
 
     if (resolved.workspaceError) {
@@ -559,23 +616,7 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       }
     }
 
-    const error = isInputRequired(result) ? null : parseToolError(result);
-    try {
-      await repos.insertMcpToolCall({
-        workspaceId: resolved.ctx.workspaceId,
-        userId: tokenCtx.userId,
-        tokenId: tokenCtx.tokenId,
-        toolName: tool.name,
-        clientId: tokenCtx.clientId,
-        isError: Boolean(!isInputRequired(result) && result.isError),
-        errorCode: error?.code ?? null,
-        durationMs: Date.now() - startedAt,
-        arguments: redactAuditValue(rawInput) as Record<string, unknown> | null,
-        requestId: tokenCtx.requestId,
-      });
-    } catch (err) {
-      logger.warn({ err, tool: tool.name }, "MCP tool-call audit write failed");
-    }
+    await writeAudit(resolved.ctx.workspaceId, result);
     return result;
   }
 
@@ -680,27 +721,38 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
   async function validateAuthorizationRequest(
     params: OAuthQueryParams,
   ): Promise<{ ok: true; value: ValidatedAuthRequest } | { ok: false; error: AuthorizationError }> {
-    const fail = (error: string, description: string) => ({ ok: false as const, error: { error, error_description: description } });
-    if (params.response_type !== "code") return fail("unsupported_response_type", "response_type must be code");
+    const fail = (error: string, description: string): { ok: false; error: AuthorizationError } => ({
+      ok: false,
+      error: { error, error_description: description },
+    });
     if (!params.client_id) return fail("invalid_request", "client_id is required");
     if (!params.redirect_uri) return fail("invalid_request", "redirect_uri is required");
     if (!isSafeRedirectUri(params.redirect_uri)) return fail("invalid_request", "redirect_uri is not allowed");
-    if (params.code_challenge_method !== "S256") {
-      return fail("invalid_request", "code_challenge_method must be S256");
-    }
-    if (!params.code_challenge || !/^[A-Za-z0-9\-_]{43,128}$/.test(params.code_challenge)) {
-      return fail("invalid_request", "a valid PKCE code_challenge is required");
-    }
-    if (!params.resource) return fail("invalid_request", "resource is required");
-    if (params.resource !== publicUrl) return fail("invalid_target", "resource does not match this MCP server");
-    if (params.state && params.state.length > 1024) return fail("invalid_request", "state is too long");
-    const scopes = parseScopeList(params.scope, catalog);
-    if (!scopes) return fail("invalid_scope", "one or more requested scopes are unknown");
     const client = await resolveOAuthClient(params.client_id, repos, config);
     if (!client) return fail("invalid_client", "unknown client_id");
     if (!client.redirectUris.includes(params.redirect_uri)) {
       return fail("invalid_request", "redirect_uri is not registered for this client");
     }
+    const redirect = {
+      redirectUri: params.redirect_uri,
+      ...(params.state !== undefined && params.state.length <= 1024 ? { state: params.state } : {}),
+    };
+    const redirectFail = (error: string, description: string): { ok: false; error: AuthorizationError } => ({
+      ok: false,
+      error: { error, error_description: description, ...redirect },
+    });
+    if (params.response_type !== "code") return redirectFail("unsupported_response_type", "response_type must be code");
+    if (params.code_challenge_method !== "S256") {
+      return redirectFail("invalid_request", "code_challenge_method must be S256");
+    }
+    if (!params.code_challenge || !/^[A-Za-z0-9\-_]{43,128}$/.test(params.code_challenge)) {
+      return redirectFail("invalid_request", "a valid PKCE code_challenge is required");
+    }
+    if (!params.resource) return redirectFail("invalid_request", "resource is required");
+    if (params.resource !== publicUrl) return redirectFail("invalid_target", "resource does not match this MCP server");
+    if (params.state && params.state.length > 1024) return redirectFail("invalid_request", "state is too long");
+    const scopes = parseScopeList(params.scope, catalog);
+    if (!scopes) return redirectFail("invalid_scope", "one or more requested scopes are unknown");
     return {
       ok: true,
       value: {
@@ -782,9 +834,13 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       : ["authorization_code", "refresh_token"];
     if (
       grantTypes.length === 0 ||
+      !grantTypes.includes("authorization_code") ||
       grantTypes.some((g) => g !== "authorization_code" && g !== "refresh_token")
     ) {
-      return c.json({ error: "invalid_client_metadata", error_description: "Unsupported grant_types" }, 400);
+      return c.json(
+        { error: "invalid_client_metadata", error_description: "Unsupported grant_types" },
+        400,
+      );
     }
     const responseTypes = Array.isArray(obj.response_types)
       ? obj.response_types.filter((g): g is string => typeof g === "string")
@@ -822,6 +878,11 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
   });
 
   publicRoutes.get("/oauth/authorize", async (c) => {
+    if (!authorizeLimiter.allow(clientIp(c))) {
+      return c.json({ error: "invalid_request", error_description: "Too many requests" }, 429, {
+        "cache-control": "no-store",
+      });
+    }
     const params = readAuthParams({
       response_type: c.req.query("response_type"),
       client_id: c.req.query("client_id"),
@@ -833,7 +894,20 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       resource: c.req.query("resource"),
     });
     const validated = await validateAuthorizationRequest(params);
-    if (!validated.ok) return c.json(validated.error, 400);
+    if (!validated.ok) {
+      const { error, error_description, redirectUri, state } = validated.error;
+      if (redirectUri) {
+        return c.redirect(
+          appendQuery(redirectUri, {
+            error,
+            error_description,
+            ...(state !== undefined ? { state } : {}),
+            iss: issuer,
+          }),
+        );
+      }
+      return c.json({ error, error_description }, 400);
+    }
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined) qs.set(k, v);
     const target = `${dashboardUrl.replace(/\/+$/, "")}/oauth/authorize?${qs.toString()}`;
@@ -1017,7 +1091,8 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       }
     }
     const authHeader = c.req.header("authorization") ?? "";
-    const rawToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const bearer = authHeader.match(/^Bearer\s+(.+)$/i);
+    const rawToken = bearer?.[1]?.trim() ?? "";
     if (!rawToken) {
       return c.json({ error: "invalid_token" }, 401, {
         "www-authenticate": wwwAuthenticate(config, { error: "invalid_token" }),
@@ -1135,7 +1210,7 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       }
     >();
     for (const row of rows) {
-      if (row.kind !== "oauth_access") continue;
+      if (row.kind !== "oauth_access" && row.kind !== "oauth_refresh") continue;
       if (row.revokedAt || (row.expiresAt && row.expiresAt.getTime() <= Date.now())) continue;
       if (!row.clientId) continue;
       const existing = connections.get(row.clientId);
@@ -1143,6 +1218,9 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
         existing.tokenCount += 1;
         existing.scopes = [...new Set([...existing.scopes, ...row.scopes])];
         existing.workspaceIds = [...new Set([...existing.workspaceIds, row.workspaceId])];
+        if (row.createdAt.toISOString() < existing.createdAt) {
+          existing.createdAt = row.createdAt.toISOString();
+        }
         if (!existing.lastUsedAt && row.lastUsedAt) existing.lastUsedAt = row.lastUsedAt.toISOString();
         else if (existing.lastUsedAt && row.lastUsedAt && row.lastUsedAt.toISOString() > existing.lastUsedAt) {
           existing.lastUsedAt = row.lastUsedAt.toISOString();
@@ -1215,10 +1293,21 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
   });
 
   managementRoutes.delete("/tokens/:id", async (c) => {
-    const id = c.req.param("id");
-    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const parsedId = z.guid().safeParse(c.req.param("id"));
+    if (!parsedId.success) return c.json({ error: "invalid_id" }, 400);
+    const id = parsedId.data;
+    const row = await repos.getMcpTokenForUser(id, c.get("userId"));
+    if (!row) return c.json({ error: "not_found" }, 404);
     const revoked = await repos.revokeMcpToken(id, c.get("userId"));
     if (!revoked) return c.json({ error: "not_found" }, 404);
+    await audit(
+      c,
+      repos,
+      "mcp.token.revoked",
+      { type: "mcp_token", id },
+      { name: row.name, kind: row.kind, scopes: row.scopes },
+      { workspaceId: row.workspaceId ?? c.get("workspaceId") },
+    );
     return c.json({ revoked: true });
   });
 
@@ -1226,10 +1315,21 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
     const body = z.object({ clientId: z.string().min(1).max(2048) }).safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     const revoked = await repos.revokeMcpClientTokens(c.get("userId"), body.data.clientId);
+    if (revoked > 0) {
+      await audit(c, repos, "mcp.connection.revoked", { type: "mcp_connection", id: body.data.clientId }, {
+        clientId: body.data.clientId,
+        revoked,
+      });
+    }
     return c.json({ revoked });
   });
 
   managementRoutes.get("/oauth/authorize-info", async (c) => {
+    if (!authorizeLimiter.allow(`user:${c.get("userId")}`)) {
+      return c.json({ error: "invalid_request", error_description: "Too many requests" }, 429, {
+        "cache-control": "no-store",
+      });
+    }
     const params = readAuthParams({
       response_type: c.req.query("response_type"),
       client_id: c.req.query("client_id"),
@@ -1241,7 +1341,12 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       resource: c.req.query("resource"),
     });
     const validated = await validateAuthorizationRequest(params);
-    if (!validated.ok) return c.json(validated.error, 400);
+    if (!validated.ok) {
+      return c.json(
+        { error: validated.error.error, error_description: validated.error.error_description },
+        400,
+      );
+    }
     const req = validated.value;
     const memberships = await repos.listWorkspacesForUser(c.get("userId"));
     const scopeMap = new Map(catalog.scopes.map((s) => [s.name, s]));
@@ -1274,12 +1379,22 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
     if (!body.success) return c.json({ error: "invalid_request", error_description: "Invalid approval body" }, 400);
     const params = readAuthParams(body.data);
     const validated = await validateAuthorizationRequest(params);
-    if (!validated.ok) return c.json(validated.error, 400);
+    if (!validated.ok) {
+      return c.json(
+        { error: validated.error.error, error_description: validated.error.error_description },
+        400,
+      );
+    }
     const req = validated.value;
     if (body.data.decision === "deny") {
       const redirectUrl = redirectWithResult(req, {
         error: "access_denied",
         error_description: "The user denied the request",
+      });
+      await audit(c, repos, "mcp.oauth.denied", { type: "mcp_client", id: req.client.clientId }, {
+        clientId: req.client.clientId,
+        name: req.client.name,
+        scopes: req.scopes,
       });
       return c.json({ redirectUrl });
     }
@@ -1308,10 +1423,21 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       expiresAt,
     });
     const redirectUrl = redirectWithResult(req, { code });
+    await audit(
+      c,
+      repos,
+      "mcp.oauth.authorized",
+      { type: "mcp_client", id: req.client.clientId },
+      {
+        clientId: req.client.clientId,
+        name: req.client.name,
+        scopes: req.scopes,
+        workspaceId,
+      },
+      { workspaceId: workspaceId ?? c.get("workspaceId") },
+    );
     return c.json({ redirectUrl });
   });
 
   return { publicRoutes, managementRoutes };
 }
-
-export { fetchCimdClient, resolveOAuthClient };

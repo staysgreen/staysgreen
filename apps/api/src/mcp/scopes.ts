@@ -33,7 +33,7 @@ export const CORE_SCOPES: McpScopeDefinition[] = [
   { name: "workspace:read", title: "Workspace read", description: "Read workspace settings, members and invites.", group: "Workspace" },
   { name: "workspace:admin", title: "Workspace admin", description: "Change workspace settings, members and invites.", group: "Workspace" },
   { name: "audit:read", title: "Audit log read", description: "Read the workspace audit trail (admin role still required).", group: "Workspace" },
-  { name: "secrets:read", title: "Secrets read", description: "Reveal push tokens, webhook URLs/secrets and invite links.", group: "Security" },
+  { name: "secrets:read", title: "Secrets read", description: "Reveal push tokens, webhook URLs/secrets, sensitive HTTP headers/bodies and invite links.", group: "Security" },
   { name: "danger:write", title: "Destructive operations", description: "Allow deletes, bulk actions, token rotation and ownership transfer (confirmation still required).", group: "Security" },
 ];
 

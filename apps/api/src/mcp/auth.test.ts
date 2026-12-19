@@ -102,6 +102,7 @@ describe("mcp auth helpers", () => {
       "monitors:read",
       "monitors:write",
     ]);
+    expect(parseScopeList("   ", catalog)).toEqual(catalog.presets.find((p) => p.id === "read_only")!.scopes);
     expect(parseScopeList("nope:read", catalog)).toBeNull();
     expect(parseScopeList(123, catalog)).toBeNull();
   });
@@ -222,6 +223,25 @@ describe("mcp auth helpers", () => {
         fetchFn: badFetch as unknown as typeof fetch,
       }),
     ).toBeNull();
+
+    const hugeUrl = "https://huge-client.example/mcp.json";
+    const hugeFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          client_id: hugeUrl,
+          client_name: "Huge",
+          redirect_uris: ["https://huge-client.example/cb"],
+          padding: "x".repeat(100_000),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    expect(
+      await fetchCimdClient(hugeUrl, {
+        lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchFn: hugeFetch as unknown as typeof fetch,
+      }),
+    ).toBeNull();
   });
 
   it("resolves DCR and CIMD clients", async () => {
@@ -286,7 +306,7 @@ describe("mcp auth helpers", () => {
 
     // More private-IP branches through CIMD validation (public hostname resolving privately).
     const url = "https://private.example/meta.json";
-    for (const address of ["10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "fc00::1", "fe80::1", "::ffff:10.0.0.1"]) {
+    for (const address of ["10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "fc00::1", "fe80::1", "::ffff:10.0.0.1", "::ffff:7f00:1", "::ffff:a00:1"]) {
       expect(
         await fetchCimdClient(url, { lookupFn: async () => [{ address, family: 4 }] }),
       ).toBeNull();

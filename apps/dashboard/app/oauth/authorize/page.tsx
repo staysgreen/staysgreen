@@ -18,14 +18,17 @@ export default async function OAuthAuthorizePage({
     if (typeof value === "string") params[key] = value;
   }
   const qs = new URLSearchParams(params).toString();
+  const next = `/oauth/authorize${qs ? `?${qs}` : ""}`;
 
   const token = await getSessionToken();
   if (!token) {
-    const next = `/oauth/authorize${qs ? `?${qs}` : ""}`;
     redirect(`/login?next=${encodeURIComponent(next)}`);
   }
 
   const res = await apiFetch(`/v1/mcp/oauth/authorize-info${qs ? `?${qs}` : ""}`);
+  if (res.status === 401) {
+    redirect(`/login?next=${encodeURIComponent(next)}`);
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as
       | { error?: string; error_description?: string }

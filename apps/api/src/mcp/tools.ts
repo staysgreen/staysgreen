@@ -217,7 +217,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       scopes: ["workspace:admin", "danger:write"],
       minRole: "owner",
       annotations: { destructiveHint: true, idempotentHint: false },
-      confirmation: (ctx, input) => `Delete workspace "${ctx.workspaceId}" permanently? Type confirmation includes workspace name "${input.name}".`,
+      confirmation: (_ctx, input) => `Delete workspace "${input.name}" and all its monitors, status pages and members?`,
       method: "DELETE",
       path: (_input, ctx) => `/v1/workspaces/${enc(ctx.workspaceId!)}`,
       body: (input) => input,
@@ -716,12 +716,15 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       scopes: ["statuspages:write"],
       annotations: { idempotentHint: false },
       handler: async (ctx, input) => {
-        let bytes: Buffer;
-        try {
-          bytes = Buffer.from(input.contentBase64, "base64");
-        } catch {
-          return toolError("invalid_file", "contentBase64 is not valid base64.");
+        const normalized = input.contentBase64.replace(/\s+/g, "");
+        if (
+          normalized.length === 0 ||
+          normalized.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)
+        ) {
+          return toolError("invalid_file", "contentBase64 must be valid base64 (no data URL prefix).");
         }
+        const bytes = Buffer.from(normalized, "base64");
         if (bytes.length === 0) return toolError("invalid_file", "Decoded logo is empty.");
         if (bytes.length > MONITOR_LOGO_MAX_BYTES) {
           return toolError("file_too_large", "Logo exceeds the 2 MB decoded size limit.");

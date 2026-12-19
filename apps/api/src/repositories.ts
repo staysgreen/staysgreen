@@ -1282,12 +1282,12 @@ export function createRepositories(db: Database["db"]) {
       return rows.length > 0;
     },
 
-    async revokeMcpTokenByHash(tokenHash: string): Promise<McpToken | null> {
+    async getMcpTokenForUser(id: string, userId: string): Promise<McpToken | null> {
       const rows = await db
-        .update(mcpTokens)
-        .set({ revokedAt: new Date() })
-        .where(and(eq(mcpTokens.tokenHash, tokenHash), isNull(mcpTokens.revokedAt)))
-        .returning();
+        .select()
+        .from(mcpTokens)
+        .where(and(eq(mcpTokens.id, id), eq(mcpTokens.userId, userId)))
+        .limit(1);
       return rows[0] ?? null;
     },
 
@@ -1336,6 +1336,9 @@ export function createRepositories(db: Database["db"]) {
     },
 
     async createMcpAuthCode(values: NewMcpAuthCode): Promise<McpAuthCode> {
+      // Opportunistically prune expired authorization codes; rows are only
+      // useful for 60 seconds after consent.
+      await db.delete(mcpAuthCodes).where(lt(mcpAuthCodes.expiresAt, new Date()));
       const rows = await db.insert(mcpAuthCodes).values(values).returning();
       return rows[0]!;
     },

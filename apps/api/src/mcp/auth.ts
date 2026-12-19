@@ -5,6 +5,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
 import type { McpClient, McpToken } from "@staysgreen/db";
 import type { Repos } from "../repositories";
 import type { McpConfig } from "./config";
@@ -126,7 +127,6 @@ export function buildProtectedResourceMetadata(config: McpConfig, scopes: string
     scopes_supported: scopes,
     bearer_methods_supported: ["header"],
     resource_name: "StaysGreen MCP",
-    resource_documentation: `${issuerFor(config)}/docs/mcp`,
   };
 }
 
@@ -177,12 +177,16 @@ export function isSafeRedirectUri(raw: string): boolean {
 }
 
 export function parseScopeList(raw: unknown, catalog: McpCatalog): string[] | null {
-  if (raw === undefined || raw === null || raw === "") {
+  if (raw === undefined || raw === null) {
     const readPreset = catalog.presets.find((p) => p.id === "read_only");
     return readPreset ? [...readPreset.scopes] : [];
   }
   if (typeof raw !== "string" || raw.length > 1000) return null;
   const requested = [...new Set(raw.split(/\s+/).filter(Boolean))];
+  if (requested.length === 0) {
+    const readPreset = catalog.presets.find((p) => p.id === "read_only");
+    return readPreset ? [...readPreset.scopes] : [];
+  }
   const known = new Set(catalog.scopes.map((s) => s.name));
   if (requested.some((s) => !known.has(s))) return null;
   return requested;
@@ -213,10 +217,24 @@ function isPrivateIp(address: string): boolean {
   const lower = address.toLowerCase();
   if (lower.includes(":")) {
     if (lower === "::" || lower === "::1") return true;
-    if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
-    if (lower.startsWith("ff")) return true;
-    const mapped = lower.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped?.[1]) return isPrivateIp(mapped[1]);
+    const mappedIndex = lower.indexOf("::ffff:");
+    if (mappedIndex !== -1) {
+      const rest = lower.slice(mappedIndex + "::ffff:".length);
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(rest)) return isPrivateIp(rest);
+      const hex = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (hex) {
+        const hi = parseInt(hex[1]!, 16);
+        const lo = parseInt(hex[2]!, 16);
+        return isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+      }
+      return true;
+    }
+    if (/^fe[89ab]/.test(lower) || /^fe[c-f]/.test(lower) || /^f[cd]/.test(lower) || /^ff/.test(lower)) {
+      return true;
+    }
+    if (lower.startsWith("2001:0:") || lower.startsWith("2002:") || lower.startsWith("64:ff9b:")) {
+      return true;
+    }
     return false;
   }
   const parts = lower.split(".").map(Number);
@@ -226,6 +244,7 @@ function isPrivateIp(address: string): boolean {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && parts[2] === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 198 && (b === 18 || b === 19)) return true;
   if (a >= 224) return true;
@@ -253,6 +272,124 @@ const cimdCache = new Map<string, { at: number; client: ResolvedClient }>();
 const CIMD_TTL_MS = 5 * 60_000;
 const CIMD_MAX_ENTRIES = 500;
 
+const CIMD_MAX_BYTES = 100_000;
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+  const contentLength = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) return null;
+  if (!res.body) {
+    const text = await res.text();
+    return new TextEncoder().encode(text).byteLength > maxBytes ? null : text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+interface CimdHttpGetResult {
+  status: number;
+  contentType: string;
+  text: string | null;
+}
+
+/**
+ * HTTPS GET pinned to the already-validated lookup addresses. Avoids a
+ * check-then-fetch DNS-rebinding window (unlike calling global fetch after a
+ * separate DNS check). Does not follow redirects (returns status for caller).
+ */
+function httpsGetPinned(
+  url: URL,
+  addresses: Array<{ address: string; family: number }>,
+  maxBytes: number,
+  timeoutMs = 3000,
+): Promise<CimdHttpGetResult | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: CimdHttpGetResult | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const lookupPinned = (hostname: string, options: unknown, callback?: (err: Error | null, address?: unknown, family?: number) => void) => {
+      const cb = typeof options === "function" ? (options as typeof callback) : callback;
+      const opts = typeof options === "function" ? {} : (options as { all?: boolean } | undefined);
+      if (!cb) return;
+      if (opts?.all) {
+        cb(null, addresses.map((a) => ({ address: a.address, family: a.family })));
+      } else {
+        cb(null, addresses[0]!.address, addresses[0]!.family);
+      }
+    };
+    const req = httpsRequest(
+      url,
+      {
+        method: "GET",
+        agent: false,
+        headers: { accept: "application/json", "user-agent": "staysgreen-mcp" },
+        lookup: lookupPinned as never,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const contentType = String(res.headers["content-type"] ?? "");
+        const length = Number(res.headers["content-length"] ?? "");
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finish({ status, contentType, text: "" });
+          return;
+        }
+        if (Number.isFinite(length) && length > maxBytes) {
+          res.destroy();
+          finish(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > maxBytes) {
+            res.destroy();
+            finish(null);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => finish({ status, contentType, text: Buffer.concat(chunks).toString("utf8") }));
+        res.on("error", () => finish(null));
+      },
+    );
+    timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, timeoutMs);
+    req.on("error", () => finish(null));
+    req.end();
+  });
+}
+
 /** SSRF-guarded Client ID Metadata Document fetch (HTTPS only, no private IPs, no redirects). */
 export async function fetchCimdClient(
   url: string,
@@ -277,19 +414,29 @@ export async function fetchCimdClient(
     if (hostname === "localhost" || hostname.endsWith(".localhost")) return null;
     const addresses = await lookupFn(hostname);
     if (addresses.length === 0 || addresses.some((a) => isPrivateIp(a.address))) return null;
-    const fetchFn = deps.fetchFn ?? fetch;
-    const res = await fetchFn(url, {
-      redirect: "error",
-      signal: AbortSignal.timeout(3000),
-      headers: { accept: "application/json", "user-agent": "staysgreen-mcp" },
-    });
-    if (!res.ok) return null;
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().includes("application/json")) return null;
-    const contentLength = Number(res.headers.get("content-length") ?? "0");
-    if (contentLength > 100_000) return null;
-    const text = await res.text();
-    if (text.length > 100_000) return null;
+    let status: number;
+    let contentTypeRaw: string;
+    let text: string | null;
+    if (deps.fetchFn) {
+      const res = await deps.fetchFn(url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(3000),
+        headers: { accept: "application/json", "user-agent": "staysgreen-mcp" },
+      });
+      status = res.status;
+      contentTypeRaw = res.headers.get("content-type") ?? "";
+      text = status >= 200 && status < 300 ? await readBoundedText(res, CIMD_MAX_BYTES) : null;
+    } else {
+      const res = await httpsGetPinned(parsed, addresses, CIMD_MAX_BYTES);
+      if (!res) return null;
+      status = res.status;
+      contentTypeRaw = res.contentType;
+      text = res.text;
+    }
+    if (status < 200 || status >= 300) return null;
+    const contentType = contentTypeRaw.split(";")[0]!.trim().toLowerCase();
+    if (contentType !== "application/json" && !contentType.endsWith("+json")) return null;
+    if (text === null) return null;
     const client = validateCimdClientMetadata(JSON.parse(text), url);
     if (!client) return null;
     if (cimdCache.size >= CIMD_MAX_ENTRIES) {
