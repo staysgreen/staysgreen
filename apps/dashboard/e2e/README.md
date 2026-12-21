@@ -67,6 +67,7 @@ web-first assertions only — no arbitrary sleeps.
 | `import-export.spec.ts` | Export JSON via UI download + API contract, import round-trip with renamed/paused monitors, malformed preview errors, partial failure reporting, bulk pause/resume/delete selection bar |
 | `regressions.spec.ts` | Notification channel create/edit/send test (SMTP unset)/delete; status-page group assignment + full-permutation reorder validation reflected on the public page |
 | `a11y-smoke.spec.ts` | Dependency-free accessibility/visual smoke: accessible names on visible controls, image alts, `lang`, visible `h1`, no horizontal overflow at 1440px/390px, dark theme persistence, mobile drawer Escape handling |
+| `accessibility.spec.ts` | axe-core WCAG audit across light/dark/mobile pages + keyboard dialog focus-trap checks (see `docs/accessibility.md`) |
 
 ## Notes / limitations
 
@@ -78,8 +79,10 @@ web-first assertions only — no arbitrary sleeps.
 - The public subscribe endpoint is rate-limited to 10 requests/minute per IP
   in the API process; `subscriptions.spec.ts` deliberately makes only a few
   requests. Keep that in mind if adding more subscribe assertions.
-- Maintenance-page delete uses the browser `confirm()` dialog; the test accepts
-  it via `page.once("dialog")`.
+- Maintenance-window deletion goes through the dashboard `ConfirmAction`
+  alertdialog (`Delete window`), matched by accessible name.
+- Public status-page assertions target the default `classic` theme markup
+  (`spt-classic-*`) served by `@staysgreen/status-page-themes`.
 - MCP tests use a stub `http://127.0.0.1:45789/callback` redirect URI
   intercepted by Playwright, so no external client or network listener is
   needed.

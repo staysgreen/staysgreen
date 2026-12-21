@@ -74,7 +74,7 @@ test("monitor export/import: JSON download, round-trip, partial failure validati
   const dialog = page.getByTestId("import-dialog");
   await expect(dialog).toBeVisible();
   // The visually hidden file input still has an accessible name for screen readers.
-  await expect(page.getByLabel("Choose monitor JSON file")).toBeAttached();
+  await expect(page.getByLabel("Choose import file")).toBeAttached();
   const textarea = dialog.getByTestId("import-json");
   const submit = dialog.getByTestId("import-submit");
 

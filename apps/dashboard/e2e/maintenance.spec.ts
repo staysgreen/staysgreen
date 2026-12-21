@@ -49,6 +49,17 @@ test("maintenance windows: create/edit/upcoming toggle/suppression/delete", asyn
     monitorIds: [primary.id, secondary.id],
   });
 
+  // Mark both monitors healthy so maintenance suppression transitions have
+  // observable "up" -> "maintenance" -> "up" states (new monitors start pending).
+  for (const monitor of [primary, secondary]) {
+    const res = await request.patch(`${API_URL}/v1/monitors/${monitor.id}`, {
+      headers: bearerHeaders(jwt),
+      data: { status: "up" },
+    });
+    expect(res.status()).toBe(200);
+    expect(((await res.json()) as { status: string }).status).toBe("up");
+  }
+
   // ---- API validation: endsAt must be after startsAt; weekly < 7 days ----
   const starts = new Date(Date.now() + 2 * 24 * 3600_000);
   starts.setSeconds(0, 0);
@@ -107,7 +118,7 @@ test("maintenance windows: create/edit/upcoming toggle/suppression/delete", asyn
   await expect(page.getByText(/1 windows/)).toBeVisible();
 
   // ---- edit the window name ----
-  await row.getByRole("button", { name: "Edit" }).click();
+  await row.getByRole("button", { name: `Edit maintenance window ${weeklyName}` }).click();
   const editDialog = page.getByRole("dialog");
   await expect(editDialog.getByRole("heading", { name: "Edit maintenance window" })).toBeVisible();
   await editDialog.getByLabel("Name").fill(weeklyUpdatedName);
@@ -147,7 +158,7 @@ test("maintenance windows: create/edit/upcoming toggle/suppression/delete", asyn
   await page.goto(`${STATUSPAGE_URL}/${slug}`);
   await expect(page.getByRole("heading", { name: pageName })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Scheduled maintenance" })).toBeVisible();
-  const upcomingItem = page.locator(".sp-window").filter({ hasText: weeklyUpdatedName });
+  const upcomingItem = page.locator(".spt-classic-window").filter({ hasText: weeklyUpdatedName });
   await expect(upcomingItem).toBeVisible();
   await expect(upcomingItem.getByText(/weekly/)).toBeVisible();
   await expect(upcomingItem.getByText(/UTC$/)).toBeVisible();
@@ -176,27 +187,27 @@ test("maintenance windows: create/edit/upcoming toggle/suppression/delete", asyn
   const primaryRow = page.getByRole("row").filter({ hasText: primary.name });
   await expect(primaryRow.getByText("maintenance", { exact: true })).toBeVisible();
   const secondaryRow = page.getByRole("row").filter({ hasText: secondary.name });
-  await expect(secondaryRow.getByText("pending", { exact: true })).toBeVisible();
+  await expect(secondaryRow.getByText("up", { exact: true })).toBeVisible();
 
   await page.goto(`${STATUSPAGE_URL}/${slug}`);
   await expect(
     page.getByText("Maintenance in progress — checks are running but no incidents will be raised"),
   ).toBeVisible();
-  const primaryPublic = page.locator(".sp-row").filter({ hasText: primary.name });
+  const primaryPublic = page.locator(".spt-monitor").filter({ hasText: primary.name });
   await expect(primaryPublic.getByText("maintenance", { exact: true })).toBeVisible();
-  const secondaryPublic = page.locator(".sp-row").filter({ hasText: secondary.name });
-  await expect(secondaryPublic.getByText("pending", { exact: true })).toBeVisible();
+  const secondaryPublic = page.locator(".spt-monitor").filter({ hasText: secondary.name });
+  await expect(secondaryPublic.getByText("up", { exact: true })).toBeVisible();
 
-  // ---- delete the active window from the dashboard (native confirm) ----
+  // ---- delete the active window from the dashboard (confirm dialog) ----
   await page.goto("/maintenance");
   const activeRow = page.getByRole("row").filter({ hasText: activeName });
   await expect(activeRow).toBeVisible();
-  page.once("dialog", async (nativeDialog) => {
-    expect(nativeDialog.type()).toBe("confirm");
-    expect(nativeDialog.message()).toContain(`Delete maintenance window "${activeName}"?`);
-    await nativeDialog.accept();
-  });
-  await activeRow.getByRole("button", { name: "Delete" }).click();
+  await activeRow.getByRole("button", { name: `Delete maintenance window ${activeName}` }).click();
+  const deleteDialog = page.getByRole("alertdialog");
+  await expect(
+    deleteDialog.getByRole("heading", { name: `Delete maintenance window "${activeName}"?` }),
+  ).toBeVisible();
+  await deleteDialog.getByRole("button", { name: "Delete window" }).click();
   await expect(page.getByRole("row").filter({ hasText: activeName })).toHaveCount(0);
   await expect(page.getByRole("row").filter({ hasText: weeklyUpdatedName })).toBeVisible();
 
@@ -212,6 +223,6 @@ test("maintenance windows: create/edit/upcoming toggle/suppression/delete", asyn
   await page.goto(`${STATUSPAGE_URL}/${slug}`);
   await expect(page.getByText("All systems operational")).toBeVisible();
   await expect(
-    page.locator(".sp-row").filter({ hasText: primary.name }).getByText("maintenance", { exact: true }),
+    page.locator(".spt-monitor").filter({ hasText: primary.name }).getByText("maintenance", { exact: true }),
   ).toHaveCount(0);
 });

@@ -205,7 +205,6 @@ export default function ImportExportActions() {
                   ref={fileRef}
                   type="file"
                   accept=".json,application/json"
-                  aria-label="Choose monitor JSON file"
                   className="sr-only"
                   aria-label="Choose import file"
                   onChange={(e) => void pickFile(e.target.files?.[0])}

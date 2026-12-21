@@ -225,7 +225,7 @@ test("MCP OAuth 2.1 flow: discovery, DCR, PKCE consent, scoped tools, refresh ro
   );
 
   await expect(page.getByRole("button", { name: "Allow access" })).toBeVisible();
-  await expect(page.getByText(clientName, { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: `Authorize ${clientName}` })).toBeVisible();
   await expect(page.getByText(redirectUri)).toBeVisible();
   await expect(page.getByText("Monitors read")).toBeVisible();
   await expect(page.getByText("Workspace read")).toBeVisible();

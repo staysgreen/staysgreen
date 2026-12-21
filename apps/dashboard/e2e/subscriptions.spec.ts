@@ -52,9 +52,9 @@ test("status page subscriptions: double opt-in form, generic 202, invalid token 
   const formEmail = `reader-${suffix}@example.com`;
   await page.getByLabel("E-mail address").fill(formEmail);
   await page.getByRole("button", { name: "Subscribe" }).click();
-  await expect(page.getByRole("status")).toHaveText(
-    "Check your inbox to confirm your subscription.",
-  );
+  await expect(
+    page.getByRole("status").filter({ hasText: "Check your inbox to confirm your subscription." }),
+  ).toHaveText("Check your inbox to confirm your subscription.");
   // The form is replaced by the success state.
   await expect(page.getByRole("button", { name: "Subscribe" })).toHaveCount(0);
 

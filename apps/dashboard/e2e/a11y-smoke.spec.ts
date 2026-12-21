@@ -131,8 +131,11 @@ test("accessibility smoke: login page labels and layout", async ({ page }) => {
   await expect(page.getByLabel("Password")).toBeVisible();
   await auditPage(page, "login desktop light");
 
-  // Keyboard focus reaches the form fields in order.
+  // Keyboard focus reaches the form fields in order (the forgot-password link
+  // sits between the e-mail and password inputs on the login tab).
   await page.getByLabel("E-mail").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Forgot password?" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByLabel("Password")).toBeFocused();
 

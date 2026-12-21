@@ -70,7 +70,6 @@ export function OAuthConsent({
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-56px)] max-w-lg flex-col items-center justify-center px-4 py-12">
-      <h1 className="sr-only">Authorize {info.client.name}</h1>
       <div className="mb-6 flex flex-col items-center">
         <BrandWordmark />
       </div>

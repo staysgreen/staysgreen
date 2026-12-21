@@ -61,7 +61,7 @@ test("notification channel: create, edit, send test (SMTP unset), delete", async
   await expect(row.getByText(`alerts-${suffix}@example.com`)).toBeVisible();
 
   // edit name
-  await row.getByRole("button", { name: "Edit" }).click();
+  await row.getByRole("button", { name: `Edit channel ${channelName}` }).click();
   const editDialog = page.getByRole("dialog");
   await expect(editDialog.getByRole("heading", { name: "Edit notification channel" })).toBeVisible();
   await editDialog.getByLabel("Name").fill(updatedName);
@@ -85,13 +85,13 @@ test("notification channel: create, edit, send test (SMTP unset), delete", async
   expect(testApi.status()).toBe(503);
   expect(await testApi.json()).toEqual({ ok: false, error: "smtp_not_configured" });
 
-  await row.getByRole("button", { name: "Send test" }).click();
+  await row.getByRole("button", { name: `Send test to ${updatedName}` }).click();
   await expect(
     page.getByText("E-mail is not configured on this server (SMTP_HOST is missing)."),
   ).toBeVisible();
 
   // delete with confirmation
-  await row.getByRole("button", { name: "Delete" }).click();
+  await row.getByRole("button", { name: `Delete channel ${updatedName}` }).click();
   const alert = page.getByRole("alertdialog");
   await expect(alert.getByRole("heading", { name: `Delete "${updatedName}"?` })).toBeVisible();
   await alert.getByRole("button", { name: "Delete channel" }).click();
@@ -186,12 +186,12 @@ test("status page component groups: assignment + reorder reflected on the public
 
   await page.goto(`${STATUSPAGE_URL}/${slug}`);
   await expect(page.getByRole("heading", { name: `E2E Groups ${suffix}` })).toBeVisible();
-  const groupNames = await page.locator(".sp-group-name").allTextContents();
+  const groupNames = await page.locator(".spt-classic-group-name").allTextContents();
   expect(groupNames).toEqual(["Data", "Core", "Edge"]);
-  const dataSection = page.locator(".sp-group").filter({ hasText: "Data" });
+  const dataSection = page.locator(".spt-classic-group").filter({ hasText: "Data" });
   await expect(dataSection.getByText(dataMonitor.name)).toBeVisible();
-  const coreSection = page.locator(".sp-group").filter({ hasText: "Core" });
+  const coreSection = page.locator(".spt-classic-group").filter({ hasText: "Core" });
   await expect(coreSection.getByText(coreMonitor.name)).toBeVisible();
-  const edgeSection = page.locator(".sp-group").filter({ hasText: "Edge" });
+  const edgeSection = page.locator(".spt-classic-group").filter({ hasText: "Edge" });
   await expect(edgeSection.getByText(edgeMonitor.name)).toBeVisible();
 });
