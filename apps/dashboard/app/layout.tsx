@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { themeInitScript, Toaster } from "@staysgreen/ui";
 import { SiteHeader } from "@/components/site-header";
+import { SystemHealthBanner } from "@/components/system-health-banner";
 import { CommandPalette } from "@/components/command-palette";
 import { getSessionToken } from "@/lib/session";
 
@@ -39,6 +40,7 @@ export default async function RootLayout({
       </head>
       <body className="min-h-screen bg-background text-foreground">
         {token ? <SiteHeader /> : null}
+        {token ? <SystemHealthBanner /> : null}
         {children}
         <CommandPalette authenticated={Boolean(token)} />
         <Toaster />

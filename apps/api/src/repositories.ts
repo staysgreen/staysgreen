@@ -89,6 +89,19 @@ import {
   upsertSubscriber,
   type SubscriberConfirmState,
 } from "@staysgreen/db";
+import {
+  WORKER_LIVENESS_ALERT_KEY,
+  ensureSystemAlertState as ensureSystemAlertStateOp,
+  getSystemAlertState as getSystemAlertStateOp,
+  getSystemMonitorStats as getSystemMonitorStatsOp,
+  listWorkerHeartbeats as listWorkerHeartbeatsOp,
+  markSystemAlertNotified as markSystemAlertNotifiedOp,
+  transitionSystemAlertStatus as transitionSystemAlertStatusOp,
+  type SystemAlertStateRecord,
+  type SystemAlertStatus,
+  type SystemMonitorStats,
+  type WorkerHeartbeatRecord,
+} from "@staysgreen/db";
 import type { createMonitorSchema, updateMonitorSchema } from "./validation";
 
 export type Repos = ReturnType<typeof createRepositories>;
@@ -105,6 +118,16 @@ export interface AuditLogEntry {
   /** Actor's current identity — null once the user row is deleted. */
   actorEmail: string | null;
   actorName: string | null;
+}
+
+/** Workspace owner/admin recipient for system health notifications. */
+export interface WorkspaceAdminContact {
+  workspaceId: string;
+  workspaceName: string;
+  userId: string;
+  email: string;
+  name: string | null;
+  role: string;
 }
 
 /** One in-app notification event as served to the dashboard bell. */
@@ -1458,6 +1481,65 @@ export function createRepositories(db: Database["db"]) {
         actorName: r.actorName,
       }));
       return { logs, hasMore: rows.length > limit };
+    },
+
+    // ---- system health / worker self-monitoring ----
+
+    listWorkerHeartbeats(): Promise<WorkerHeartbeatRecord[]> {
+      return listWorkerHeartbeatsOp(db);
+    },
+
+    getSystemMonitorStats(): Promise<SystemMonitorStats> {
+      return getSystemMonitorStatsOp(db);
+    },
+
+    async pingDatabase(): Promise<void> {
+      await db.execute(sql`select 1`);
+    },
+
+    getSystemAlertState(key: string = WORKER_LIVENESS_ALERT_KEY): Promise<SystemAlertStateRecord | null> {
+      return getSystemAlertStateOp(db, key);
+    },
+
+    ensureSystemAlertState(
+      key: string = WORKER_LIVENESS_ALERT_KEY,
+      now: Date = new Date(),
+    ): Promise<SystemAlertStateRecord> {
+      return ensureSystemAlertStateOp(db, key, now);
+    },
+
+    transitionSystemAlertStatus(
+      key: string,
+      status: SystemAlertStatus,
+      now: Date = new Date(),
+    ): Promise<SystemAlertStateRecord | null> {
+      return transitionSystemAlertStatusOp(db, key, status, now);
+    },
+
+    async markSystemAlertNotified(
+      key: string = WORKER_LIVENESS_ALERT_KEY,
+      now: Date = new Date(),
+    ): Promise<void> {
+      await markSystemAlertNotifiedOp(db, key, now);
+    },
+
+    /** Owners and admins of every workspace (targets for worker alerts). */
+    async listWorkspaceAdminContacts(): Promise<WorkspaceAdminContact[]> {
+      const rows = await db
+        .select({
+          workspaceId: workspaces.id,
+          workspaceName: workspaces.name,
+          userId: users.id,
+          email: users.email,
+          name: users.name,
+          role: workspaceMembers.role,
+        })
+        .from(workspaceMembers)
+        .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+        .innerJoin(users, eq(workspaceMembers.userId, users.id))
+        .where(inArray(workspaceMembers.role, ["owner", "admin"]))
+        .orderBy(asc(workspaces.createdAt), asc(workspaceMembers.createdAt));
+      return rows;
     },
 
     // ---- misc ----

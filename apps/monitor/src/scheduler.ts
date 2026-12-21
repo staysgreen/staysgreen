@@ -13,7 +13,9 @@ import {
   pruneOldChecks,
   pruneOldMcpToolCalls,
   pruneRateLimitBuckets,
+  pruneOldWorkerHeartbeats,
   runHourlyRollup,
+  upsertWorkerHeartbeat,
   type Db,
 } from "@staysgreen/db";
 import pino from "pino";
@@ -108,6 +110,16 @@ export interface SchedulerOptions {
    * have no links, so sends are skipped. null/omitted = feature off.
    */
   subscribers?: { mailer: Mailer | null; publicUrlBase: string | null } | null;
+  /**
+   * Liveness heartbeat written to worker_heartbeats on startup and every scan
+   * tick (last-write-wins upsert keyed by workerId). Omitted disables writing.
+   */
+  heartbeat?: {
+    workerId: string;
+    startedAt?: Date;
+    version?: string | null;
+    region?: string | null;
+  } | null;
 }
 
 export function startScheduler(opts: SchedulerOptions): { stop(): void } {
@@ -130,8 +142,30 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       })
     : null;
   let running = false;
+  const heartbeatStartedAt = opts.heartbeat?.startedAt ?? new Date();
+
+  const writeHeartbeat = async (): Promise<void> => {
+    if (!opts.heartbeat) return;
+    try {
+      await upsertWorkerHeartbeat(opts.db, {
+        workerId: opts.heartbeat.workerId,
+        startedAt: heartbeatStartedAt,
+        lastSeenAt: new Date(),
+        version: opts.heartbeat.version ?? null,
+        region: opts.heartbeat.region ?? null,
+      });
+    } catch (err) {
+      logger.warn(
+        { workerId: opts.heartbeat.workerId, err: err instanceof Error ? err.message : String(err) },
+        "worker heartbeat write failed",
+      );
+    }
+  };
 
   const tick = async (): Promise<void> => {
+    // Heartbeat first (and even when a previous scan is still running) so
+    // liveness stays fresh while long check batches execute.
+    await writeHeartbeat();
     if (running) return; // previous scan still executing
     running = true;
     try {
@@ -284,6 +318,19 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
           24 * 60 * 60_000,
         )
       : null;
+  // Worker heartbeats are upserted per worker id; prune rows for workers that
+  // disappeared (e.g. recreated containers) so the table stays bounded.
+  const heartbeatPruneTimer = opts.heartbeat
+    ? setInterval(
+        () =>
+          void pruneOldWorkerHeartbeats(opts.db)
+            .then((deleted) => {
+              if (deleted > 0) logger.info({ deleted }, "old worker heartbeats pruned");
+            })
+            .catch((err) => logger.error({ err: String(err) }, "worker heartbeat pruning failed")),
+        24 * 60 * 60_000,
+      )
+    : null;
   // weekly digest scanner (workspace opt-in; a no-op without SMTP)
   const digestScheduler = opts.digest
     ? startDigestScheduler({ db: opts.db, mailer: opts.digest.mailer, hourUtc: opts.digest.hourUtc })
@@ -298,6 +345,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       if (rateLimitTimer) clearInterval(rateLimitTimer);
       if (auditTimer) clearInterval(auditTimer);
       if (mcpLogTimer) clearInterval(mcpLogTimer);
+      if (heartbeatPruneTimer) clearInterval(heartbeatPruneTimer);
       digestScheduler?.stop();
     },
   };

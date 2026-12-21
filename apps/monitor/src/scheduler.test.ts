@@ -16,6 +16,8 @@ vi.mock("@staysgreen/db", () => ({
   pruneOldAuthEvents: vi.fn().mockResolvedValue(1),
   pruneOldMcpToolCalls: vi.fn().mockResolvedValue(2),
   pruneRateLimitBuckets: vi.fn().mockResolvedValue(5),
+  pruneOldWorkerHeartbeats: vi.fn().mockResolvedValue(0),
+  upsertWorkerHeartbeat: vi.fn().mockResolvedValue(undefined),
   openIncident: vi.fn(),
   recordCheck: vi.fn(),
   resolveOpenIncidents: vi.fn(),
@@ -28,7 +30,9 @@ import {
   pruneOldAuditLogs,
   pruneOldAuthEvents,
   pruneOldMcpToolCalls,
+  pruneOldWorkerHeartbeats,
   pruneRateLimitBuckets,
+  upsertWorkerHeartbeat,
 } from "@staysgreen/db";
 import {
   DEFAULT_BATCH_SIZE,
@@ -158,5 +162,91 @@ describe("scheduler audit-log retention", () => {
     await vi.advanceTimersByTimeAsync(3 * DAY_MS);
     expect(pruneOldMcpToolCalls).not.toHaveBeenCalled();
     disabled.stop();
+  });
+});
+
+describe("scheduler worker heartbeat", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T10:00:00.000Z"));
+    vi.clearAllMocks();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const heartbeat = {
+    workerId: "worker-test-1",
+    startedAt: new Date("2026-12-01T09:59:00.000Z"),
+    version: "0.3.0",
+    region: "eu-west-1",
+  };
+
+  it("writes a heartbeat on start and on every scan tick", async () => {
+    const scheduler = startScheduler({ db, heartbeat });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalledTimes(1);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalledWith(db, {
+      workerId: "worker-test-1",
+      startedAt: heartbeat.startedAt,
+      lastSeenAt: new Date("2026-12-01T10:00:00.000Z"),
+      version: "0.3.0",
+      region: "eu-west-1",
+    });
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalledTimes(2);
+    expect(upsertWorkerHeartbeat).toHaveBeenLastCalledWith(db, {
+      workerId: "worker-test-1",
+      startedAt: heartbeat.startedAt,
+      lastSeenAt: new Date("2026-12-01T10:00:05.000Z"),
+      version: "0.3.0",
+      region: "eu-west-1",
+    });
+    scheduler.stop();
+  });
+
+  it("defaults startedAt to start-up time and metadata to null", async () => {
+    const scheduler = startScheduler({ db, heartbeat: { workerId: "minimal" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalledWith(db, {
+      workerId: "minimal",
+      startedAt: new Date("2026-12-01T10:00:00.000Z"),
+      lastSeenAt: new Date("2026-12-01T10:00:00.000Z"),
+      version: null,
+      region: null,
+    });
+    scheduler.stop();
+  });
+
+  it("does not write heartbeats when no heartbeat identity is configured", async () => {
+    const scheduler = startScheduler({ db });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(upsertWorkerHeartbeat).not.toHaveBeenCalled();
+    expect(pruneOldWorkerHeartbeats).not.toHaveBeenCalled();
+    scheduler.stop();
+  });
+
+  it("keeps running scans and heartbeats when one heartbeat write fails", async () => {
+    (upsertWorkerHeartbeat as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce(undefined);
+    const scheduler = startScheduler({ db, heartbeat });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimDueMonitors).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalledTimes(2);
+    scheduler.stop();
+  });
+
+  it("prunes old worker heartbeats daily and stops all timers on stop()", async () => {
+    const scheduler = startScheduler({ db, heartbeat });
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(pruneOldWorkerHeartbeats).toHaveBeenCalledWith(db);
+    expect(upsertWorkerHeartbeat).toHaveBeenCalled();
+
+    scheduler.stop();
+    vi.clearAllMocks();
+    await vi.advanceTimersByTimeAsync(3 * DAY_MS);
+    expect(upsertWorkerHeartbeat).not.toHaveBeenCalled();
+    expect(pruneOldWorkerHeartbeats).not.toHaveBeenCalled();
   });
 });

@@ -88,6 +88,7 @@ import { createMcpModule } from "./mcp/server";
 import { createAccountRoutes } from "./account-routes";
 import { createPublicAccountRoutes } from "./account-security-routes";
 import { sendVerificationEmail } from "./account-security";
+import { createSystemRoutes } from "./system-routes";
 import {
   createMaintenanceWindowSchema,
   createMonitorSchema,
@@ -196,6 +197,8 @@ export interface AppDeps {
   retentionPolicy?: RetentionPolicy | null;
   /** Fallback retention for workspaces without an explicit override (days). */
   retentionDefaultDays?: number;
+  /** No fresh worker heartbeat for longer than this → stale (WORKER_STALE_SECONDS, default 120). */
+  workerStaleSeconds?: number;
   /** MCP configuration; omitted/disabled keeps every MCP route absent (404). */
   mcpConfig?: McpConfig | null;
   /** Deployment extensions (empty for self-host; cloud injects its own). */
@@ -1044,6 +1047,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route("/v1/api-tokens", createApiTokenRoutes(repos));
 
   if (mcpModule) app.route("/v1/mcp", mcpModule.managementRoutes);
+
+  // Worker liveness / system health (sanitised status for all members,
+  // detailed diagnostics for workspace owners/admins).
+  app.route(
+    "/v1/system",
+    createSystemRoutes(repos, { staleThresholdSeconds: deps.workerStaleSeconds ?? 120 }),
+  );
 
   // ---- workspaces & invites ----
 

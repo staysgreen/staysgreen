@@ -14,6 +14,7 @@ import { loadEnv } from "./env";
 import { createR2Storage } from "./storage";
 import { loadAppExtensions } from "./extensions";
 import { createRepositories } from "./repositories";
+import { startSystemMonitor } from "./system-monitor";
 
 async function main(): Promise<void> {
   const env = loadEnv(process.env);
@@ -39,9 +40,10 @@ async function main(): Promise<void> {
   }
 
   const database: Database = { db, pool };
+  const repos = createRepositories(db);
   const extensions = await loadAppExtensions({
     db: database,
-    repos: createRepositories(db),
+    repos,
     env,
     logger,
   });
@@ -71,6 +73,7 @@ async function main(): Promise<void> {
 
   const app = createApp({
     db: database,
+    repos,
     jwtSecret: env.jwtSecret,
     redisPing,
     mailer,
@@ -80,6 +83,7 @@ async function main(): Promise<void> {
     oauth: env.oauth,
     statuspagePublicUrl: process.env.STATUSPAGE_PUBLIC_URL ?? null,
     retentionDefaultDays: env.retentionDefaultDays,
+    workerStaleSeconds: env.workerStaleSeconds,
     mcpConfig: env.mcp,
     extensions,
     rateLimit: env.rateLimit,
@@ -114,12 +118,32 @@ async function main(): Promise<void> {
     logger.warn("STATUSPAGE_PUBLIC_URL not set — status page feed/page links will be relative");
   }
 
+  // Meta-monitoring: detect a stale monitor worker, notify workspace
+  // owners/admins once per transition (in-app + e-mail if SMTP is configured),
+  // and notify recovery. State is persisted so restarts/instances don't storm.
+  const systemMonitor = startSystemMonitor({
+    repos,
+    mailer,
+    staleThresholdSeconds: env.workerStaleSeconds,
+    intervalMs: env.systemHealthIntervalSeconds * 1000,
+    dashboardUrl: env.oauth.dashboardUrl,
+    logger,
+  });
+  logger.info(
+    {
+      workerStaleSeconds: env.workerStaleSeconds,
+      systemHealthIntervalSeconds: env.systemHealthIntervalSeconds,
+    },
+    "worker health self-monitoring enabled",
+  );
+
   const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
     logger.info({ port: info.port }, "api listening");
   });
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, "shutting down");
+    systemMonitor.stop();
     server.close();
     if (redis) redis.disconnect();
     await pool.end();

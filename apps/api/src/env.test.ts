@@ -26,6 +26,32 @@ describe("loadEnv", () => {
     expect(env.trustProxyHops).toBe(1);
     expect(env.hstsMaxAgeSeconds).toBe(15_552_000);
     expect(env.hstsIncludeSubDomains).toBe(true);
+    expect(env.workerStaleSeconds).toBe(120);
+    expect(env.systemHealthIntervalSeconds).toBe(30);
+  });
+
+  it("reads WORKER_STALE_SECONDS and SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS with fallbacks", () => {
+    const custom = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      WORKER_STALE_SECONDS: "45",
+      SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS: "10",
+    });
+    expect(custom.workerStaleSeconds).toBe(45);
+    expect(custom.systemHealthIntervalSeconds).toBe(10);
+
+    for (const bad of ["0", "-1", "1.5", "nope", "999999"]) {
+      const env = loadEnv({ DATABASE_URL, JWT_SECRET, WORKER_STALE_SECONDS: bad });
+      expect(env.workerStaleSeconds).toBe(120);
+    }
+    for (const bad of ["0", "-5", "1.5", "nope", "99999"]) {
+      const env = loadEnv({
+        DATABASE_URL,
+        JWT_SECRET,
+        SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS: bad,
+      });
+      expect(env.systemHealthIntervalSeconds).toBe(30);
+    }
   });
 
   it("reads DB_POOL_MAX and rejects invalid values", () => {

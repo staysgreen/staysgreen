@@ -31,7 +31,7 @@ self-host-friendly deployment.
 | API docs | **Committed OpenAPI 3.1 + markdown guide** | `docs/openapi.json` is the authored spec, served publicly at `GET /openapi.json` (and `/v1/openapi.json`). `docs/API.md` covers the quickstart, scopes, curl examples, public/push endpoints and rate-limit notes. Both ship in the API image and the spec is unit-tested for structure/refs. |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
-| Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
+| Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. BullMQ repeatable jobs proved unreliable in development and were removed. |
 | Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
@@ -128,6 +128,29 @@ self-host-friendly deployment.
   `retention_days` override, falling back to `CHECKS_RETENTION_DAYS` (default
   14); audit events by `AUDIT_LOG_RETENTION_DAYS` (default 90; `0` disables
   pruning). Hourly rollups are kept separately.
+- **Worker liveness & self-monitoring:** the worker upserts one row per worker
+  in `worker_heartbeats` (`worker_id` primary key from `WORKER_ID` or
+  `<hostname>-<pid>`, `started_at`, `last_seen_at`, optional `version`/`region`)
+  on startup and every scheduler loop. Rows are updated in place (last write
+  wins) so the table is bounded by the worker count; rows not seen for 7 days
+  are pruned by daily worker housekeeping. The API evaluates liveness in a
+  background timer every `SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS` (default 30)
+  and exposes `GET /v1/system/status` (sanitised summary for any authenticated
+  workspace member, used by the dashboard banner) plus `GET /v1/system/health`
+  (full details for workspace owners/admins: worker list/ages, DB ping latency,
+  last check time, due/overdue monitor counts, persisted alert state). A worker
+  is stale when no heartbeat is newer than `WORKER_STALE_SECONDS` (default
+  120). Healthy↔stale transitions are persisted in the single-row
+  `system_alert_state` table with an atomic conditional `UPDATE`, so API
+  restarts and multiple API instances claim a transition exactly once. The
+  winner notifies workspace owners/admins in-app (`user_events`) and by e-mail
+  when SMTP is configured, with a recovery notification on stale→healthy. A
+  fresh install gets a one-threshold grace window (anchored at the state row's
+  `since`) before the first stale alert so the API does not page owners before
+  the monitor boots. Public `/health` stays minimal and `/ready` remains the
+  DB/Redis readiness probe. The dashboard renders a global stale/unavailable
+  banner on every authenticated page and a Settings → System health page with
+  worker cards and troubleshooting steps.
 
 ### Notifications
 

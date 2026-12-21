@@ -7,6 +7,7 @@ import pino from "pino";
 import { createEmailSender, loadEmailConfig } from "./notify-email";
 import { loadTelegramToken } from "./notify-telegram";
 import { loadSchedulerConfig, startScheduler } from "./scheduler";
+import { loadWorkerIdentity } from "./heartbeat";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
 
@@ -66,6 +67,7 @@ async function main(): Promise<void> {
     );
   }
 
+  const worker = loadWorkerIdentity(process.env);
   const scheduler = startScheduler({
     db,
     scanIntervalMs: schedulerConfig.scanIntervalMs,
@@ -78,12 +80,16 @@ async function main(): Promise<void> {
     telegramToken,
     digest: { mailer: digestMailer, hourUtc: digestHourUtc },
     subscribers: { mailer: digestMailer, publicUrlBase: statuspagePublicUrl },
+    heartbeat: worker,
   });
   logger.info(
     {
       scanIntervalMs: schedulerConfig.scanIntervalMs,
       batchSize: schedulerConfig.batchSize,
       dbPoolMax,
+      workerId: worker.workerId,
+      version: worker.version,
+      region: worker.region,
     },
     "monitor worker started (db-driven scheduler)",
   );

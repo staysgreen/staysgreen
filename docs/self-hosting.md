@@ -648,12 +648,16 @@ previous version) if `up -d` fails.
 ## 12. Scaling and tuning
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
-  monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated.
+  monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated. Each
+  replica writes its own heartbeat row; set a unique `WORKER_ID` if hostnames
+  are replicated.
 - **API:** stateless, with rate limits and login lockouts shared through
   PostgreSQL (`rate_limit_buckets`), so multiple API replicas enforce the same
-  budgets. The fronting reverse proxy should still apply a coarse flood limit.
-  Forward `X-Forwarded-For`/`X-Forwarded-Proto`/`Host` as described in section 3
-  so limits and HSTS/CSRF checks see the real client and scheme.
+  budgets. Worker self-monitoring transitions also use an atomic database
+  update, so multiple API replicas notify once per transition. The fronting
+  reverse proxy should still apply a coarse flood limit. Forward
+  `X-Forwarded-For`/`X-Forwarded-Proto`/`Host` as described in section 3 so
+  limits and HSTS/CSRF checks see the real client and scheme.
 - **Dashboard/statuspage:** stateless; scale behind the proxy.
 - **Scheduler:** `SCHEDULER_SCAN_INTERVAL_MS` (default 5000, range
   1000–60000) controls how often the worker polls for due checks;
@@ -683,6 +687,8 @@ previous version) if `up -d` fails.
 | Reset / verification link points to `localhost` | Set `DASHBOARD_URL` to the public dashboard URL and restart the API |
 | Custom domain 404 | TXT record verified; proxy forwards the Host to port 3002 |
 | Worker does not check | API healthy first; `docker compose -f docker-compose.prod.yml logs monitor`; monitor not paused |
+| Dashboard banner says worker is stale / System health shows no fresh heartbeat | `docker compose -f docker-compose.prod.yml logs monitor`; verify `DATABASE_URL`; recreate the worker with `docker compose -f docker-compose.prod.yml up -d monitor`; check `WORKER_STALE_SECONDS` |
+| No stale/recovery alerts | In-app bell still works without SMTP; check API logs; only workspace owners/admins are notified |
 | `JWT_SECRET is required` | Set it in `.env` and restart |
 | Backup/restore fails | `docker compose -f docker-compose.prod.yml ps`; run from the repo directory or pass `--compose-file`; see warnings above |
 | Frequent `429` / `Retry-After` | Check `RATE_LIMIT_*` / `LOGIN_*` env values and that the proxy forwards `X-Forwarded-For` (`TRUST_PROXY_HOPS` for CDN chains); `docker compose ... logs api` shows rate-limit warnings |
@@ -715,6 +721,11 @@ Common causes:
   is required for the worker.
 - **E-mail/Telegram warnings:** expected when `SMTP_HOST` / `TELEGRAM_BOT_TOKEN`
   are unset; they do not stop checks or incidents.
+- **Stale worker banner:** workers heartbeat on startup and every scheduler
+  loop. If no heartbeat is newer than `WORKER_STALE_SECONDS` (default 120), the
+  dashboard shows a red banner and **Settings → System health** lists the
+  workers and their last-seen ages. Check the logs and database connectivity,
+  then recreate the worker (a plain `restart` does not reload `.env` changes).
 
 ### SMTP is disabled or e-mail is skipped
 
@@ -781,3 +792,41 @@ will serve them:
 - If MCP is enabled: keep `MCP_PUBLIC_URL` on HTTPS, review issued tokens and
   connected OAuth apps in Settings, and use least-privilege scopes
 - Review [SECURITY.md](../SECURITY.md)
+
+## 15. Worker health & self-monitoring
+
+The monitor worker writes a heartbeat (`worker_heartbeats`) on startup and on
+every scheduler loop. The API checks liveness every
+`SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS` (default 30) and considers the
+monitoring pipeline stale when no worker heartbeat is newer than
+`WORKER_STALE_SECONDS` (default 120):
+
+```dotenv
+WORKER_STALE_SECONDS=120
+SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS=30
+# Optional heartbeat metadata. WORKER_ID defaults to <hostname>-<pid> and
+# version falls back to STAYSGREEN_VERSION.
+# WORKER_ID=monitor-1
+# WORKER_REGION=eu-west-1
+```
+
+- **Dashboard:** while a worker is stale, a red banner appears on every
+  authenticated page. **Settings → System health** (owners/admins) lists
+  workers with their id, last seen time, version/region and healthy/stale
+  status, plus database ping latency, last check time, due/overdue monitor
+  counts, the stale threshold and troubleshooting commands. Viewers and
+  members only receive the sanitised status summary from
+  `GET /v1/system/status`; full details require owner/admin access
+  (`GET /v1/system/health`).
+- **Alerts:** on the healthy→stale transition, workspace owners and admins get
+  an in-app notification and an e-mail when SMTP is configured. A recovery
+  notification follows when a heartbeat becomes fresh again. Transition state
+  is persisted in PostgreSQL (`system_alert_state`) with an atomic conditional
+  update, so API restarts and multiple API replicas notify once per transition
+  rather than on every check. Fresh installs get a grace window of one
+  `WORKER_STALE_SECONDS` before the first stale alert.
+- **Public probes:** `GET /health` stays minimal (the API process is up);
+  `GET /ready` checks PostgreSQL and optional Redis. Worker details are only
+  exposed through the authenticated system endpoints.
+- **Heartbeat storage:** one row per worker id is upserted in place; rows not
+  seen for 7 days are pruned by the worker's daily housekeeping.
