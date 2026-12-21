@@ -10,6 +10,8 @@ vi.mock("@staysgreen/db", () => ({
   claimDueMonitors: vi.fn().mockResolvedValue([]),
   claimLatePushMonitors: vi.fn().mockResolvedValue([]),
   isMonitorInMaintenance: vi.fn().mockResolvedValue(false),
+  listMonitorNotificationChannels: vi.fn().mockResolvedValue([]),
+  insertNotificationDelivery: vi.fn().mockResolvedValue("delivery-id"),
   runHourlyRollup: vi.fn().mockResolvedValue(0),
   pruneOldChecks: vi.fn().mockResolvedValue(0),
   pruneOldAuditLogs: vi.fn().mockResolvedValue(4),
@@ -18,11 +20,13 @@ vi.mock("@staysgreen/db", () => ({
   pruneRateLimitBuckets: vi.fn().mockResolvedValue(5),
   pruneOldWorkerHeartbeats: vi.fn().mockResolvedValue(0),
   upsertWorkerHeartbeat: vi.fn().mockResolvedValue(undefined),
+  pruneOldNotificationDeliveries: vi.fn().mockResolvedValue(3),
   openIncident: vi.fn(),
   recordCheck: vi.fn(),
   resolveOpenIncidents: vi.fn(),
   setMonitorCheckState: vi.fn(),
   setMonitorSslExpiry: vi.fn(),
+  insertUserEventsForWorkspace: vi.fn(),
 }));
 
 import {
@@ -30,6 +34,7 @@ import {
   pruneOldAuditLogs,
   pruneOldAuthEvents,
   pruneOldMcpToolCalls,
+  pruneOldNotificationDeliveries,
   pruneOldWorkerHeartbeats,
   pruneRateLimitBuckets,
   upsertWorkerHeartbeat,
@@ -162,6 +167,32 @@ describe("scheduler audit-log retention", () => {
     await vi.advanceTimersByTimeAsync(3 * DAY_MS);
     expect(pruneOldMcpToolCalls).not.toHaveBeenCalled();
     disabled.stop();
+  });
+
+  it("prunes old notification deliveries daily (default 30 days) and can be disabled", async () => {
+    const scheduler = startScheduler({ db });
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(pruneOldNotificationDeliveries).toHaveBeenCalledWith(db, 30);
+    scheduler.stop();
+    vi.clearAllMocks();
+    const custom = startScheduler({ db, notificationDeliveryRetentionDays: 7 });
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(pruneOldNotificationDeliveries).toHaveBeenCalledWith(db, 7);
+    custom.stop();
+    vi.clearAllMocks();
+    const disabled = startScheduler({ db, notificationDeliveryRetentionDays: 0 });
+    await vi.advanceTimersByTimeAsync(3 * DAY_MS);
+    expect(pruneOldNotificationDeliveries).not.toHaveBeenCalled();
+    disabled.stop();
+  });
+
+  it("survives notification delivery pruning failures", async () => {
+    (pruneOldNotificationDeliveries as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("db down"));
+    const scheduler = startScheduler({ db, notificationDeliveryRetentionDays: 14 });
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(pruneOldNotificationDeliveries).toHaveBeenCalledTimes(2);
+    scheduler.stop();
   });
 });
 

@@ -316,6 +316,8 @@ const ROUTE_RULES: RouteRule[] = [
   { method: "PATCH", pattern: /^\/v1\/notification-channels\/[^/]+$/, access: scopes("channels:write") },
   { method: "DELETE", pattern: /^\/v1\/notification-channels\/[^/]+$/, access: scopes("channels:write") },
   { method: "POST", pattern: /^\/v1\/notification-channels\/[^/]+\/test$/, access: scopes("channels:write") },
+  { method: "GET", pattern: /^\/v1\/notification-deliveries$/, access: scopes("channels:read") },
+  { method: "POST", pattern: /^\/v1\/notification-deliveries\/[^/]+\/retry$/, access: scopes("channels:write") },
 
   // status pages, domains, groups
   { method: "GET", pattern: /^\/v1\/status-pages$/, access: scopes("statuspages:read") },

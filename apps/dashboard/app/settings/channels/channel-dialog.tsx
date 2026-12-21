@@ -666,6 +666,7 @@ export function ChannelActions({ channel }: { channel: NotificationChannel }) {
     } finally {
       setTesting(false);
     }
+    router.refresh();
   }
 
   async function remove() {

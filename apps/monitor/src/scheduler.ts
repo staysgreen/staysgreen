@@ -6,18 +6,21 @@
 import {
   claimDueMonitors,
   claimLatePushMonitors,
+  insertNotificationDelivery,
   isMonitorInMaintenance,
   listMonitorNotificationChannels,
   pruneOldAuditLogs,
   pruneOldAuthEvents,
   pruneOldChecks,
   pruneOldMcpToolCalls,
-  pruneRateLimitBuckets,
+  pruneOldNotificationDeliveries,
   pruneOldWorkerHeartbeats,
+  pruneRateLimitBuckets,
   runHourlyRollup,
   upsertWorkerHeartbeat,
   type Db,
 } from "@staysgreen/db";
+import { createDeliveryRecorder, type DeliveryRecorder } from "@staysgreen/notifications";
 import pino from "pino";
 import type { Mailer } from "@staysgreen/mailer";
 import { runCheck } from "./check";
@@ -97,6 +100,10 @@ export interface SchedulerOptions {
   mcpLogRetentionDays?: number;
   /** Rate-limit bucket rows older than this are pruned hourly (hours). 0 disables. Default 24. */
   rateLimitRetentionHours?: number;
+  /** Notification delivery rows older than this are pruned daily (days). 0 disables. Default 30. */
+  notificationDeliveryRetentionDays?: number;
+  /** Injectable delivery-log recorder (tests); defaults to a DB-backed timed recorder. */
+  deliveryRecorder?: DeliveryRecorder | null;
   /** Sends incident e-mails when a monitor has notifyEmail set. */
   emailNotifier?: EmailSender | null;
   /** Sends Telegram messages when a monitor has telegramChatId set. */
@@ -129,9 +136,29 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
   const auditRetentionDays = opts.auditRetentionDays ?? 90;
   const mcpLogRetentionDays = opts.mcpLogRetentionDays ?? 90;
   const rateLimitRetentionHours = opts.rateLimitRetentionHours ?? 24;
+  const notificationDeliveryRetentionDays = opts.notificationDeliveryRetentionDays ?? 30;
   const telegramNotifier: TelegramSender | null = opts.telegramToken
     ? createTelegramSender(opts.telegramToken)
     : null;
+  const deliveryRecorder =
+    opts.deliveryRecorder ??
+    createDeliveryRecorder(
+      async (entry) => {
+        await insertNotificationDelivery(opts.db, entry);
+      },
+      {
+        onError: (err, entry) =>
+          logger.warn(
+            {
+              err: err instanceof Error ? err.message : String(err),
+              workspaceId: entry.workspaceId,
+              channelId: entry.channelId,
+              eventType: entry.eventType,
+            },
+            "notification delivery recording failed",
+          ),
+      },
+    );
   // One fan-out notifier shared by every check (injected into processCheck).
   const subscriberNotifier = opts.subscribers
     ? createSubscriberNotifier({
@@ -187,6 +214,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
                 channelLookup: (m) => listMonitorNotificationChannels(opts.db, m.id),
                 telegramNotifier,
                 subscriberNotifier,
+                deliveryRecorder,
                 logger,
               },
               monitor,
@@ -218,8 +246,10 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
                 db: opts.db,
                 emailNotifier: opts.emailNotifier ?? null,
                 maintenanceLookup: (m) => isMonitorInMaintenance(opts.db, m),
+                channelLookup: (m) => listMonitorNotificationChannels(opts.db, m.id),
                 telegramNotifier,
                 subscriberNotifier,
+                deliveryRecorder,
                 logger,
               },
               monitor,
@@ -331,6 +361,25 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
         24 * 60 * 60_000,
       )
     : null;
+  const notificationDeliveryTimer =
+    notificationDeliveryRetentionDays > 0
+      ? setInterval(
+          () =>
+            void pruneOldNotificationDeliveries(opts.db, notificationDeliveryRetentionDays)
+              .then((deleted) => {
+                if (deleted > 0) {
+                  logger.info(
+                    { deleted, retentionDays: notificationDeliveryRetentionDays },
+                    "old notification deliveries pruned",
+                  );
+                }
+              })
+              .catch((err) =>
+                logger.error({ err: String(err) }, "notification delivery pruning failed"),
+              ),
+          24 * 60 * 60_000,
+        )
+      : null;
   // weekly digest scanner (workspace opt-in; a no-op without SMTP)
   const digestScheduler = opts.digest
     ? startDigestScheduler({ db: opts.db, mailer: opts.digest.mailer, hourUtc: opts.digest.hourUtc })
@@ -346,6 +395,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       if (auditTimer) clearInterval(auditTimer);
       if (mcpLogTimer) clearInterval(mcpLogTimer);
       if (heartbeatPruneTimer) clearInterval(heartbeatPruneTimer);
+      if (notificationDeliveryTimer) clearInterval(notificationDeliveryTimer);
       digestScheduler?.stop();
     },
   };

@@ -709,6 +709,60 @@ export const updateNotificationChannelSchema = z
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
 
+// ---- notification deliveries ----
+
+export const notificationDeliveryEventSchema = z.enum([
+  "incident_opened",
+  "incident_resolved",
+  "test",
+]);
+export const notificationDeliveryStatusSchema = z.enum(["success", "failed"]);
+
+const optionalQueryString = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((value) => (value === "" || value === null ? undefined : value), schema.optional());
+
+/** GET /v1/notification-deliveries — filters + offset pagination. */
+export const listNotificationDeliveriesQuerySchema = z.object({
+  channelId: optionalQueryString(z.guid()),
+  monitorId: optionalQueryString(z.guid()),
+  incidentId: optionalQueryString(z.guid()),
+  status: optionalQueryString(notificationDeliveryStatusSchema),
+  event: optionalQueryString(notificationDeliveryEventSchema),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+  offset: z.coerce.number().int().min(0).max(100_000).optional().default(0),
+});
+
+/**
+ * Stored delivery payload snapshot validation (manual retry). Shape matches
+ * NotificationDeliveryPayload from @staysgreen/notifications; only the
+ * snapshot fields needed for retry are accepted.
+ */
+export const notificationDeliveryPayloadSchema = z.discriminatedUnion("kind", [
+  z.object({
+    version: z.literal(1),
+    kind: z.literal("test"),
+    event: z.literal("test"),
+    channelName: z.string().max(200).optional(),
+  }),
+  z.object({
+    version: z.literal(1),
+    kind: z.literal("incident"),
+    event: z.enum(["incident_opened", "incident_resolved"]),
+    monitor: z.object({
+      id: z.string().max(100),
+      name: z.string().max(200),
+      target: z.string().max(2000),
+      type: z.string().max(32),
+    }),
+    outcome: z.object({
+      responseTimeMs: z.number().nullable(),
+      error: z.string().max(500).nullable(),
+      kind: z.enum(["availability", "performance"]).optional(),
+    }),
+    link: z.string().max(1000).nullable().optional(),
+  }),
+]);
+
 // ---- maintenance windows ----
 
 /** ISO 8601 instant; stored as UTC timestamptz (timezone-free). */

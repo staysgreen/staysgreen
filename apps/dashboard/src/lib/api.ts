@@ -113,6 +113,48 @@ export interface NotificationChannel {
   monitorCount?: number;
 }
 
+export type NotificationDeliveryEvent = "incident_opened" | "incident_resolved" | "test";
+export type NotificationDeliveryStatus = "success" | "failed";
+
+/** Secret-free snapshot stored for delivery retries (see packages/notifications). */
+export interface NotificationDeliveryPayload {
+  version: number;
+  kind: "incident" | "test";
+  event: NotificationDeliveryEvent;
+  channelName?: string;
+  monitor?: { id: string; name: string; target: string; type: string };
+  outcome?: { responseTimeMs: number | null; error: string | null; kind?: "availability" | "performance" };
+  link?: string | null;
+}
+
+/** One recorded notification delivery (GET /v1/notification-deliveries). */
+export interface NotificationDelivery {
+  id: string;
+  workspaceId: string;
+  /** Snapshot id; null for legacy flat-field sends or deleted channels. */
+  channelId: string | null;
+  channelName: string;
+  channelType: NotificationChannel["type"];
+  monitorId: string | null;
+  incidentId: string | null;
+  eventType: NotificationDeliveryEvent;
+  status: NotificationDeliveryStatus;
+  httpStatus: number | null;
+  errorMessage: string | null;
+  attemptCount: number;
+  durationMs: number;
+  payload: NotificationDeliveryPayload;
+  retriedFromId: string | null;
+  createdAt: string;
+}
+
+export interface NotificationDeliveriesPage {
+  deliveries: NotificationDelivery[];
+  hasMore: boolean;
+  limit?: number;
+  offset?: number;
+}
+
 export interface Check {
   id: string;
   ok: boolean;

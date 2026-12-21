@@ -298,6 +298,16 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     setMonitorNotificationChannels: vi.fn().mockResolvedValue(undefined),
     listMonitorNotificationChannelIds: vi.fn().mockResolvedValue([]),
     listMonitorNotificationChannelMap: vi.fn().mockResolvedValue(new Map()),
+    // notification deliveries (visibility + manual retry)
+    insertNotificationDelivery: vi.fn().mockImplementation(async (values: Record<string, unknown>) => ({
+      id: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      retriedFromId: null,
+      createdAt: new Date(),
+      ...values,
+    })),
+    getNotificationDelivery: vi.fn().mockResolvedValue(null),
+    listNotificationDeliveries: vi.fn().mockResolvedValue({ deliveries: [], hasMore: false }),
+    hasRecentDeliveryRetry: vi.fn().mockResolvedValue(false),
     // push (heartbeat) monitors
     getMonitorByPushToken: vi.fn().mockResolvedValue(null),
     rotatePushToken: vi

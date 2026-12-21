@@ -274,6 +274,13 @@
       "when": 1797843028128,
       "tag": "0038_deep_princess_powerful",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797843769089,
+      "tag": "0039_smooth_invaders",
+      "breakpoints": true
     }
   ]
 }

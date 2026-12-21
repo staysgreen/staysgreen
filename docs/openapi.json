@@ -59,6 +59,10 @@
     },
     {
       "name": "Push heartbeats"
+    },
+    {
+      "name": "Notification deliveries",
+      "description": "Recorded notification channel deliveries and manual retries."
     }
   ],
   "paths": {
@@ -5677,6 +5681,283 @@
           }
         }
       }
+    },
+    "/v1/notification-deliveries": {
+      "get": {
+        "operationId": "listNotificationDeliveries",
+        "summary": "List notification delivery history",
+        "tags": [
+          "Notification deliveries"
+        ],
+        "description": "Workspace-scoped delivery log, newest first, with optional channel/monitor/incident/status/event filters and offset pagination. Readable by every workspace member including viewers.",
+        "security": [
+          {
+            "patBearer": []
+          },
+          {
+            "sessionJwt": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceIdHeader"
+          },
+          {
+            "name": "channelId",
+            "in": "query",
+            "required": false,
+            "description": "Filter by channel snapshot id (UUID).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "monitorId",
+            "in": "query",
+            "required": false,
+            "description": "Filter by monitor snapshot id (UUID).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "incidentId",
+            "in": "query",
+            "required": false,
+            "description": "Filter by incident snapshot id (UUID).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "success",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "incident_opened",
+                "incident_resolved",
+                "test"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delivery page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deliveries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NotificationDelivery"
+                      }
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "offset": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/notification-deliveries/{id}/retry": {
+      "post": {
+        "operationId": "retryNotificationDelivery",
+        "summary": "Retry a notification delivery",
+        "tags": [
+          "Notification deliveries"
+        ],
+        "description": "Re-sends via the original channel using the stored sanitized payload snapshot, records a new delivery row (retriedFromId) and audits the action. Requires a write-capable workspace role. A 30-second per-delivery cooldown returns 429 with Retry-After; a deleted original channel returns 409 channel_deleted.",
+        "security": [
+          {
+            "patBearer": []
+          },
+          {
+            "sessionJwt": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Delivery id (UUID).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/WorkspaceIdHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retry attempt recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "delivery": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/NotificationDelivery"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Original channel was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "const": "channel_deleted"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Stored payload snapshot is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "const": "invalid_payload"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Delivery was retried recently",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "const": "retry_rate_limited"
+                    },
+                    "retryAfterSeconds": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8302,6 +8583,106 @@
             "type": "string"
           },
           "lastPushedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NotificationDelivery": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channelId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "channelName": {
+            "type": "string"
+          },
+          "channelType": {
+            "type": "string",
+            "enum": [
+              "slack",
+              "telegram",
+              "email",
+              "webhook",
+              "discord",
+              "ntfy",
+              "gotify",
+              "teams",
+              "pagerduty"
+            ]
+          },
+          "monitorId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "incidentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "incident_opened",
+              "incident_resolved",
+              "test"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "failed"
+            ]
+          },
+          "httpStatus": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attemptCount": {
+            "type": "integer"
+          },
+          "durationMs": {
+            "type": "integer"
+          },
+          "payload": {
+            "type": "object",
+            "description": "Secret-free retryable payload snapshot.",
+            "additionalProperties": true
+          },
+          "retriedFromId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "createdAt": {
             "type": "string",
             "format": "date-time"
           }

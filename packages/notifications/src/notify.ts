@@ -15,7 +15,12 @@
  *   (including per-attempt timeouts and waits). `timeoutMs` caps each fetch.
  *
  * All entry points resolve boolean (fire-and-forget semantics — never throws).
+ * `deliverWithRetryDetailed` (and the optional `onResult` observer) reports
+ * the final status, attempt count, sanitized error excerpt and duration for
+ * delivery-log recording without changing delivery behavior.
  */
+import { sanitizeDeliveryError } from "./sanitize";
+
 export interface DeliveryOptions {
   /** Per-attempt timeout. Default 5000 ms. */
   timeoutMs?: number;
@@ -38,6 +43,24 @@ export interface DeliveryOptions {
    * overridden). Used e.g. by the HMAC-signed generic webhook channel.
    */
   headers?: Record<string, string>;
+  /**
+   * Observer invoked once with the final delivery report (after the retry, if
+   * any). Exceptions thrown by the observer are swallowed.
+   */
+  onResult?: (report: DeliveryAttemptReport) => void;
+}
+
+/** Final outcome of one logical delivery (including any retries). */
+export interface DeliveryAttemptReport {
+  ok: boolean;
+  /** HTTP status code of the final attempt; null for network/timeout errors. */
+  httpStatus: number | null;
+  /** Sanitized error excerpt; null on success. */
+  error: string | null;
+  /** Number of attempts made (1..maxAttempts; 0 if the time budget was already spent). */
+  attempts: number;
+  /** Total wall-clock duration of all attempts (including retry waits). */
+  durationMs: number;
 }
 
 /** Incident lifecycle events shared by every notification channel. */
@@ -124,6 +147,8 @@ interface AttemptResult {
   ok: boolean;
   retryable: boolean;
   retryAfterMs: number | null;
+  httpStatus: number | null;
+  error: string | null;
 }
 
 async function attemptFetch(
@@ -139,7 +164,7 @@ async function attemptFetch(
     if (res.ok) {
       // Free the underlying connection if the receiver sent a body we ignore.
       void res.body?.cancel().catch(() => undefined);
-      return { ok: true, retryable: false, retryAfterMs: null };
+      return { ok: true, retryable: false, retryAfterMs: null, httpStatus: res.status, error: null };
     }
     const retryAfterMs =
       res.status === 429 ? parseRetryAfterMs(res.headers.get("retry-after"), now()) : null;
@@ -148,10 +173,24 @@ async function attemptFetch(
       ok: false,
       retryable: isRetryableStatus(res.status),
       retryAfterMs,
+      httpStatus: res.status,
+      error: `HTTP ${res.status}`,
     };
-  } catch {
+  } catch (err) {
     // Network errors (DNS, connection refused, reset) and timeouts are transient.
-    return { ok: false, retryable: true, retryAfterMs: null };
+    const aborted = err instanceof Error && err.name === "AbortError";
+    const raw = aborted
+      ? "request timed out"
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    return {
+      ok: false,
+      retryable: true,
+      retryAfterMs: null,
+      httpStatus: null,
+      error: sanitizeDeliveryError(raw) ?? "delivery failed",
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -183,15 +222,11 @@ interface RawRequest {
   body: string;
 }
 
-/**
- * Bounded retry loop for an arbitrary POST body. Exposed for the text-body
- * ntfy sender; JSON senders use `deliverWithRetry`.
- */
-export async function deliverRequestWithRetry(
+async function deliverRequestDetailed(
   url: string,
   request: RawRequest,
   options: DeliveryOptions = {},
-): Promise<boolean> {
+): Promise<DeliveryAttemptReport> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const baseDelayMs = Math.max(0, options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS);
   const maxDelayMs = Math.max(0, options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS);
@@ -208,14 +243,34 @@ export async function deliverRequestWithRetry(
   };
 
   const startedAt = now();
+  let attempts = 0;
+  let last: AttemptResult | null = null;
+  const finalize = (ok: boolean): DeliveryAttemptReport => {
+    const report: DeliveryAttemptReport = {
+      ok,
+      httpStatus: last?.httpStatus ?? null,
+      error: ok ? null : (last?.error ?? "delivery failed"),
+      attempts,
+      durationMs: Math.max(0, now() - startedAt),
+    };
+    try {
+      options.onResult?.(report);
+    } catch {
+      // observer failures must never turn a successful send into a failure
+    }
+    return report;
+  };
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const elapsed = now() - startedAt;
     const remaining = maxTotalMs - elapsed;
-    if (remaining <= 0) return false;
+    if (remaining <= 0) return finalize(false);
     const attemptTimeout = Math.max(1, Math.min(timeoutMs, remaining));
+    attempts = attempt;
     const result = await attemptFetch(url, init, attemptTimeout, now);
-    if (result.ok) return true;
-    if (!result.retryable || attempt >= maxAttempts) return false;
+    last = result;
+    if (result.ok) return finalize(true);
+    if (!result.retryable || attempt >= maxAttempts) return finalize(false);
 
     // Honor Retry-After on 429 (clamped to maxRetryDelayMs so a misbehaving
     // receiver cannot stall the worker); otherwise exponential backoff+jitter.
@@ -223,23 +278,32 @@ export async function deliverRequestWithRetry(
     const requested = result.retryAfterMs ?? backoff;
     const delay = Math.min(requested, maxDelayMs);
     const elapsedAfter = now() - startedAt;
-    if (elapsedAfter + delay >= maxTotalMs) return false;
+    if (elapsedAfter + delay >= maxTotalMs) return finalize(false);
     if (delay > 0) await sleep(delay);
-    if (now() - startedAt >= maxTotalMs) return false;
+    if (now() - startedAt >= maxTotalMs) return finalize(false);
   }
-  return false;
+  return finalize(false);
 }
 
 /**
- * Delivers a JSON payload with exponential backoff + jitter (bounded by
- * `maxAttempts` / `maxTotalMs`). Returns true only if some attempt got 2xx.
+ * Bounded retry loop for an arbitrary POST body. Exposed for the text-body
+ * ntfy sender; JSON senders use `deliverWithRetry`.
  */
-export async function deliverWithRetry(
+export async function deliverRequestWithRetry(
+  url: string,
+  request: RawRequest,
+  options: DeliveryOptions = {},
+): Promise<boolean> {
+  return (await deliverRequestDetailed(url, request, options)).ok;
+}
+
+/** Returns the final delivery report (status, error excerpt, attempts, duration). */
+export async function deliverWithRetryDetailed(
   url: string,
   payload: Record<string, unknown>,
   options: DeliveryOptions = {},
-): Promise<boolean> {
-  return deliverRequestWithRetry(
+): Promise<DeliveryAttemptReport> {
+  return deliverRequestDetailed(
     url,
     {
       method: "POST",
@@ -251,6 +315,18 @@ export async function deliverWithRetry(
 }
 
 /**
+ * Delivers a JSON payload with exponential backoff + jitter (bounded by
+ * `maxAttempts` / `maxTotalMs`). Returns true only if some attempt got 2xx.
+ */
+export async function deliverWithRetry(
+  url: string,
+  payload: Record<string, unknown>,
+  options: DeliveryOptions = {},
+): Promise<boolean> {
+  return (await deliverWithRetryDetailed(url, payload, options)).ok;
+}
+
+/**
  * Delivers a plain-text body (used by ntfy, which posts a text message to
  * `{server}/{topic}`) with the same retry policy as JSON deliveries.
  */
@@ -259,13 +335,15 @@ export async function deliverTextWithRetry(
   body: string,
   options: DeliveryOptions = {},
 ): Promise<boolean> {
-  return deliverRequestWithRetry(
-    url,
-    {
-      method: "POST",
-      headers: { "content-type": "text/plain; charset=utf-8" },
-      body,
-    },
-    options,
-  );
+  return (
+    await deliverRequestDetailed(
+      url,
+      {
+        method: "POST",
+        headers: { "content-type": "text/plain; charset=utf-8" },
+        body,
+      },
+      options,
+    )
+  ).ok;
 }

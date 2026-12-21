@@ -52,6 +52,7 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - HMAC-SHA256 signed webhooks (`X-Monitoring-Signature`)
 - Bounded exponential-backoff retries with jitter, 429 `Retry-After` handling and no retry on permanent 4xx
 - Secret fields redacted from API responses, MCP output and audit logs
+- Delivery history with sanitized errors, HTTP status/duration and manual retry
 - Weekly digest e-mails
 
 **Public status pages**

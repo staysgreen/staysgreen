@@ -421,6 +421,14 @@ describe("API token route scope map", () => {
       kind: "scopes",
       scopes: ["channels:write"],
     });
+    expect(apiTokenRouteAccess("GET", "/v1/notification-deliveries")).toEqual({
+      kind: "scopes",
+      scopes: ["channels:read"],
+    });
+    expect(apiTokenRouteAccess("POST", `/v1/notification-deliveries/${MONITOR_ID}/retry`)).toEqual({
+      kind: "scopes",
+      scopes: ["channels:write"],
+    });
     expect(apiTokenRouteAccess("GET", `/v1/workspaces/${WS_ID}/audit-logs`)).toEqual({
       kind: "scopes",
       scopes: ["audit:read"],

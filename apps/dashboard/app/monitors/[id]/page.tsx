@@ -7,11 +7,13 @@ import {
   type Monitor,
   type MonitorUptime,
   type NotificationChannel,
+  type NotificationDeliveriesPage,
   type UptimeBucket,
   type UptimeWindows,
 } from "@/lib/api";
 import MonitorActions from "@/components/monitor-actions";
 import IncidentsTable from "@/components/incidents-table";
+import NotificationDeliveries from "@/components/notification-deliveries";
 import { SslBadge } from "@/components/ssl-badge";
 import PushMonitorPanel from "@/components/push-monitor-panel";
 import ResponseTimePanel from "@/components/response-time-panel";
@@ -114,12 +116,14 @@ async function MonitorDetailContent({
     typeof sp.window === "string" ? sp.window : undefined,
   );
 
-  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes] = await Promise.all([
+  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes, deliveriesRes, meRes] = await Promise.all([
     apiFetch(`/v1/monitors/${id}`),
     apiFetch(`/v1/monitors/${id}/checks?limit=60`),
     apiFetch(`/v1/monitors/${id}/incidents?limit=10`),
     apiFetch(`/v1/monitors/${id}/uptime?window=${window}`),
     apiFetch(`/v1/notification-channels`),
+    apiFetch(`/v1/notification-deliveries?monitorId=${id}&limit=5`),
+    apiFetch("/v1/auth/me"),
   ]);
 
   if (monitorRes.status === 401) {
@@ -164,6 +168,11 @@ async function MonitorDetailContent({
   )
     .filter((ch) => (monitor.notificationChannelIds ?? []).includes(ch.id))
     .map((ch) => ch.name);
+  const deliveriesPage = deliveriesRes.ok
+    ? ((await deliveriesRes.json()) as NotificationDeliveriesPage)
+    : null;
+  const me = meRes.ok ? ((await meRes.json()) as { role?: string }) : null;
+  const canRetryDeliveries = Boolean(me?.role && me.role !== "viewer");
 
   const total = checks.length;
   const okCount = checks.filter((c) => c.ok).length;
@@ -420,6 +429,30 @@ async function MonitorDetailContent({
               </TableBody>
             </Table>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Notification deliveries */}
+      <Card className="mb-4 py-0">
+        <CardHeader className="border-b border-border py-3">
+          <CardTitle className="text-[13px] font-medium">Notification deliveries</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <NotificationDeliveries
+            initialDeliveries={deliveriesPage?.deliveries ?? []}
+            initialHasMore={deliveriesPage?.hasMore ?? false}
+            initialError={
+              deliveriesRes.ok
+                ? null
+                : `The API returned ${deliveriesRes.status} while loading deliveries.`
+            }
+            canRetry={canRetryDeliveries}
+            compact
+            limit={5}
+            viewAllHref={`/settings/deliveries?monitorId=${monitor.id}`}
+            emptyTitle="No notifications yet"
+            emptyDescription="Incident notifications for this monitor will appear here after the next state change."
+          />
         </CardContent>
       </Card>
 
