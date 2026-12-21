@@ -1510,6 +1510,8 @@ export function createRepositories(db: Database["db"]) {
       slug: string;
       name: string;
       autoAnnounceMaintenance?: boolean;
+      theme?: string;
+      themeMode?: string;
     }): Promise<StatusPage> {
       const rows = await db.insert(statusPages).values(values).returning();
       return rows[0]!;
@@ -1523,7 +1525,7 @@ export function createRepositories(db: Database["db"]) {
       return rows.length > 0;
     },
 
-    /** Patches branding fields (name, colors, logoUrl, announcement, upcoming toggle). Null clears a color/logo/announcement. */
+    /** Patches branding fields (name, colors, logoUrl, announcement, upcoming toggle, theme). Null clears a color/logo/announcement. */
     async updateStatusPage(
       id: string,
       workspaceId: string,
@@ -1535,6 +1537,8 @@ export function createRepositories(db: Database["db"]) {
         announcement?: string | null;
         showUpcomingMaintenance?: boolean;
         autoAnnounceMaintenance?: boolean;
+        theme?: string;
+        themeMode?: string;
       },
     ): Promise<StatusPage | null> {
       const rows = await db
@@ -2412,6 +2416,8 @@ export function createRepositories(db: Database["db"]) {
             announcement: page.values.announcement,
             showUpcomingMaintenance: page.values.showUpcomingMaintenance,
             autoAnnounceMaintenance: page.values.autoAnnounceMaintenance,
+            theme: page.values.theme,
+            themeMode: page.values.themeMode,
           };
           let pageId = page.existingId;
           if (pageId) {

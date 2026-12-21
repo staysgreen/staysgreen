@@ -1,5 +1,7 @@
 /* Design system tokens, base styles and utilities live in @staysgreen/ui. */
 @import "@staysgreen/ui/globals.css";
+/* Shared public status page themes (also rendered live in the designer preview). */
+@import "@staysgreen/status-page-themes/themes.css";
 
 /* Safe Markdown preview (dedicated incident postmortem editor). */
 .md-preview {

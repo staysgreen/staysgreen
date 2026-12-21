@@ -1,643 +1,319 @@
-/* Live designer preview — mirrors apps/statuspage/app/status.css so the
-   preview looks exactly like the published page. `sp-` prefix keeps it
-   namespace-safe next to the dashboard's own styles. */
+/* Live designer chrome. The status page themes themselves live in
+   @staysgreen/status-page-themes/themes.css and are shared verbatim with the
+   public statuspage app; this file only styles editor-only affordances. */
 
-/* Branding theme vars — overridden inline by designer state.
-   Unset bg falls back to white: the public statuspage's own body is white,
-   so the preview must stay a faithful light canvas even in dark dashboard
-   mode (WYSIWYG of the published page). */
-.sp-container {
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 40px 16px 80px;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #1a2233;
-  background: var(--sp-bg, #ffffff);
-  min-height: 100vh;
-  box-sizing: border-box;
+.spt-embed {
+  overflow: visible;
 }
 
-/* Embedded in the designer frame: no full-height, tighter padding */
-.sp-embed .sp-container {
+.spt-embed .spt-root {
   min-height: 0;
-  padding: 32px 28px 48px;
 }
 
-.sp-header {
-  margin-bottom: 28px;
+.spt-thumb .spt-root {
+  min-height: 0;
 }
 
-/* ---- inline header editing (designer preview only) ---- */
-
-.sp-logo-zone {
+.spt-editable .spt-monitor,
+.spt-editable .spt-group-root {
   position: relative;
-  display: flex;
+}
+
+.spt-editable .spt-monitor[draggable="true"] {
+  cursor: grab;
+}
+.spt-editable .spt-monitor[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+/* ---- inline logo editing ---- */
+
+.spt-editor-logo-zone {
+  position: relative;
+  display: inline-flex;
   align-items: flex-start;
-  margin-bottom: 10px;
+  max-width: 100%;
 }
 
-.sp-logo-zone .sp-logo {
-  /* Let the logo size naturally like on the live page. Shrink-wrapping the zone
-     with fit-content collapses viewBox-only SVGs to 0×0. */
-  flex: 0 0 auto;
-  margin-bottom: 0;
-}
-
-/* Dashed upload affordance when no logo is set */
-.sp-logo-add {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 18px;
-  border: 1.5px dashed #c6cdd9;
-  border-radius: 10px;
-  background: transparent;
-  color: #7a8496;
-  font: inherit;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    color 0.15s,
-    border-color 0.15s,
-    background 0.15s;
-}
-
-.sp-logo-add:hover {
-  color: var(--sp-accent, #1db584);
-  border-color: var(--sp-accent, #1db584);
-  background: color-mix(in srgb, var(--sp-accent, #1db584) 4%, transparent);
-}
-
-/* Replace/remove buttons floating over an existing logo */
-.sp-logo-tools {
-  /* Stay in the flex flow after the logo and pull back over its top-right
-     corner (two 26px buttons + 4px gap + 6px inset). */
-  position: relative;
-  z-index: 1;
+.spt-editor-logo-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
   display: flex;
   gap: 4px;
-  margin: 6px 0 0 -62px;
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity 0.15s ease;
 }
 
-.sp-logo-zone:hover .sp-logo-tools {
+.spt-editor-logo-zone:hover .spt-editor-logo-tools,
+.spt-editor-logo-zone:focus-within .spt-editor-logo-tools {
   opacity: 1;
 }
 
-.sp-logo-tool {
+.spt-editor-logo-tool {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--spt-border, #e3e8f0);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #5b6473;
+  background: color-mix(in srgb, var(--spt-surface, #ffffff) 92%, transparent);
+  color: var(--spt-text, #1a2233);
   cursor: pointer;
-  transition:
-    color 0.15s,
-    border-color 0.15s,
-    background 0.15s;
+  backdrop-filter: blur(4px);
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.sp-logo-tool:hover {
-  color: #1a2233;
+.spt-editor-logo-tool:hover {
+  border-color: var(--spt-border-strong, #c6cdd9);
 }
 
-.sp-logo-tool-danger:hover {
+.spt-editor-logo-tool-danger:hover {
   color: #a52a1d;
   border-color: #f3c2bd;
   background: #fdeaea;
 }
 
-/* Click-to-edit page title */
-.sp-title-input {
-  display: block;
-  width: 100%;
-  font: inherit;
-  font-size: 1.35rem;
-  font-weight: 600;
-  color: #1a2233;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 3px 8px;
-  margin: 0 0 14px -8px;
-  outline: none;
-  transition: border-color 0.15s;
-}
-
-.sp-title-input:hover {
-  border-color: #e3e8f0;
-}
-
-.sp-title-input:focus {
-  border-color: var(--sp-accent, #1db584);
-}
-
-.sp-title-input::placeholder {
-  color: #9aa3b2;
-  font-weight: 400;
-}
-
-.sp-logo {
-  display: block;
-  max-height: 64px;
-  max-width: 240px;
-  object-fit: contain;
-  margin-bottom: 10px;
-}
-
-.sp-title {
-  font-size: 1.35rem;
-  margin: 0 0 14px;
-}
-
-.sp-banner {
-  padding: 14px 20px;
-  border-radius: 10px;
-  font-weight: 600;
-  margin-bottom: 16px;
-}
-
-.sp-banner-ok {
-  background: #e7f8ee;
-  color: #157a43;
-  border: 1px solid #bcead0;
-}
-
-.sp-banner-down {
-  background: #fdeaea;
-  color: #a52a1d;
-  border: 1px solid #f3c2bd;
-}
-
-.sp-banner-degraded {
-  background: #fff7e6;
-  color: #92400e;
-  border: 1px solid #f5d08a;
-}
-
-.sp-banner-maintenance {
-  background: #eef2ff;
-  color: #3b4fc0;
-  border: 1px solid #ccd6f6;
-}
-
-/* Announcement banner (distinct info style — teal, normal weight). */
-.sp-banner-info {
-  background: #eefbfd;
-  color: #0f766e;
-  border: 1px solid #b8e7e2;
-  font-weight: 500;
-}
-
-.sp-upcoming .sp-window-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.sp-upcoming .sp-window {
-  border: 1px solid #e3e8f0;
-  border-radius: 10px;
-  padding: 12px 16px;
-  margin-bottom: 8px;
-  background: #fff;
-}
-
-.sp-chip {
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--sp-accent, #1db584);
-  border: 1px solid var(--sp-accent, #1db584);
-  background: transparent;
-}
-
-.sp-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.sp-row {
-  position: relative;
-  border: 1px solid #e3e8f0;
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin-bottom: 10px;
-  background: #fff;
-}
-
-.sp-row-top {
-  display: flex;
+.spt-editor-logo-add {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-}
-
-.sp-name {
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1.5px dashed var(--spt-border-strong, #c6cdd9);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--spt-muted, #7a8496);
+  font: inherit;
+  font-size: 0.84rem;
   font-weight: 600;
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-/* optional per-page monitor description override */
-.sp-desc {
-  margin: 6px 0 0;
-  font-size: 0.85rem;
-  line-height: 1.45;
-  color: #5b6473;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
+.spt-editor-logo-add:hover {
+  color: var(--spt-accent, #1db584);
+  border-color: var(--spt-accent, #1db584);
+  background: color-mix(in srgb, var(--spt-accent, #1db584) 5%, transparent);
 }
 
-.sp-badge {
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  color: #fff;
-}
+/* ---- monitor row affordances ---- */
 
-.sp-badge.sp-ok {
-  background: var(--sp-accent, #1db584);
-}
-
-.sp-badge.sp-down {
-  background: #e5484d;
-}
-
-.sp-badge.sp-other {
-  background: #94a3b8;
-}
-
-.sp-badge.sp-maintenance {
-  background: #6478f0;
-}
-
-.sp-badge.sp-partial {
-  background: #b45309;
-}
-
-.sp-uptime {
-  color: #5b6473;
-  font-size: 0.85rem;
-}
-
-.sp-bars {
-  display: flex;
-  gap: 2px;
-  margin-top: 10px;
-  height: 26px;
-}
-
-.sp-bar {
-  flex: 1;
-  border-radius: 2px;
-  min-width: 4px;
-}
-
-.sp-bar.sp-ok {
-  background: var(--sp-accent, #1db584);
-}
-
-.sp-bar.sp-fail {
-  background: #e5484d;
-}
-
-.sp-bar.sp-degraded {
-  background: #d97706;
-}
-
-.sp-bar.sp-none {
-  background: #e3e8f0;
-}
-
-.sp-last {
-  margin-top: 6px;
-  font-size: 0.78rem;
-}
-
-.sp-muted {
-  color: #7a8496;
-  font-size: 0.85rem;
-}
-
-/* ---- interactive rows (designer preview only) ---- */
-
-/* Dashed "add monitors" affordance shown above the monitor list */
-.sp-add {
+.spt-editor-grip,
+.spt-editor-group-grip {
+  position: absolute;
+  top: 16px;
+  left: -20px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 100%;
-  padding: 12px;
-  margin-bottom: 10px;
-  border: 1.5px dashed #c6cdd9;
-  border-radius: 10px;
-  background: transparent;
-  color: #7a8496;
-  font: inherit;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    color 0.15s,
-    border-color 0.15s,
-    background 0.15s;
-}
-
-.sp-add:hover {
-  color: var(--sp-accent, #1db584);
-  border-color: var(--sp-accent, #1db584);
-  background: color-mix(in srgb, var(--sp-accent, #1db584) 4%, transparent);
-}
-
-.sp-row-int {
-  position: relative;
-  cursor: grab;
-}
-
-.sp-row-int:active {
-  cursor: grabbing;
-}
-
-.sp-grip {
-  position: absolute;
-  left: -22px;
-  top: 16px;
-  color: #7a8496;
+  color: var(--spt-muted, #7a8496);
   opacity: 0;
-  transition: opacity 0.15s;
   pointer-events: none;
   cursor: grab;
+  transition: opacity 0.15s ease;
+  z-index: 2;
 }
 
-.sp-row-int:hover .sp-grip {
+.spt-editor-group-grip {
+  top: 20px;
+}
+
+.spt-monitor:hover > .spt-editor-grip,
+.spt-monitor:focus-within > .spt-editor-grip,
+.spt-group-root:hover .spt-editor-group-grip,
+.spt-group-root:focus-within .spt-editor-group-grip {
   opacity: 1;
   pointer-events: auto;
 }
 
-/* grips of rows nested in a group line up with the group's own grip */
-.sp-group-list .sp-grip {
-  left: -35px;
-}
-
-.sp-remove {
+.spt-editor-remove {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: -8px;
+  right: -8px;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
   padding: 0;
-  border: none;
-  background: transparent;
-  color: #7a8496;
-  border-radius: 6px;
+  border: 1px solid var(--spt-border, #e3e8f0);
+  border-radius: 999px;
+  background: var(--spt-surface, #ffffff);
+  color: var(--spt-muted, #7a8496);
   cursor: pointer;
   opacity: 0;
-  transition:
-    opacity 0.15s,
-    background 0.15s,
-    color 0.15s;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
-.sp-remove:hover {
+.spt-monitor:hover > .spt-editor-remove,
+.spt-monitor:focus-within > .spt-editor-remove {
+  opacity: 1;
+}
+
+.spt-editor-remove:hover {
   background: #fdeaea;
+  border-color: #f3c2bd;
   color: #a52a1d;
 }
 
-.sp-row-int:hover .sp-remove {
-  opacity: 1;
+@media (hover: none) {
+  .spt-editor-remove {
+    opacity: 0.7;
+  }
+  .spt-editor-grip,
+  .spt-editor-group-grip {
+    opacity: 0.6;
+    pointer-events: auto;
+  }
 }
 
-/* ---- component groups (mirrors apps/statuspage status.css) ---- */
+/* ---- group editing ---- */
 
-.sp-group {
-  position: relative;
-  border: 1px solid #e3e8f0;
-  border-radius: 12px;
-  padding: 12px 12px 4px;
-  margin-bottom: 12px;
-  background: #f7f9fc;
-  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+.spt-editor-group-title {
+  cursor: default;
 }
 
-.sp-group.sp-group-drop {
-  border-color: var(--sp-accent, #1db584);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-accent, #1db584) 14%, transparent);
-  background: color-mix(in srgb, var(--sp-accent, #1db584) 5%, #f7f9fc);
-}
-
-.sp-group-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 2px 4px 10px;
-  user-select: none;
-}
-
-.sp-group-head[draggable="true"] {
-  cursor: grab;
-}
-
-.sp-group-head[draggable="true"]:active {
-  cursor: grabbing;
-}
-
-.sp-group-name {
-  font-weight: 700;
-  font-size: 0.95rem;
+.spt-editor-group-input {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* same gutter handle as monitor rows: drag it, or drag the header */
-.sp-group-grip {
-  position: absolute;
-  left: -22px;
-  top: 20px;
-  display: flex;
-  align-items: center;
-  color: #7a8496;
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
-  cursor: grab;
-}
-
-.sp-group:hover .sp-group-grip {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* inline group rename (edit mode) */
-.sp-group-input {
-  flex: 1;
-  min-width: 0;
-  padding: 1px 5px;
-  margin-left: -5px;
-  border: 1px solid transparent;
+  padding: 0 4px;
+  margin: 0;
+  border: 1px solid var(--spt-border-strong, #c6cdd9);
   border-radius: 6px;
-  background: transparent;
+  background: var(--spt-surface, #ffffff);
   color: inherit;
   font: inherit;
-  font-weight: 700;
-  font-size: 0.95rem;
+  letter-spacing: inherit;
   outline: none;
   cursor: text;
-  transition: border-color 0.15s, background-color 0.15s;
 }
 
-.sp-group-input:hover {
-  border-color: #e3e8f0;
+.spt-editor-group-input:focus {
+  border-color: var(--spt-accent, #1db584);
 }
 
-.sp-group-input:focus {
-  border-color: #c6cdd9;
-  background: #fff;
-}
-
-.sp-group-del {
+.spt-editor-group-del {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 22px;
   height: 22px;
   padding: 0;
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #7a8496;
+  color: var(--spt-muted, #7a8496);
   cursor: pointer;
-  opacity: 0.5;
-  transition: opacity 0.15s, background-color 0.15s, color 0.15s;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
-.sp-group:hover .sp-group-del,
-.sp-group-del:focus-visible {
+.spt-group-root:hover .spt-editor-group-del,
+.spt-editor-group-del:focus-visible {
   opacity: 1;
 }
 
-.sp-group-del:hover {
+.spt-editor-group-del:hover {
   background: #fdeaea;
   color: #a52a1d;
 }
 
-.sp-group-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.sp-group-empty {
-  margin: 0 0 8px;
-  padding: 14px;
-  border: 1.5px dashed #c6cdd9;
-  border-radius: 8px;
+.spt-editor-group-empty {
+  margin: 0 0 10px;
+  padding: 13px;
+  border: 1.5px dashed var(--spt-border-strong, #c6cdd9);
+  border-radius: 10px;
   text-align: center;
-  color: #7a8496;
+  color: var(--spt-muted, #7a8496);
   font-size: 0.8rem;
 }
 
-/* insertion slot between top-level items, shown while dragging */
-.sp-slot {
-  position: relative;
-  z-index: 2;
-  height: 10px;
-  margin: -5px 0;
-  border-radius: 6px;
-  transition: background-color 0.12s, box-shadow 0.12s;
+.spt-group-root[data-spt-drop="true"] {
+  border-color: var(--spt-accent, #1db584) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--spt-accent, #1db584) 16%, transparent);
 }
 
-.sp-slot-active {
-  background: color-mix(in srgb, var(--sp-accent, #1db584) 18%, transparent);
-  box-shadow: inset 0 0 0 1.5px var(--sp-accent, #1db584);
+/* ---- add monitors / add group controls ---- */
+
+.spt-editor-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 11px;
+  margin: 2px 0 12px;
+  border: 1.5px dashed var(--spt-border-strong, #c6cdd9);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--spt-muted, #7a8496);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.sp-badge.sp-degraded {
-  background: #b45309;
+.spt-editor-add:hover {
+  color: var(--spt-accent, #1db584);
+  border-color: var(--spt-accent, #1db584);
+  background: color-mix(in srgb, var(--spt-accent, #1db584) 5%, transparent);
 }
 
-/* add-group control, inline at the end of the preview list */
-.sp-add-group {
-  margin: 2px 0 10px;
+.spt-editor-add-group {
+  margin-top: 2px;
 }
 
-.sp-group-add-form {
+.spt-editor-group-add-form {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin: 2px 0 12px;
 }
 
-.sp-group-add-form input {
+.spt-editor-group-add-form input {
   flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid #e3e8f0;
+  min-width: 120px;
+  padding: 9px 12px;
+  border: 1px solid var(--spt-border-strong, #c6cdd9);
   border-radius: 8px;
-  background: #fff;
-  color: #1a2233;
+  background: var(--spt-surface, #ffffff);
+  color: var(--spt-text, #1a2233);
   font: inherit;
+  font-size: 0.84rem;
   outline: none;
 }
 
-.sp-group-add-form input:focus {
-  border-color: #c6cdd9;
+.spt-editor-group-add-form input:focus {
+  border-color: var(--spt-accent, #1db584);
 }
 
-.sp-group-add-form button {
-  padding: 10px 12px;
-  border: 1px solid #e3e8f0;
+.spt-editor-group-add-form button {
+  padding: 9px 12px;
+  border: 1px solid var(--spt-border, #e3e8f0);
   border-radius: 8px;
-  background: #fff;
-  color: #3a4356;
+  background: var(--spt-surface, #ffffff);
+  color: var(--spt-text, #1a2233);
   font: inherit;
+  font-size: 0.84rem;
   cursor: pointer;
 }
 
-.sp-group-add-form .sp-group-add-primary {
-  border-color: var(--sp-accent, #1db584);
-  background: var(--sp-accent, #1db584);
-  color: #fff;
+.spt-editor-group-add-form .spt-editor-group-add-primary {
+  border-color: var(--spt-accent, #1db584);
+  background: var(--spt-accent, #1db584);
+  color: var(--spt-accent-ink, #ffffff);
   font-weight: 600;
 }
 
-.sp-group-add-form button:disabled {
+.spt-editor-group-add-form button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-/* narrow screens: name owns the first line, badge + uptime share the second */
-@media (max-width: 480px) {
-  .sp-row-top {
-    flex-wrap: wrap;
-    row-gap: 6px;
-  }
-
-  .sp-name {
-    flex: 1 1 100%;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .sp-uptime {
-    flex: 1 1 auto;
-  }
 }

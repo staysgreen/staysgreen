@@ -137,6 +137,8 @@ function makePage(overrides: Record<string, unknown> = {}): StatusPage {
     announcement: "All systems operational",
     showUpcomingMaintenance: true,
     autoAnnounceMaintenance: true,
+    theme: "classic",
+    themeMode: "system",
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   } as StatusPage;
@@ -1233,6 +1235,57 @@ describe("workspace config — new monitor types (grpc, websocket, whois, smtp)"
   });
 });
 
+
+describe("workspace config — status page theme preferences", () => {
+  it("exports theme/themeMode, defaults missing fields and plans theme updates", () => {
+    const source = makeSource();
+    source.statusPages[0]!.page = makePage({ theme: "terminal", themeMode: "dark" });
+    const payload = buildWorkspaceConfig(source, { includeSecrets: true });
+    expect(payload.statusPages[0]).toMatchObject({ theme: "terminal", themeMode: "dark" });
+
+    // Older v1 documents without theme fields default to classic/system.
+    const legacyPage = { ...payload.statusPages[0]! } as Record<string, unknown>;
+    delete legacyPage.theme;
+    delete legacyPage.themeMode;
+    const legacyParsed = parseWorkspaceConfig({ ...payload, statusPages: [legacyPage] });
+    expect(legacyParsed.success).toBe(true);
+    if (!legacyParsed.success) return;
+    expect(legacyParsed.data.statusPages[0]).toMatchObject({ theme: "classic", themeMode: "system" });
+
+    // Invalid theme ids are rejected.
+    expect(parseWorkspaceConfig({
+      ...payload,
+      statusPages: [{ ...payload.statusPages[0]!, theme: "neon" }],
+    }).success).toBe(false);
+
+    const created = planWorkspaceConfigImport(payload, emptyContext());
+    expect(created.ok).toBe(true);
+    expect(created.apply.statusPages[0]!.values).toMatchObject({
+      theme: "terminal",
+      themeMode: "dark",
+    });
+
+    // Existing page with different theme/mode is updated; matching page is skipped.
+    const existing = contextFromSource(source);
+    existing.statusPages = [
+      { ...existing.statusPages[0]!, page: makePage({ theme: "classic", themeMode: "system" }) },
+    ];
+    expect(planWorkspaceConfigImport(payload, existing).summary.statusPages).toEqual({
+      created: 0,
+      updated: 1,
+      skipped: 0,
+    });
+    const matching = contextFromSource(source);
+    matching.statusPages = [
+      { ...matching.statusPages[0]!, page: makePage({ theme: "terminal", themeMode: "dark" }) },
+    ];
+    expect(planWorkspaceConfigImport(payload, matching).summary.statusPages).toEqual({
+      created: 0,
+      updated: 0,
+      skipped: 1,
+    });
+  });
+});
 
 describe("workspace config — incident templates & maintenance auto-announce", () => {
   function template(overrides: Partial<IncidentTemplate> = {}): IncidentTemplate {

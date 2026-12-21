@@ -9,11 +9,13 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/dashboard/package.json apps/dashboard/
 COPY packages/ui/package.json packages/ui/
 COPY packages/schedule/package.json packages/schedule/
+COPY packages/status-page-themes/package.json packages/status-page-themes/
 RUN pnpm install --frozen-lockfile --filter @staysgreen/dashboard...
 
 COPY apps/dashboard apps/dashboard
 COPY packages/ui packages/ui
 COPY packages/schedule packages/schedule
+COPY packages/status-page-themes packages/status-page-themes
 RUN pnpm --filter @staysgreen/dashboard build
 
 FROM node:26-alpine

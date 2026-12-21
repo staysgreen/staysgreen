@@ -2867,6 +2867,106 @@ describe("status pages", () => {
     expect(repos.setStatusPageMonitors).toHaveBeenCalled();
   });
 
+  it("persists theme and themeMode on create", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/status-pages", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Our status", theme: "terminal", themeMode: "dark" }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertStatusPage).toHaveBeenCalledWith(
+      expect.objectContaining({ theme: "terminal", themeMode: "dark" }),
+    );
+  });
+
+  it("rejects an unknown theme or mode on create (400)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const body of [
+      { name: "Our status", theme: "neon" },
+      { name: "Our status", themeMode: "auto" },
+    ]) {
+      const res = await app.request("/v1/status-pages", {
+        method: "POST",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(repos.insertStatusPage).not.toHaveBeenCalled();
+  });
+
+  it("updates theme and themeMode and rejects invalid values", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue({
+        id: PAGE_ID, slug: "status", name: "Status", userId: null, workspaceId: WS_ID, createdAt: new Date(),
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/status-pages/${PAGE_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ theme: "cards", themeMode: "light" }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateStatusPage).toHaveBeenCalledWith(PAGE_ID, WS_ID, {
+      theme: "cards",
+      themeMode: "light",
+    });
+
+    const bad = await app.request(`/v1/status-pages/${PAGE_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ theme: "neon" }),
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it("public endpoint includes theme and themeMode (with safe defaults)", async () => {
+    const themed = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({
+        getStatusPageBySlug: vi.fn().mockResolvedValue({
+          id: PAGE_ID,
+          slug: "status",
+          name: "Status",
+          workspaceId: WS_ID,
+          theme: "warm",
+          themeMode: "dark",
+          createdAt: new Date(),
+        }),
+        listStatusPageMonitors: vi.fn().mockResolvedValue([]),
+      }),
+    });
+    const res = await themed.request("/v1/public/status-pages/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { theme: string; themeMode: string };
+    expect(body.theme).toBe("warm");
+    expect(body.themeMode).toBe("dark");
+
+    const legacy = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({
+        getStatusPageBySlug: vi.fn().mockResolvedValue({
+          id: PAGE_ID,
+          slug: "status",
+          name: "Status",
+          workspaceId: WS_ID,
+          createdAt: new Date(),
+        }),
+        listStatusPageMonitors: vi.fn().mockResolvedValue([]),
+      }),
+    });
+    const legacyRes = await legacy.request("/v1/public/status-pages/status");
+    const legacyBody = (await legacyRes.json()) as { theme: string; themeMode: string };
+    expect(legacyBody.theme).toBe("classic");
+    expect(legacyBody.themeMode).toBe("system");
+  });
+
   it("auto-generates a slug from the name", async () => {
     const repos = fakeRepos();
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });

@@ -97,18 +97,18 @@ function history(): PublicHistory {
 describe("StatusPageView — degraded rendering", () => {
   it("shows a degraded banner, degraded row/group badges and slow check bar", async () => {
     const html = renderToStaticMarkup(await StatusPageView({ page: page(), history: history() }));
-    expect(html).toContain("sp-banner-degraded");
+    expect(html).toContain("spt-classic-banner--degraded");
     expect(html).toContain("Some systems are experiencing degraded performance");
     // monitor row + component group badges
-    expect(html).toContain("sp-badge sp-degraded");
+    expect(html).toContain("spt-badge--degraded");
     expect(html).toContain(">degraded<");
     expect(html).toContain(">degraded</span>");
     // slow recent check bar is amber but still availability OK in the uptime label
-    expect(html).toContain("sp-bar sp-degraded");
+    expect(html).toContain("spt-bar--degraded");
     expect(html).toContain("100% uptime (24h)");
     // 90-day daily bars remain availability-based (both monitors 100%)
-    expect(html).toContain("sp-bars sp-bars90");
-    expect(html).toContain("sp-bar sp-ok");
+    expect(html).toContain("spt-classic-bars90");
+    expect(html).toContain("spt-bar--ok");
     // performance incident is labelled and its message shown
     expect(html).toContain("performance");
     expect(html).toContain("1200 ms exceeded the 500 ms threshold");
@@ -118,9 +118,9 @@ describe("StatusPageView — degraded rendering", () => {
     const p = page();
     p.monitors[1]!.status = "down";
     const html = renderToStaticMarkup(await StatusPageView({ page: p, history: history() }));
-    expect(html).toContain("sp-banner-down");
+    expect(html).toContain("spt-classic-banner--down");
     expect(html).toContain("Some systems are experiencing issues");
-    expect(html).not.toContain("sp-banner-degraded");
+    expect(html).not.toContain("spt-classic-banner--degraded");
   });
 
   it("hides a degraded monitor behind maintenance when it is in an active window", async () => {
@@ -128,9 +128,9 @@ describe("StatusPageView — degraded rendering", () => {
     p.monitors[0]!.isInMaintenance = true;
     p.monitors[1]!.status = "up";
     const html = renderToStaticMarkup(await StatusPageView({ page: p, history: history() }));
-    expect(html).toContain("sp-banner-maintenance");
-    expect(html).toContain("sp-badge sp-maintenance");
-    expect(html).not.toContain("sp-banner-degraded");
+    expect(html).toContain("spt-classic-banner--maintenance");
+    expect(html).toContain("spt-badge--maintenance");
+    expect(html).not.toContain("spt-classic-banner--degraded");
   });
 });
 
@@ -224,12 +224,12 @@ describe("StatusPageView public history", () => {
     const html = renderToStaticMarkup(el);
     expect(html).toContain("Root cause");
     expect(html).toContain("Bad config rollout");
-    expect(html).toContain('class="sp-postmortem-link"');
+    expect(html).toContain("spt-postmortem-link");
     expect(html).toContain('href="/acme/postmortems/i1"');
     expect(html).toContain("Read the postmortem");
     // The postmortem body is not inlined in incident entries.
-    expect(html).not.toContain("sp-postmortem-body");
-    expect(html).not.toContain("sp-markdown");
+    expect(html).not.toContain("spt-postmortem-body");
+    expect(html).not.toContain("spt-markdown");
     expect(html).toContain("resolved");
     expect(html).toContain("Back to normal");
   });
@@ -474,7 +474,7 @@ describe("StatusPageView overrides and feeds", () => {
     });
     const degradedHtml = renderToStaticMarkup(await StatusPageView({ page: degraded }));
     expect(degradedHtml).toContain("Some systems are experiencing degraded performance");
-    expect(degradedHtml).toContain("sp-banner-degraded");
+    expect(degradedHtml).toContain("spt-classic-banner--degraded");
   });
 });
 

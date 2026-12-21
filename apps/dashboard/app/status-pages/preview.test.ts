@@ -11,8 +11,12 @@ function monitor(overrides: Partial<PreviewMonitor> = {}): PreviewMonitor {
     id: "m1",
     name: "API health",
     status: "up",
-    uptime: "100% uptime (24h)",
-    checks: [{ ok: true }, { ok: true }],
+    uptime24h: 100,
+    lastCheckedAt: "2026-12-02T10:00:00.000Z",
+    recentChecks: [
+      { ok: true, checkedAt: "2026-12-02T10:00:00.000Z" },
+      { ok: true, checkedAt: "2026-12-02T09:59:00.000Z" },
+    ],
     ...overrides,
   };
 }
@@ -49,7 +53,7 @@ describe("SpPreview", () => {
     expect(html).toContain("Database");
     expect(html).not.toContain(">API health<");
     expect(html).toContain("partial outage");
-    expect(html).toContain("sp-partial");
+    expect(html).toContain("spt-badge--partial_outage");
     expect(html).toContain("Some systems are experiencing issues");
   });
 
@@ -65,7 +69,7 @@ describe("SpPreview", () => {
       }),
     );
     expect(html).toContain(">API health<");
-    expect(html).not.toContain("sp-desc");
+    expect(html).not.toContain("spt-classic-desc");
     expect(html).toContain("All systems operational");
   });
 });

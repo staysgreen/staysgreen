@@ -213,6 +213,10 @@ limiter bucket as login/register/OAuth. All 429 responses include
 
 ## 4. Custom status-page domains
 
+Status pages can be styled with five built-in themes (Classic, Editorial,
+Terminal, Bento and Aurora), each supporting light and dark mode; choose the
+theme and default appearance in the dashboard designer's live preview.
+
 1. In the dashboard, add the domain to a status page. StaysGreen shows a TXT
    record name/value.
 2. Create the TXT record at `_monitoring-verify.<domain>` with the exact token

@@ -26,6 +26,7 @@ self-host-friendly deployment.
 | Backend | **Hono on Node.js** | Web-standard `Request`/`Response`; no Express. Routes are unit-tested with `app.request()`. |
 | Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
 | UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
+| Status page themes | **Shared `@staysgreen/status-page-themes` package** | Five genuinely distinct presentational theme implementations (`classic`, `minimal`, `terminal`, `cards`, `warm`) with a typed `StatusPageThemeProps` contract, registry/validation ids, CSS tokens using `light-dark()` and explicit `system`/`light`/`dark` modes. Both the public SSR statuspage and the dashboard designer preview render the exact same components; theme thumbnails reuse them at reduced scale. |
 | Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change/reset and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. Password reset and e-mail verification use hashed, single-use, time-limited tokens; verification is non-blocking (see Account security below). Optional per-user TOTP two-factor authentication adds a short-lived pending challenge before the session is issued (see Two-factor authentication below). |
 | REST API tokens | **Scoped personal access tokens (`sg_pat_…`)** | `api_tokens` stores only SHA-256 hashes + display prefixes, scopes, optional expiry and an optional workspace pin. Bearer auth on `/v1/*` (never cookies, so CSRF-safe) resolves user/workspace from the token; effective permission = workspace role ∩ token scopes. Scope vocabulary is compact domain `read`/`write` pairs plus `account:read/write`, `workspace:read/admin` and `audit:read`; write implies read. Token-management/password/session/MCP-management routes are session-only. Public `/v1/public/*`, `/v1/push/*`, health and auth routes stay public. |
 | API docs | **Committed OpenAPI 3.1 + markdown guide** | `docs/openapi.json` is the authored spec, served publicly at `GET /openapi.json` (and `/v1/openapi.json`). `docs/API.md` covers the quickstart, scopes, curl examples, public/push endpoints and rate-limit notes. Both ship in the API image and the spec is unit-tested for structure/refs. |
@@ -707,6 +708,17 @@ owner to admin in one transaction.
 ### Status pages
 
 - Branding: logo URL, accent colour, background colour; optional R2 upload.
+- Themes: five built-in layouts — `classic` (default, preserves the original
+  StaysGreen design), `minimal` (Editorial), `terminal` (ops console), `cards`
+  (Bento grid) and `warm` (Aurora). Each is a separate component implementation
+  with its own structure and visual identity, and all support light and dark
+  mode. `themeMode` is `system` (follows `prefers-color-scheme`), `light` or
+  `dark`; the dashboard preview can toggle light/dark independently.
+- Shared theme components live in `@staysgreen/status-page-themes` (pure
+  presentational props, no fetching/global state). The public statuspage and
+  the dashboard designer render the same components with the same data and CSS,
+  so the live preview is 1:1; editor hooks keep inline rename, drag/drop and
+  add/remove working in every theme.
 - Component groups, incident history, announcements, maintenance notices.
 - **Incident postmortems:** incidents carry `rootCause` (≤ 500 chars),
   `postmortem` (≤ 20 000 chars, minimal Markdown subset) and
@@ -780,6 +792,18 @@ owner to admin in one transaction.
   `listMaintenanceOccurrences`).
 - Embeddable status badges (including `degraded`, copy-ready badge + RSS/Atom
   snippets) and a public JSON summary.
+- Status page themes: five built-in layouts — `classic` (default, preserves the
+  original StaysGreen design), `minimal` (Editorial), `terminal` (ops console),
+  `cards` (Bento grid) and `warm` (Aurora). Each is a separate component
+  implementation with its own structure and visual identity, and all support
+  light and dark mode. `themeMode` is `system` (follows
+  `prefers-color-scheme`), `light` or `dark`; the dashboard preview can toggle
+  light/dark independently. Shared theme components live in
+  `@staysgreen/status-page-themes` (pure presentational props, no
+  fetching/global state); public SSR pages and the live designer preview render
+  the same components with the same data and CSS, and editor hooks keep inline
+  rename, drag/drop and add/remove working in every theme. Theme footer links
+  include RSS, Atom and status badge.
 
 ## 3. Repository layout
 
@@ -810,6 +834,7 @@ staysgreen/
 │   ├── mailer/                 # shared nodemailer wrapper
 │   ├── notifications/          # shared Slack/Telegram/Discord/webhook/ntfy/Gotify/Teams/PagerDuty senders
 │   ├── schedule/               # pure cron/DST + push start/finish state helpers
+│   ├── status-page-themes/     # shared public status page themes + registry
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── API.md                  # REST API guide (quickstart, scopes, curl)

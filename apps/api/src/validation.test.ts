@@ -4,6 +4,7 @@ import {
   createMonitorSchema,
   httpAssertionsSchema,
   createNotificationChannelSchema,
+  createStatusPageSchema,
   loginSchema,
   registerSchema,
   snoozeMonitorSchema,
@@ -22,6 +23,27 @@ describe("registerSchema", () => {
   it("rejects bad email and short password", () => {
     expect(registerSchema.safeParse({ email: "nope", password: "longenough1" }).success).toBe(false);
     expect(registerSchema.safeParse({ email: "a@b.co", password: "short" }).success).toBe(false);
+  });
+});
+
+describe("status page theme schemas", () => {
+  it("accepts every registered theme and mode on create/update", () => {
+    for (const theme of ["classic", "minimal", "terminal", "cards", "warm"]) {
+      expect(createStatusPageSchema.safeParse({ name: "Status", theme }).success).toBe(true);
+      expect(updateStatusPageSchema.safeParse({ theme }).success).toBe(true);
+    }
+    for (const themeMode of ["system", "light", "dark"]) {
+      expect(createStatusPageSchema.safeParse({ name: "Status", themeMode }).success).toBe(true);
+      expect(updateStatusPageSchema.safeParse({ themeMode }).success).toBe(true);
+    }
+  });
+
+  it("rejects unknown theme ids and modes", () => {
+    expect(createStatusPageSchema.safeParse({ name: "Status", theme: "neon" }).success).toBe(false);
+    expect(createStatusPageSchema.safeParse({ name: "Status", themeMode: "auto" }).success).toBe(false);
+    expect(updateStatusPageSchema.safeParse({ theme: "neon" }).success).toBe(false);
+    expect(updateStatusPageSchema.safeParse({ themeMode: "auto" }).success).toBe(false);
+    expect(updateStatusPageSchema.safeParse({ theme: null }).success).toBe(false);
   });
 });
 

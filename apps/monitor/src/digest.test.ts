@@ -301,6 +301,9 @@ describe("digest tick (fake ops + fake mailer)", () => {
     // fail whenever CI ran between 00:00 and 09:00 UTC.
     vi.setSystemTime(MONDAY_905);
     try {
+      // Pin the clock after DIGEST_HOUR_UTC so the scheduler scans regardless
+      // of what time of day the suite runs (the runner skips before hourUtc).
+      vi.setSystemTime(new Date("2026-12-21T09:05:00.000Z"));
       const listDue = vi.fn().mockResolvedValue([]);
       const ops = fakeOps({
         listDue: listDue as unknown as DigestOps["listDue"],

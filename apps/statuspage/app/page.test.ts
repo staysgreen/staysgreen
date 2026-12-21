@@ -73,7 +73,7 @@ describe("StatusHome root route", () => {
     );
   });
 
-  it("renders the status page for a verified custom domain", async () => {
+  it("renders the status page for a verified custom domain in the selected theme", async () => {
     withHost("status.acme.test");
     fetchMock
       .mockResolvedValueOnce(
@@ -87,6 +87,8 @@ describe("StatusHome root route", () => {
             logoUrl: null,
             accentColor: null,
             backgroundColor: null,
+            theme: "terminal",
+            themeMode: "dark",
             monitors: [],
             groups: [],
           }),
@@ -108,5 +110,59 @@ describe("StatusHome root route", () => {
     expect(result).toBeTruthy();
     expect(notFoundMock).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    const html = renderToStaticMarkup(result);
+    expect(html).toContain('data-spt-theme="terminal"');
+    expect(html).toContain('data-spt-mode="dark"');
+    expect(html).toContain("Acme");
+    expect(html).toContain("No monitors published on this page yet.");
+    expect(html).toContain("No incidents or maintenance recorded.");
+  });
+
+  it("falls back to the classic theme for legacy pages without a theme", async () => {
+    withHost("status.acme.test");
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ slug: "legacy", name: "Legacy" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            slug: "legacy",
+            name: "Legacy Status",
+            logoUrl: null,
+            accentColor: null,
+            backgroundColor: null,
+            monitors: [
+              {
+                id: "m1",
+                name: "API",
+                status: "up",
+                uptime24h: 100,
+                lastCheckedAt: null,
+                recentChecks: [],
+              },
+            ],
+            groups: [],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            monitors: [],
+            incidents: { items: [], page: 1, pageSize: 20, hasMore: false },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const StatusHome = await loadStatusHome();
+    const result = await StatusHome({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(result);
+    expect(html).toContain('data-spt-theme="classic"');
+    expect(html).toContain('data-spt-mode="system"');
+    expect(html).toContain("Legacy Status");
+    expect(html).toContain("All systems operational");
   });
 });

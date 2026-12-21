@@ -337,6 +337,13 @@
       "when": 1797853102793,
       "tag": "0047_wandering_gwen_stacy",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797853655956,
+      "tag": "0048_curly_randall",
+      "breakpoints": true
     }
   ]
 }
