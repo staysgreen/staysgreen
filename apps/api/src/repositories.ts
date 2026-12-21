@@ -13,6 +13,7 @@ import {
   auditLogs,
   authEvents,
   checks,
+  incidentTemplates,
   incidents,
   maintenanceWindows,
   monitorNotificationChannels,
@@ -51,6 +52,7 @@ import {
   type MaintenanceWindow,
   type Monitor,
   type Incident,
+  type IncidentTemplate,
   type NotificationChannel,
   type NotificationDelivery,
   type StatusPage,
@@ -75,6 +77,7 @@ import type {
   DailyUptimeBucket,
   MonitorAnalytics,
   PublicIncident,
+  PublicPostmortemIncident,
   UptimeBucket,
   UptimeWindow,
   UptimeWindows,
@@ -87,12 +90,18 @@ import {
   resetRateLimitBuckets,
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
+  getPublicPostmortem as getPublicPostmortemOp,
   getUptimeBuckets,
   listMonitorRegionStates,
   listPublicIncidents,
   type RegionStateSnapshot,
 } from "@staysgreen/db";
-import { listUpcomingMaintenance as listUpcomingMaintenanceOp, type UpcomingMaintenance } from "@staysgreen/db";
+import {
+  listPublicMaintenanceNotices as listPublicMaintenanceNoticesOp,
+  listUpcomingMaintenance as listUpcomingMaintenanceOp,
+  type PublicMaintenanceNotice,
+  type UpcomingMaintenance,
+} from "@staysgreen/db";
 import { recordPushEvent as recordPushEventOp } from "@staysgreen/db";
 import { applyPushEvent, type PushEvent, type PushEventPatch } from "@staysgreen/schedule";
 import {
@@ -1296,14 +1305,24 @@ export function createRepositories(db: Database["db"]) {
       return rows[0] ?? null;
     },
 
-    async updateIncidentNotes(
+    /**
+     * Partial update of operator-editable incident fields (notes, root cause,
+     * postmortem, publish timestamp). Returns the updated incident or null
+     * when the incident does not belong to the monitor.
+     */
+    async updateIncident(
       monitorId: string,
       incidentId: string,
-      notes: string | null,
+      patch: {
+        notes?: string | null;
+        rootCause?: string | null;
+        postmortem?: string | null;
+        postmortemPublishedAt?: Date | null;
+      },
     ): Promise<Incident | null> {
       const rows = await db
         .update(incidents)
-        .set({ notes })
+        .set(patch)
         .where(and(eq(incidents.id, incidentId), eq(incidents.monitorId, monitorId)))
         .returning();
       return rows[0] ?? null;
@@ -1326,6 +1345,69 @@ export function createRepositories(db: Database["db"]) {
       message: string;
     }): Promise<IncidentUpdateItem> {
       return insertIncidentUpdateOp(db, values);
+    },
+
+    // ---- incident update templates ----
+
+    async listIncidentTemplates(workspaceId: string): Promise<IncidentTemplate[]> {
+      return db
+        .select()
+        .from(incidentTemplates)
+        .where(eq(incidentTemplates.workspaceId, workspaceId))
+        .orderBy(asc(incidentTemplates.name));
+    },
+
+    async getIncidentTemplate(id: string, workspaceId: string): Promise<IncidentTemplate | null> {
+      const rows = await db
+        .select()
+        .from(incidentTemplates)
+        .where(and(eq(incidentTemplates.id, id), eq(incidentTemplates.workspaceId, workspaceId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async getIncidentTemplateByName(workspaceId: string, name: string): Promise<IncidentTemplate | null> {
+      const rows = await db
+        .select()
+        .from(incidentTemplates)
+        .where(and(eq(incidentTemplates.workspaceId, workspaceId), eq(incidentTemplates.name, name)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async insertIncidentTemplate(values: {
+      workspaceId: string;
+      name: string;
+      defaultStatus: IncidentTemplate["defaultStatus"];
+      message: string;
+    }): Promise<IncidentTemplate> {
+      const rows = await db.insert(incidentTemplates).values(values).returning();
+      return rows[0]!;
+    },
+
+    async updateIncidentTemplate(
+      id: string,
+      workspaceId: string,
+      patch: {
+        name?: string;
+        defaultStatus?: IncidentTemplate["defaultStatus"];
+        message?: string;
+      },
+    ): Promise<IncidentTemplate | null> {
+      const rows = await db
+        .update(incidentTemplates)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(and(eq(incidentTemplates.id, id), eq(incidentTemplates.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    async deleteIncidentTemplate(id: string, workspaceId: string): Promise<boolean> {
+      const rows = await db
+        .delete(incidentTemplates)
+        .where(and(eq(incidentTemplates.id, id), eq(incidentTemplates.workspaceId, workspaceId)))
+        .returning({ id: incidentTemplates.id });
+      return rows.length > 0;
     },
 
     // ---- maintenance windows ----
@@ -1427,6 +1509,7 @@ export function createRepositories(db: Database["db"]) {
       createdBy: string | null;
       slug: string;
       name: string;
+      autoAnnounceMaintenance?: boolean;
     }): Promise<StatusPage> {
       const rows = await db.insert(statusPages).values(values).returning();
       return rows[0]!;
@@ -1451,6 +1534,7 @@ export function createRepositories(db: Database["db"]) {
         logoUrl?: string | null;
         announcement?: string | null;
         showUpcomingMaintenance?: boolean;
+        autoAnnounceMaintenance?: boolean;
       },
     ): Promise<StatusPage | null> {
       const rows = await db
@@ -1665,6 +1749,14 @@ export function createRepositories(db: Database["db"]) {
       return listPublicIncidents(db, monitorIds, limit, offset);
     },
 
+    /** One public postmortem scoped to the page's monitors (private → null). */
+    async getPublicPostmortem(
+      monitorIds: string[],
+      incidentId: string,
+    ): Promise<PublicPostmortemIncident | null> {
+      return getPublicPostmortemOp(db, monitorIds, incidentId);
+    },
+
     /** Future maintenance occurrences for a status page's monitors (public display). */
     async listUpcomingMaintenance(
       workspaceId: string,
@@ -1672,6 +1764,15 @@ export function createRepositories(db: Database["db"]) {
       now?: Date,
     ): Promise<UpcomingMaintenance[]> {
       return listUpcomingMaintenanceOp(db, workspaceId, monitorIds, now);
+    },
+
+    /** Published maintenance start/end notices for a status page's monitors. */
+    async listPublicMaintenanceNotices(
+      workspaceId: string,
+      monitorIds: string[],
+      limit?: number,
+    ): Promise<PublicMaintenanceNotice[]> {
+      return listPublicMaintenanceNoticesOp(db, workspaceId, monitorIds, limit);
     },
 
     // ---- custom domains ----
@@ -2268,6 +2369,7 @@ export function createRepositories(db: Database["db"]) {
             backgroundColor: page.values.backgroundColor,
             announcement: page.values.announcement,
             showUpcomingMaintenance: page.values.showUpcomingMaintenance,
+            autoAnnounceMaintenance: page.values.autoAnnounceMaintenance,
           };
           let pageId = page.existingId;
           if (pageId) {
@@ -2336,6 +2438,32 @@ export function createRepositories(db: Database["db"]) {
               endsAt: window.endsAt,
               recurrence: window.recurrence,
               monitorIds,
+            });
+          }
+        }
+
+        for (const template of plan.incidentTemplates) {
+          if (template.existingId) {
+            await tx
+              .update(incidentTemplates)
+              .set({
+                name: template.name,
+                defaultStatus: template.defaultStatus,
+                message: template.message,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(incidentTemplates.id, template.existingId),
+                  eq(incidentTemplates.workspaceId, workspaceId),
+                ),
+              );
+          } else {
+            await tx.insert(incidentTemplates).values({
+              workspaceId,
+              name: template.name,
+              defaultStatus: template.defaultStatus,
+              message: template.message,
             });
           }
         }

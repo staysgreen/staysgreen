@@ -130,6 +130,29 @@ describe("buildStatusFeedRss", () => {
     expect(xml).toContain("HTTP 503 &amp; &lt;b&gt;internal&lt;/b&gt; error");
   });
 
+  it("links public postmortems to their dedicated page without embedding the body", () => {
+    const xml = buildStatusFeedRss({
+      ...input,
+      incidents: [
+        incident({
+          rootCause: "Bad deploy",
+          postmortemPublishedAt: "2026-12-01T10:00:00.000Z",
+        }),
+      ],
+    });
+    expect(xml).toContain("Root cause: Bad deploy");
+    expect(xml).toContain("Postmortem: https://status.example.com/acme/postmortems/i1");
+    expect(xml).not.toContain("Postmortem body");
+  });
+
+  it("omits the postmortem link when there is no public postmortem", () => {
+    const xml = buildStatusFeedRss({
+      ...input,
+      incidents: [incident({ rootCause: "Bad deploy", postmortemPublishedAt: null })],
+    });
+    expect(xml).not.toContain("Postmortem:");
+  });
+
   it("renders an empty channel (no items) with lastBuildDate = now", () => {
     const xml = buildStatusFeedRss({ ...input, incidents: [] });
     expect(xml).not.toContain("<item>");

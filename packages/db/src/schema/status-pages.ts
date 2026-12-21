@@ -20,6 +20,12 @@ export const statusPages = pgTable("status_pages", {
   announcement: text("announcement"),
   // when true, the public page lists upcoming maintenance windows for its monitors
   showUpcomingMaintenance: boolean("show_upcoming_maintenance").notNull().default(false),
+  /**
+   * Publish maintenance-window announcements (start/end timeline entries,
+   * RSS feed items and subscriber e-mails) automatically. Default true keeps
+   * existing pages announcing maintenance without any configuration.
+   */
+  autoAnnounceMaintenance: boolean("auto_announce_maintenance").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

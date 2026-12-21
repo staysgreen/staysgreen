@@ -4,7 +4,7 @@
  * operations return the row so callers can branch on confirmed/unsubscribed
  * state.
  */
-import { and, asc, desc, eq, ilike, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { statusPageMonitors, statusPageSubscribers, statusPages } from "./schema";
 import type { StatusPageSubscriber } from "./schema";
 import type { Db } from "./ops";
@@ -315,4 +315,45 @@ export async function deleteStatusPageSubscriber(
     .where(and(eq(statusPageSubscribers.statusPageId, statusPageId), eq(statusPageSubscribers.id, id)))
     .returning({ id: statusPageSubscribers.id });
   return rows.length > 0;
+}
+
+
+/**
+ * Confirmed subscribers of every opt-in status page affected by a
+ * maintenance window (pages in the window's workspace, autoAnnounceMaintenance
+ * on, containing at least one affected monitor) — one entry per
+ * (subscriber, page) even when the window covers several of the page's
+ * monitors. NULL/empty window monitorIds = every workspace monitor (pages
+ * with no monitors are still not joined).
+ */
+export async function listConfirmedSubscribersForMaintenance(
+  db: Db,
+  window: { workspaceId: string; monitorIds: string[] | null },
+): Promise<SubscriberTarget[]> {
+  const conditions = [
+    eq(statusPages.workspaceId, window.workspaceId),
+    eq(statusPages.autoAnnounceMaintenance, true),
+    isNotNull(statusPageSubscribers.confirmedAt),
+    isNull(statusPageSubscribers.unsubscribedAt),
+    sql`not exists (
+      select 1 from email_suppressions s
+      where s.workspace_id = ${statusPages.workspaceId}
+        and s.email = lower(${statusPageSubscribers.email})
+    )`,
+  ];
+  const scoped = window.monitorIds != null && window.monitorIds.length > 0;
+  if (scoped) conditions.push(inArray(statusPageMonitors.monitorId, window.monitorIds!));
+  return db
+    .selectDistinct({
+      email: statusPageSubscribers.email,
+      token: statusPageSubscribers.token,
+      statusPageId: statusPages.id,
+      workspaceId: statusPages.workspaceId,
+      slug: statusPages.slug,
+      pageName: statusPages.name,
+    })
+    .from(statusPageSubscribers)
+    .innerJoin(statusPages, eq(statusPages.id, statusPageSubscribers.statusPageId))
+    .innerJoin(statusPageMonitors, eq(statusPageMonitors.statusPageId, statusPageSubscribers.statusPageId))
+    .where(and(...conditions));
 }

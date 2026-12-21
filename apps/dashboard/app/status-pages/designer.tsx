@@ -94,6 +94,9 @@ export default function StatusPageDesigner({
   const [showUpcomingMaintenance, setShowUpcomingMaintenance] = useState(
     page?.showUpcomingMaintenance ?? false,
   );
+  const [autoAnnounceMaintenance, setAutoAnnounceMaintenance] = useState(
+    page?.autoAnnounceMaintenance ?? true,
+  );
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
@@ -134,6 +137,7 @@ export default function StatusPageDesigner({
     selected: page?.monitorIds ?? [],
     announcement: page?.announcement ?? "",
     showUpcomingMaintenance: page?.showUpcomingMaintenance ?? false,
+    autoAnnounceMaintenance: page?.autoAnnounceMaintenance ?? true,
     assignments: Object.fromEntries(
       (publicPage?.monitors ?? []).map((m) => [m.id, m.groupId ?? null]),
     ) as Record<string, string | null>,
@@ -153,6 +157,7 @@ export default function StatusPageDesigner({
     backgroundColor !== initial.current.bg ||
     announcement !== initial.current.announcement ||
     showUpcomingMaintenance !== initial.current.showUpcomingMaintenance ||
+    autoAnnounceMaintenance !== initial.current.autoAnnounceMaintenance ||
     assignmentsChanged ||
     orderChanged ||
     selected.length !== initial.current.selected.length ||
@@ -377,7 +382,13 @@ export default function StatusPageDesigner({
         const created = (await res.json()) as StatusPage;
         // branding + announcement settings are PATCH-only on the API — apply
         // right after create when anything is set
-        if (accentColor || backgroundColor || announcement.trim() || showUpcomingMaintenance) {
+        if (
+          accentColor ||
+          backgroundColor ||
+          announcement.trim() ||
+          showUpcomingMaintenance ||
+          !autoAnnounceMaintenance
+        ) {
           await fetch(`/api/status-pages/${created.id}`, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
@@ -386,6 +397,7 @@ export default function StatusPageDesigner({
               backgroundColor: backgroundColor || null,
               announcement: announcement.trim() || null,
               showUpcomingMaintenance,
+              autoAnnounceMaintenance,
             }),
           });
         }
@@ -411,6 +423,7 @@ export default function StatusPageDesigner({
           backgroundColor: backgroundColor || null,
           announcement: announcement.trim() || null,
           showUpcomingMaintenance,
+          autoAnnounceMaintenance,
         }),
       });
       if (!res.ok) {
@@ -426,6 +439,7 @@ export default function StatusPageDesigner({
         selected: updated.monitorIds,
         announcement: updated.announcement ?? "",
         showUpcomingMaintenance: updated.showUpcomingMaintenance ?? false,
+        autoAnnounceMaintenance: updated.autoAnnounceMaintenance ?? true,
         assignments: Object.fromEntries(
           selected.map((monitorId) => [monitorId, assignments[monitorId] ?? null]),
         ) as Record<string, string | null>,
@@ -668,6 +682,20 @@ export default function StatusPageDesigner({
             Show upcoming maintenance
             <span className="mt-0.5 block text-[11.5px] font-normal text-muted-foreground">
               Lists scheduled maintenance windows on the public page.
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2.5 text-[13px]">
+          <Checkbox
+            checked={autoAnnounceMaintenance}
+            onCheckedChange={(v) => setAutoAnnounceMaintenance(v === true)}
+            className="mt-0.5"
+          />
+          <span>
+            Announce maintenance automatically
+            <span className="mt-0.5 block text-[11.5px] font-normal text-muted-foreground">
+              Publishes start and completed notices on the public timeline and RSS
+              feed, and e-mails confirmed subscribers once per maintenance occurrence.
             </span>
           </span>
         </label>

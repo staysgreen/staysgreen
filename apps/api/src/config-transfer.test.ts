@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  IncidentTemplate,
   MaintenanceWindow,
   Monitor,
   NotificationChannel,
@@ -135,6 +136,7 @@ function makePage(overrides: Record<string, unknown> = {}): StatusPage {
     backgroundColor: "#0b0f19",
     announcement: "All systems operational",
     showUpcomingMaintenance: true,
+    autoAnnounceMaintenance: true,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   } as StatusPage;
@@ -243,6 +245,7 @@ function makeSource(): WorkspaceConfigExportSource {
       },
     ],
     maintenanceWindows: [allWindow, scopedWindow],
+    incidentTemplates: [],
   };
 }
 
@@ -255,6 +258,7 @@ function emptyContext(overrides: Partial<WorkspaceConfigImportContext> = {}): Wo
     monitorChannelMap: new Map(),
     statusPages: [],
     maintenanceWindows: [],
+    incidentTemplates: [],
     ...overrides,
   };
 }
@@ -274,6 +278,7 @@ function contextFromSource(source: WorkspaceConfigExportSource): WorkspaceConfig
     monitorChannelMap: source.monitorChannelMap,
     statusPages: source.statusPages,
     maintenanceWindows: source.maintenanceWindows,
+    incidentTemplates: source.incidentTemplates,
   };
 }
 
@@ -553,6 +558,7 @@ describe("planWorkspaceConfigImport", () => {
       monitorChannels: { created: 3, updated: 0, skipped: 0 },
       statusPages: { created: 1, updated: 0, skipped: 0 },
       maintenanceWindows: { created: 2, updated: 0, skipped: 0 },
+      incidentTemplates: { created: 0, updated: 0, skipped: 0 },
       totals: { created: 11, updated: 1, skipped: 0 },
     });
     expect(plan.apply.settingsPatch).toEqual({
@@ -607,6 +613,7 @@ describe("planWorkspaceConfigImport", () => {
       monitorChannels: { created: 0, updated: 0, skipped: 3 },
       statusPages: { created: 0, updated: 0, skipped: 1 },
       maintenanceWindows: { created: 0, updated: 0, skipped: 2 },
+      incidentTemplates: { created: 0, updated: 0, skipped: 0 },
       totals: { created: 0, updated: 0, skipped: 11 },
     });
     expect(plan.apply.settingsPatch).toBeNull();
@@ -847,6 +854,7 @@ describe("workspace config — current schema fields (degraded/alerting/channel 
       monitorChannelMap: new Map(),
       statusPages: [],
       maintenanceWindows: [],
+      incidentTemplates: [],
     };
   }
 
@@ -1093,6 +1101,7 @@ describe("workspace config — new monitor types (grpc, websocket, whois, smtp)"
       monitorChannelMap: new Map(),
       statusPages: [],
       maintenanceWindows: [],
+      incidentTemplates: [],
       monitors: [
         makeMonitor({
           id: "33333333-3333-3333-3333-333333333341",
@@ -1210,6 +1219,7 @@ describe("workspace config — new monitor types (grpc, websocket, whois, smtp)"
       monitorChannelMap: new Map(),
       statusPages: [],
       maintenanceWindows: [],
+      incidentTemplates: [],
     });
     expect(plan.ok).toBe(true);
     const values = new Map(plan.apply.monitors.map((m) => [m.values?.name, m.values]));
@@ -1220,5 +1230,135 @@ describe("workspace config — new monitor types (grpc, websocket, whois, smtp)"
       expiryReminderDays: 30,
     });
     expect(values.get("SMTP")).toMatchObject({ smtpStartTls: true, port: 2525 });
+  });
+});
+
+
+describe("workspace config — incident templates & maintenance auto-announce", () => {
+  function template(overrides: Partial<IncidentTemplate> = {}): IncidentTemplate {
+    return {
+      id: "abababab-abab-abab-abab-abababababab",
+      workspaceId: WS_ID,
+      name: "Triage",
+      defaultStatus: "investigating",
+      message: "We are investigating.",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
+      ...overrides,
+    };
+  }
+
+  it("exports templates and the status-page autoAnnounceMaintenance flag", () => {
+    const source = makeSource();
+    source.statusPages[0]!.page = makePage({ autoAnnounceMaintenance: false });
+    source.incidentTemplates = [
+      template({ name: "Resolved", defaultStatus: "resolved", message: "All clear." }),
+      template(),
+    ];
+    const payload = buildWorkspaceConfig(source, { includeSecrets: true });
+    expect(payload.statusPages[0]!.autoAnnounceMaintenance).toBe(false);
+    expect(payload.incidentTemplates).toEqual([
+      { name: "Resolved", defaultStatus: "resolved", message: "All clear." },
+      { name: "Triage", defaultStatus: "investigating", message: "We are investigating." },
+    ]);
+    const parsed = parseWorkspaceConfig(payload);
+    expect(parsed.success).toBe(true);
+  });
+
+  it("defaults missing template/auto-announce fields in older v1 documents", () => {
+    const payload = buildWorkspaceConfig(makeSource(), { includeSecrets: true });
+    const statusPage = { ...payload.statusPages[0]! } as Record<string, unknown>;
+    delete statusPage.autoAnnounceMaintenance;
+    const legacy = { ...payload, statusPages: [statusPage] } as Record<string, unknown>;
+    delete legacy.incidentTemplates;
+    const parsed = parseWorkspaceConfig(legacy);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.statusPages[0]!.autoAnnounceMaintenance).toBe(true);
+    expect(parsed.data.incidentTemplates).toEqual([]);
+  });
+
+  it("plans create/update/skip for templates and updates status page opt-out", () => {
+    const source = makeSource();
+    source.statusPages[0]!.page = makePage({ autoAnnounceMaintenance: false });
+    source.incidentTemplates = [
+      template(),
+      template({
+        id: "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd",
+        name: "Monitoring",
+        defaultStatus: "monitoring",
+        message: "Watching.",
+      }),
+    ];
+    const config = buildWorkspaceConfig(source, { includeSecrets: false });
+
+    const created = planWorkspaceConfigImport(config, emptyContext());
+    expect(created.ok).toBe(true);
+    expect(created.summary.incidentTemplates).toEqual({ created: 2, updated: 0, skipped: 0 });
+    expect(created.apply.incidentTemplates).toEqual([
+      {
+        existingId: null,
+        name: "Monitoring",
+        defaultStatus: "monitoring",
+        message: "Watching.",
+      },
+      {
+        existingId: null,
+        name: "Triage",
+        defaultStatus: "investigating",
+        message: "We are investigating.",
+      },
+    ]);
+    expect(created.apply.statusPages[0]!.values.autoAnnounceMaintenance).toBe(false);
+
+    const existing = contextFromSource(source);
+    existing.statusPages = [
+      { ...existing.statusPages[0]!, page: makePage({ autoAnnounceMaintenance: true }) },
+    ];
+    existing.incidentTemplates = [
+      template(),
+      template({
+        id: "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd",
+        name: "Monitoring",
+        defaultStatus: "investigating",
+        message: "Old copy.",
+      }),
+    ];
+    const updated = planWorkspaceConfigImport(config, existing);
+    expect(updated.summary.statusPages).toEqual({ created: 0, updated: 1, skipped: 0 });
+    expect(updated.summary.incidentTemplates).toEqual({ created: 0, updated: 1, skipped: 1 });
+    expect(updated.apply.incidentTemplates).toEqual([
+      {
+        existingId: "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd",
+        name: "Monitoring",
+        defaultStatus: "monitoring",
+        message: "Watching.",
+      },
+    ]);
+
+    const reimport = planWorkspaceConfigImport(config, contextFromSource(source));
+    expect(reimport.summary.incidentTemplates).toEqual({ created: 0, updated: 0, skipped: 2 });
+    expect(reimport.summary.statusPages).toEqual({ created: 0, updated: 0, skipped: 1 });
+  });
+
+  it("rejects duplicate template names and invalid template fields", () => {
+    const payload = buildWorkspaceConfig(makeSource(), { includeSecrets: false });
+    const duplicate = {
+      ...payload,
+      incidentTemplates: [
+        { name: "Triage", defaultStatus: "investigating", message: "A" },
+        { name: "Triage", defaultStatus: "resolved", message: "B" },
+      ],
+    };
+    const parsed = parseWorkspaceConfig(duplicate);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.errors.some((e) => e.path === "incidentTemplates.1.name")).toBe(true);
+
+    const bad = {
+      ...payload,
+      incidentTemplates: [{ name: "X", defaultStatus: "outage", message: "" }],
+    };
+    expect(parseWorkspaceConfig(bad).success).toBe(false);
   });
 });

@@ -9,6 +9,8 @@ export * from "./probes";
 export * from "./checks";
 export * from "./incidents";
 export * from "./incident-updates";
+export * from "./incident-templates";
+export * from "./maintenance-notices";
 export * from "./status-pages";
 export * from "./rollups";
 export * from "./workspaces";

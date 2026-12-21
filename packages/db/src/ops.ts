@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Database } from "./index";
 import {
   checks,
@@ -1148,6 +1148,15 @@ export interface PublicIncident {
   startedAt: string;
   /** ISO (UTC), null while the incident is ongoing. */
   resolvedAt: string | null;
+  /** Root-cause summary, public whenever present. */
+  rootCause: string | null;
+  /**
+   * ISO (UTC) timestamp when the postmortem was made public; null when there
+   * is no public postmortem (private or absent). The postmortem body itself is
+   * never embedded in public history/feed payloads — only its dedicated public
+   * page serves the body, so private postmortems can never leak.
+   */
+  postmortemPublishedAt: string | null;
   /**
    * Timeline updates for this incident, oldest→newest, with author display
    * names. Empty for incidents nobody posted updates on; system-generated
@@ -1251,6 +1260,123 @@ export async function getDailyUptimeBuckets(
 }
 
 /**
+ * Pure public projection for one incident. The postmortem body is never
+ * included in list/feed payloads; only the public publish timestamp is exposed
+ * so status pages can render a link to the dedicated postmortem page. Private
+ * postmortems therefore cannot leak through history or the RSS feed.
+ */
+export function projectPublicIncident(
+  r: {
+    id: string;
+    monitorId: string;
+    monitorName: string;
+    kind: (typeof incidents.$inferSelect)["kind"];
+    message: string | null;
+    startedAt: Date;
+    resolvedAt: Date | null;
+    rootCause: string | null;
+    postmortemPublishedAt: Date | null;
+  },
+  updates: PublicIncidentUpdate[],
+): PublicIncident {
+  return {
+    id: r.id,
+    monitorId: r.monitorId,
+    monitorName: r.monitorName,
+    kind: r.kind,
+    message: r.message,
+    startedAt: r.startedAt.toISOString(),
+    resolvedAt: r.resolvedAt?.toISOString() ?? null,
+    rootCause: r.rootCause,
+    postmortemPublishedAt: r.postmortemPublishedAt?.toISOString() ?? null,
+    updates,
+  };
+}
+
+/** Public postmortem content for the dedicated status-page content page. */
+export interface PublicPostmortemIncident {
+  incidentId: string;
+  monitorId: string;
+  monitorName: string;
+  message: string | null;
+  rootCause: string | null;
+  startedAt: string;
+  resolvedAt: string | null;
+  postmortem: string;
+  postmortemPublishedAt: string;
+}
+
+export interface PublicPostmortemRow {
+  id: string;
+  monitorId: string;
+  monitorName: string;
+  message: string | null;
+  rootCause: string | null;
+  startedAt: Date;
+  resolvedAt: Date | null;
+  postmortem: string | null;
+  postmortemPublishedAt: Date | null;
+}
+
+/**
+ * Pure gate for public postmortem content: only a non-null publish timestamp
+ * (public visibility) with a non-empty body may be served. Private/draft rows
+ * and empty bodies return null here before any response is built.
+ */
+export function projectPublicPostmortem(r: PublicPostmortemRow): PublicPostmortemIncident | null {
+  if (!r.postmortemPublishedAt) return null;
+  if (!r.postmortem || r.postmortem.trim() === "") return null;
+  return {
+    incidentId: r.id,
+    monitorId: r.monitorId,
+    monitorName: r.monitorName,
+    message: r.message,
+    rootCause: r.rootCause,
+    startedAt: r.startedAt.toISOString(),
+    resolvedAt: r.resolvedAt?.toISOString() ?? null,
+    postmortem: r.postmortem,
+    postmortemPublishedAt: r.postmortemPublishedAt.toISOString(),
+  };
+}
+
+/**
+ * Looks up one public postmortem by incident id, scoped to the monitors
+ * published on a status page. Returns null for unknown incidents, incidents of
+ * monitors not on the page, private postmortems and empty bodies.
+ */
+export async function getPublicPostmortem(
+  db: Db,
+  monitorIds: string[],
+  incidentId: string,
+): Promise<PublicPostmortemIncident | null> {
+  if (monitorIds.length === 0) return null;
+  const rows = await db
+    .select({
+      id: incidents.id,
+      monitorId: incidents.monitorId,
+      monitorName: monitors.name,
+      message: incidents.message,
+      rootCause: incidents.rootCause,
+      startedAt: incidents.startedAt,
+      resolvedAt: incidents.resolvedAt,
+      postmortem: incidents.postmortem,
+      postmortemPublishedAt: incidents.postmortemPublishedAt,
+    })
+    .from(incidents)
+    .innerJoin(monitors, eq(incidents.monitorId, monitors.id))
+    .where(
+      and(
+        eq(incidents.id, incidentId),
+        inArray(incidents.monitorId, monitorIds),
+        isNotNull(incidents.postmortemPublishedAt),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  return row ? projectPublicPostmortem(row) : null;
+}
+
+/**
  * Incidents for a status page's monitors, newest first, paginated.
  * Ongoing incidents (resolved_at IS NULL) are included; the view marks them.
  * Fetches limit+1 rows to detect the next page. Each incident embeds its
@@ -1273,6 +1399,8 @@ export async function listPublicIncidents(
       message: incidents.message,
       startedAt: incidents.startedAt,
       resolvedAt: incidents.resolvedAt,
+      rootCause: incidents.rootCause,
+      postmortemPublishedAt: incidents.postmortemPublishedAt,
     })
     .from(incidents)
     .innerJoin(monitors, eq(incidents.monitorId, monitors.id))
@@ -1298,16 +1426,9 @@ export async function listPublicIncidents(
     updatesByIncident.set(u.incidentId, list);
   }
   return {
-    incidents: page.map((r) => ({
-      id: r.id,
-      monitorId: r.monitorId,
-      monitorName: r.monitorName,
-      kind: r.kind,
-      message: r.message,
-      startedAt: r.startedAt.toISOString(),
-      resolvedAt: r.resolvedAt?.toISOString() ?? null,
-      updates: updatesByIncident.get(r.id) ?? [],
-    })),
+    incidents: page.map((r) =>
+      projectPublicIncident(r, updatesByIncident.get(r.id) ?? []),
+    ),
     hasMore,
   };
 }

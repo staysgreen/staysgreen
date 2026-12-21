@@ -134,6 +134,8 @@ import {
   createIncidentUpdateSchema,
   listNotificationDeliveriesQuerySchema,
   notificationDeliveryPayloadSchema,
+  createIncidentTemplateSchema,
+  updateIncidentTemplateSchema,
   updateNotificationChannelSchema,
   updateStatusPageGroupSchema,
   updateStatusPageSchema,
@@ -142,6 +144,7 @@ import {
 } from "./validation";
 import { buildExportPayload, summarizeIssues } from "./monitor-transfer";
 import { normalizePushEvent } from "@staysgreen/schedule";
+import { STARTER_INCIDENT_TEMPLATES } from "./incident-templates";
 import { keyFromUrl, logoKey, publicUrlFor, type FileStorage, type R2Config } from "./storage";
 import {
   publicPageUrl,
@@ -180,6 +183,21 @@ const CHECK_WINDOWS: Record<string, number> = {
 const HISTORY_DAYS = 90;
 /** Incidents per page on the public history endpoint. */
 const HISTORY_PAGE_SIZE = 10;
+
+/** UUID shape guard for public incident-id routes (no driver errors on garbage). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Adds the explicit public/private visibility marker to incident payloads.
+ * `postmortemPublishedAt` remains the source of truth in the database: a
+ * non-null timestamp means the postmortem is public.
+ */
+function incidentWithVisibility<T extends { postmortemPublishedAt: Date | null }>(incident: T) {
+  return {
+    ...incident,
+    postmortemVisibility: incident.postmortemPublishedAt ? ("public" as const) : ("private" as const),
+  };
+}
 
 export interface AppDeps {
   db: Database;
@@ -1494,7 +1512,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const monitor = await repos.getMonitor(id, c.get("workspaceId"));
     if (!monitor) return c.json({ error: "not_found" }, 404);
     const limit = Math.min(Number(c.req.query("limit") ?? "20") || 20, 100);
-    return c.json(await repos.listIncidents(monitor.id, limit));
+    const incidents = await repos.listIncidents(monitor.id, limit);
+    return c.json(incidents.map((incident) => incidentWithVisibility(incident)));
   });
 
   monitorRoutes.get("/uptime", async (c) => {
@@ -2295,7 +2314,19 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!monitor) return c.json({ error: "not_found" }, 404);
     const incident = await repos.acknowledgeIncident(monitor.id, incidentId, c.get("userId"));
     if (!incident) return c.json({ error: "not_found" }, 404);
-    return c.json(incident);
+    return c.json(incidentWithVisibility(incident));
+  });
+
+  /** GET …/incidents/:incidentId — one incident (dashboard postmortem page). */
+  incidentRoutes.get("/:incidentId", async (c) => {
+    const id = c.req.param("id");
+    const incidentId = c.req.param("incidentId");
+    if (!id || !incidentId) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const incident = await repos.getIncident(monitor.id, incidentId);
+    if (!incident) return c.json({ error: "not_found" }, 404);
+    return c.json(incidentWithVisibility(incident));
   });
 
   incidentRoutes.patch("/:incidentId", async (c) => {
@@ -2309,9 +2340,79 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!body.success) {
       return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     }
-    const updated = await repos.updateIncidentNotes(monitor.id, incidentId, body.data.notes);
+    const existing = await repos.getIncident(monitor.id, incidentId);
+    if (!existing) return c.json({ error: "not_found" }, 404);
+
+    const patch: {
+      notes?: string | null;
+      rootCause?: string | null;
+      postmortem?: string | null;
+      postmortemPublishedAt?: Date | null;
+    } = {};
+    const fields: string[] = [];
+    if (body.data.notes !== undefined) {
+      patch.notes = body.data.notes;
+      fields.push("notes");
+    }
+    if (body.data.rootCause !== undefined) {
+      const value = body.data.rootCause === null ? null : body.data.rootCause.trim();
+      patch.rootCause = value === "" ? null : value;
+      fields.push("rootCause");
+    }
+    if (body.data.postmortem !== undefined) {
+      patch.postmortem =
+        body.data.postmortem === null || body.data.postmortem.trim() === ""
+          ? null
+          : body.data.postmortem;
+      fields.push("postmortem");
+    }
+
+    const wasPublic = existing.postmortemPublishedAt != null;
+    const mergedPostmortem = patch.postmortem !== undefined ? patch.postmortem : existing.postmortem;
+    let visibilityAction: "published" | "unpublished" | null = null;
+    if (body.data.postmortemVisibility === "public") {
+      if (!mergedPostmortem || mergedPostmortem.trim() === "") {
+        return c.json(
+          {
+            error: "postmortem_required",
+            details: { fieldErrors: { postmortem: ["postmortem text is required to make it public"] } },
+          },
+          400,
+        );
+      }
+      if (!wasPublic) {
+        patch.postmortemPublishedAt = new Date();
+        visibilityAction = "published";
+      }
+      fields.push("postmortemVisibility");
+    } else if (body.data.postmortemVisibility === "private") {
+      if (wasPublic) {
+        patch.postmortemPublishedAt = null;
+        visibilityAction = "unpublished";
+      }
+      fields.push("postmortemVisibility");
+    } else if (patch.postmortem === null && wasPublic) {
+      // clearing the postmortem text also makes it private (no dead public link)
+      patch.postmortemPublishedAt = null;
+      visibilityAction = "unpublished";
+    }
+
+    if (Object.keys(patch).length === 0) return c.json(incidentWithVisibility(existing));
+    const updated = await repos.updateIncident(monitor.id, incidentId, patch);
     if (!updated) return c.json({ error: "not_found" }, 404);
-    return c.json(updated);
+    const action =
+      visibilityAction === "published"
+        ? "incident.postmortem_published"
+        : visibilityAction === "unpublished"
+          ? "incident.postmortem_unpublished"
+          : "incident.updated";
+    await audit(c, repos, action, { type: "incident", id: incidentId }, {
+      fields,
+      ...(visibilityAction
+        ? { postmortemVisibility: visibilityAction === "published" ? "public" : "private" }
+        : {}),
+    });
+    return c.json(incidentWithVisibility(updated));
   });
 
   /** GET …/updates — timeline, newest first. Readable by every role. */
@@ -2353,6 +2454,76 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   monitorRoutes.route("/incidents", incidentRoutes);
 
   app.route("/v1/monitors/:id", monitorRoutes);
+
+  // ---- incident update templates (workspace-scoped quick-pick wording) ----
+
+  app.get("/v1/incident-templates", async (c) => {
+    return c.json(await repos.listIncidentTemplates(c.get("workspaceId")));
+  });
+
+  /** Built-in starter suggestions (not stored until added via POST). */
+  app.get("/v1/incident-templates/suggestions", (c) => {
+    return c.json(STARTER_INCIDENT_TEMPLATES);
+  });
+
+  app.post("/v1/incident-templates", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const body = createIncidentTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const workspaceId = c.get("workspaceId");
+    const existing = await repos.getIncidentTemplateByName(workspaceId, body.data.name);
+    if (existing) return c.json({ error: "name_taken" }, 409);
+    const template = await repos.insertIncidentTemplate({
+      workspaceId,
+      name: body.data.name,
+      defaultStatus: body.data.defaultStatus,
+      message: body.data.message,
+    });
+    await audit(c, repos, "incident_template.created", { type: "incident_template", id: template.id }, {
+      name: template.name,
+      defaultStatus: template.defaultStatus,
+    });
+    return c.json(template, 201);
+  });
+
+  app.patch("/v1/incident-templates/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getIncidentTemplate(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const body = updateIncidentTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    if (body.data.name !== undefined && body.data.name !== existing.name) {
+      const duplicate = await repos.getIncidentTemplateByName(c.get("workspaceId"), body.data.name);
+      if (duplicate && duplicate.id !== id) return c.json({ error: "name_taken" }, 409);
+    }
+    const updated = await repos.updateIncidentTemplate(id, c.get("workspaceId"), body.data);
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "incident_template.updated", { type: "incident_template", id }, {
+      name: updated.name,
+      fields: Object.keys(body.data),
+    });
+    return c.json(updated);
+  });
+
+  app.delete("/v1/incident-templates/:id", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getIncidentTemplate(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const deleted = await repos.deleteIncidentTemplate(id, c.get("workspaceId"));
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "incident_template.deleted", { type: "incident_template", id }, {
+      name: existing.name,
+    });
+    return c.json({ deleted: true });
+  });
 
   // ---- public: heartbeat (push) endpoint — authless, token in the URL ----
 
@@ -2430,6 +2601,9 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       createdBy: c.get("userId"),
       slug,
       name: body.data.name,
+      ...(body.data.autoAnnounceMaintenance !== undefined
+        ? { autoAnnounceMaintenance: body.data.autoAnnounceMaintenance }
+        : {}),
     });
     await repos.setStatusPageMonitors(page.id, body.data.monitorIds);
     await audit(c, repos, "status_page.created", { type: "status_page", id: page.id }, {
@@ -2861,6 +3035,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       // announcement banner (null = hidden)
       announcement: page.announcement,
       showUpcomingMaintenance: page.showUpcomingMaintenance,
+      autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
       upcomingMaintenance,
       monitors: monitorsStatus.map((m, i) => ({
         ...m,
@@ -2897,7 +3072,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!page) return c.json({ error: "not_found" }, 404);
 
     const monitorIds = await repos.listStatusPageMonitorIds(page.id);
-    const [monitors, incidentPage] = await Promise.all([
+    const [monitors, incidentPage, maintenance] = await Promise.all([
       Promise.all(
         monitorIds.map(async (id) => {
           const { name, daily } = await repos.getMonitorDailyUptime(id, HISTORY_DAYS);
@@ -2913,18 +3088,50 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         }),
       ),
       repos.listPublicIncidents(monitorIds, HISTORY_PAGE_SIZE, (pageParam - 1) * HISTORY_PAGE_SIZE),
+      (page.autoAnnounceMaintenance ?? true)
+        ? repos.listPublicMaintenanceNotices(page.workspaceId, monitorIds, 20)
+        : Promise.resolve([]),
     ]);
 
     return c.json({
       slug: page.slug,
       name: page.name,
       monitors,
+      maintenance,
       incidents: {
         items: incidentPage.incidents,
         page: pageParam,
         pageSize: HISTORY_PAGE_SIZE,
         hasMore: incidentPage.hasMore,
       },
+    });
+  });
+
+  /**
+   * Public postmortem content page payload. Serves the full Markdown body only
+   * for PUBLIC postmortems on incidents of monitors published on the page;
+   * private/absent postmortems and incidents from other monitors 404.
+   */
+  app.get("/v1/public/status-pages/:slug/postmortems/:incidentId", async (c) => {
+    const slug = c.req.param("slug");
+    const incidentId = c.req.param("incidentId");
+    if (!slug) return c.json({ error: "invalid_slug" }, 400);
+    if (!UUID_RE.test(incidentId)) return c.json({ error: "not_found" }, 404);
+
+    const page = await repos.getStatusPageBySlug(slug);
+    if (!page) return c.json({ error: "not_found" }, 404);
+
+    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
+    const postmortem = await repos.getPublicPostmortem(monitorIds, incidentId);
+    if (!postmortem) return c.json({ error: "not_found" }, 404);
+
+    return c.json({
+      slug: page.slug,
+      pageName: page.name,
+      logoUrl: page.logoUrl,
+      accentColor: page.accentColor,
+      backgroundColor: page.backgroundColor,
+      ...postmortem,
     });
   });
 
@@ -2940,13 +3147,19 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!page) return c.json({ error: "not_found" }, 404);
 
     const monitorIds = await repos.listStatusPageMonitorIds(page.id);
-    const { incidents } = await repos.listPublicIncidents(monitorIds, FEED_LIMIT, 0);
+    const [{ incidents }, maintenance] = await Promise.all([
+      repos.listPublicIncidents(monitorIds, FEED_LIMIT, 0),
+      (page.autoAnnounceMaintenance ?? true)
+        ? repos.listPublicMaintenanceNotices(page.workspaceId, monitorIds, FEED_LIMIT)
+        : Promise.resolve([]),
+    ]);
 
     const xml = buildStatusFeedRss({
       pageName: page.name,
       slug: page.slug,
       publicUrlBase: deps.statuspagePublicUrl ?? null,
       incidents,
+      maintenance,
     });
     return new Response(xml, {
       headers: { "content-type": "application/rss+xml; charset=utf-8" },

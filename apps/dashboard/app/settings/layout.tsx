@@ -31,10 +31,10 @@ export default async function SettingsLayout({
       </div>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[200px_minmax(0,1fr)] md:gap-8">
-        <div className="min-w-0">
+        <div className="min-w-0 max-w-full">
           <SettingsNav canManage={canManage} mcpEnabled={mcpEnabled} />
         </div>
-        <div className="min-w-0">{children}</div>
+        <div className="min-w-0 max-w-full">{children}</div>
       </div>
     </div>
   );

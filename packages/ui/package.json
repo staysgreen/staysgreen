@@ -8,7 +8,8 @@
     ".": "./src/index.ts",
     "./globals.css": "./src/globals.css",
     "./lib/*": "./src/lib/*.ts",
-    "./components/*": "./src/components/*.tsx"
+    "./components/*": "./src/components/*.tsx",
+    "./markdown": "./src/markdown.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -1443,3 +1443,87 @@ describe("applyRegionalCheck", () => {
     expect(fake.executeCalls.some((c) => sqlChunksToString(c).includes("UPDATE monitors"))).toBe(false);
   });
 });
+
+describe("projectPublicIncident — bodies stay out of public lists", () => {
+  it("exposes root cause and public postmortem timestamp without the body", async () => {
+    const { projectPublicIncident } = await import("./ops");
+    const published = projectPublicIncident(
+      {
+        id: "i1",
+        monitorId: "m1",
+        monitorName: "API",
+        kind: "availability",
+        message: "HTTP 500",
+        startedAt: new Date("2026-03-01T08:00:00Z"),
+        resolvedAt: new Date("2026-03-01T09:00:00Z"),
+        rootCause: "Bad deploy",
+        postmortemPublishedAt: new Date("2026-03-01T10:00:00Z"),
+      },
+      [],
+    );
+    expect(published.rootCause).toBe("Bad deploy");
+    expect(published.postmortemPublishedAt).toBe("2026-03-01T10:00:00.000Z");
+    expect("postmortem" in published).toBe(false);
+    expect(JSON.stringify(published)).not.toContain("Postmortem body");
+  });
+
+  it("keeps private postmortems marked absent (null timestamp, no body)", async () => {
+    const { projectPublicIncident } = await import("./ops");
+    const draft = projectPublicIncident(
+      {
+        id: "i2",
+        monitorId: "m1",
+        monitorName: "API",
+        kind: "availability",
+        message: null,
+        startedAt: new Date("2026-03-01T08:00:00Z"),
+        resolvedAt: null,
+        rootCause: null,
+        postmortemPublishedAt: null,
+      },
+      [],
+    );
+    expect(draft.postmortemPublishedAt).toBeNull();
+    expect("postmortem" in draft).toBe(false);
+  });
+});
+
+describe("projectPublicPostmortem — public/private gate", () => {
+  const base = {
+    id: "i1",
+    monitorId: "m1",
+    monitorName: "API",
+    message: "HTTP 500",
+    rootCause: "Bad deploy",
+    startedAt: new Date("2026-03-01T08:00:00Z"),
+    resolvedAt: new Date("2026-03-01T09:00:00Z"),
+    postmortem: "# Postmortem\n\nDetails.",
+    postmortemPublishedAt: new Date("2026-03-01T10:00:00Z"),
+  };
+
+  it("serves a public non-empty postmortem with incident context", async () => {
+    const { projectPublicPostmortem } = await import("./ops");
+    expect(projectPublicPostmortem(base)).toEqual({
+      incidentId: "i1",
+      monitorId: "m1",
+      monitorName: "API",
+      message: "HTTP 500",
+      rootCause: "Bad deploy",
+      startedAt: "2026-03-01T08:00:00.000Z",
+      resolvedAt: "2026-03-01T09:00:00.000Z",
+      postmortem: "# Postmortem\n\nDetails.",
+      postmortemPublishedAt: "2026-03-01T10:00:00.000Z",
+    });
+  });
+
+  it("returns null for a private postmortem", async () => {
+    const { projectPublicPostmortem } = await import("./ops");
+    expect(projectPublicPostmortem({ ...base, postmortemPublishedAt: null })).toBeNull();
+  });
+
+  it("returns null for an empty public postmortem body", async () => {
+    const { projectPublicPostmortem } = await import("./ops");
+    expect(projectPublicPostmortem({ ...base, postmortem: "   " })).toBeNull();
+    expect(projectPublicPostmortem({ ...base, postmortem: null })).toBeNull();
+  });
+});

@@ -3,7 +3,7 @@
  * loadMailerConfig returns null and callers treat e-mail as disabled.
  */
 import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
-import type { EmailContent, EmailMessage } from "./templates";
+import { escapeHtml, unsubscribeHeaders, type EmailContent, type EmailMessage } from "./templates";
 
 export * from "./templates";
 
@@ -208,3 +208,46 @@ export async function sendEmail(
 
 /** Convenience alias for the plain-text body of an EmailMessage. */
 export type { EmailContent, EmailMessage };
+
+
+/**
+ * Maintenance-notify e-mail for public status-page subscribers (sent by the
+ * monitor worker once when a maintenance occurrence starts and once when it
+ * completes, to CONFIRMED subscribers of opted-in pages). Pure — callers
+ * inject the transport. The unsubscribe link is per-subscription.
+ */
+export function subscriberMaintenanceEmailMessage(input: {
+  pageName: string;
+  pageUrl: string | null;
+  windowName: string;
+  event: "started" | "completed";
+  startsAt: string;
+  endsAt: string;
+  unsubscribeUrl: string | null;
+}): EmailMessage {
+  const started = input.event === "started";
+  const subject = started
+    ? `[Maintenance] ${input.windowName} — ${input.pageName} status page`
+    : `[Maintenance complete] ${input.windowName} — ${input.pageName} status page`;
+  const headline = started
+    ? `Maintenance has started for "${input.windowName}"`
+    : `Maintenance "${input.windowName}" has completed`;
+  const state = started ? "in progress" : "completed";
+  const text =
+    `${headline} on the "${input.pageName}" status page.\n` +
+    `Status: ${state}\n` +
+    `Window: ${input.startsAt} → ${input.endsAt}\n` +
+    (input.pageUrl ? `View live status: ${input.pageUrl}\n` : "") +
+    (input.unsubscribeUrl ? `Unsubscribe: ${input.unsubscribeUrl}\n` : "") +
+    `\n— monitoring`;
+  const html =
+    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
+    `<p><strong>${escapeHtml(headline)}</strong> on the <strong>${escapeHtml(input.pageName)}</strong> status page.</p>` +
+    `<p>Status: ${escapeHtml(state)}<br>Window: ${escapeHtml(input.startsAt)} → ${escapeHtml(input.endsAt)}</p>` +
+    (input.pageUrl ? `<p><a href="${escapeHtml(input.pageUrl)}">View live status</a></p>` : "") +
+    (input.unsubscribeUrl
+      ? `<p style="color:#5b6473"><a href="${escapeHtml(input.unsubscribeUrl)}">Unsubscribe</a> from these updates.</p>`
+      : "") +
+    `</div>`;
+  return { subject, text, html, headers: unsubscribeHeaders(input.unsubscribeUrl) };
+}

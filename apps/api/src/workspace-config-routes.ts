@@ -44,15 +44,23 @@ export function createWorkspaceConfigRoutes(
     const workspaceId = c.get("workspaceId");
     const includeSecrets = flag(c.req.query("includeSecrets"));
 
-    const [workspace, monitors, notificationChannels, monitorChannelMap, pages, maintenanceWindows] =
-      await Promise.all([
-        repos.getWorkspace(workspaceId),
-        repos.listMonitors(workspaceId),
-        repos.listNotificationChannels(workspaceId),
-        repos.listMonitorNotificationChannelMap(workspaceId),
-        repos.listStatusPages(workspaceId),
-        repos.listMaintenanceWindows(workspaceId),
-      ]);
+    const [
+      workspace,
+      monitors,
+      notificationChannels,
+      monitorChannelMap,
+      pages,
+      maintenanceWindows,
+      incidentTemplates,
+    ] = await Promise.all([
+      repos.getWorkspace(workspaceId),
+      repos.listMonitors(workspaceId),
+      repos.listNotificationChannels(workspaceId),
+      repos.listMonitorNotificationChannelMap(workspaceId),
+      repos.listStatusPages(workspaceId),
+      repos.listMaintenanceWindows(workspaceId),
+      repos.listIncidentTemplates(workspaceId),
+    ]);
     if (!workspace) return c.json({ error: "not_found" }, 404);
 
     const statusPages = await Promise.all(
@@ -76,6 +84,7 @@ export function createWorkspaceConfigRoutes(
         monitorChannelMap,
         statusPages,
         maintenanceWindows,
+        incidentTemplates,
       },
       { includeSecrets },
     );
@@ -91,6 +100,7 @@ export function createWorkspaceConfigRoutes(
         notificationChannels: payload.notificationChannels.length,
         statusPages: payload.statusPages.length,
         maintenanceWindows: payload.maintenanceWindows.length,
+        incidentTemplates: payload.incidentTemplates.length,
       },
     );
     if (includeSecrets) {
@@ -138,15 +148,23 @@ export function createWorkspaceConfigRoutes(
       const workspaceId = c.get("workspaceId");
       const dryRun = flag(c.req.query("dryRun"));
 
-      const [workspace, monitors, notificationChannels, monitorChannelMap, pages, maintenanceWindows] =
-        await Promise.all([
-          repos.getWorkspace(workspaceId),
-          repos.listMonitors(workspaceId),
-          repos.listNotificationChannels(workspaceId),
-          repos.listMonitorNotificationChannelMap(workspaceId),
-          repos.listStatusPages(workspaceId),
-          repos.listMaintenanceWindows(workspaceId),
-        ]);
+      const [
+        workspace,
+        monitors,
+        notificationChannels,
+        monitorChannelMap,
+        pages,
+        maintenanceWindows,
+        incidentTemplates,
+      ] = await Promise.all([
+        repos.getWorkspace(workspaceId),
+        repos.listMonitors(workspaceId),
+        repos.listNotificationChannels(workspaceId),
+        repos.listMonitorNotificationChannelMap(workspaceId),
+        repos.listStatusPages(workspaceId),
+        repos.listMaintenanceWindows(workspaceId),
+        repos.listIncidentTemplates(workspaceId),
+      ]);
       if (!workspace) return c.json({ error: "not_found" }, 404);
 
       const statusPages = await Promise.all(
@@ -196,6 +214,7 @@ export function createWorkspaceConfigRoutes(
         monitorChannelMap,
         statusPages,
         maintenanceWindows,
+        incidentTemplates,
         foreignStatusPageSlugs,
         pushTokenOwners,
       });

@@ -43,5 +43,5 @@ export default async function StatusHome({
   const page = await fetchPublicPage(slug);
   if (!page) notFound();
   const history = await fetchPublicHistory(slug, parseHistoryPage((await searchParams).page));
-  return <StatusPageView page={page} history={history} />;
+  return <StatusPageView page={page} history={history} basePath="" />;
 }

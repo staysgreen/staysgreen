@@ -251,6 +251,12 @@ export interface Incident {
   remindersSent?: number;
   nextReminderAt?: string | null;
   lastRemindedAt?: string | null;
+  rootCause: string | null;
+  postmortem: string | null;
+  /** null = private (dashboard only); timestamp = public on status pages. */
+  postmortemPublishedAt: string | null;
+  /** Explicit visibility marker derived from postmortemPublishedAt. */
+  postmortemVisibility?: "private" | "public";
 }
 
 /** One timeline entry of an incident ("investigating", "identified", …). */
@@ -265,6 +271,26 @@ export interface IncidentUpdate {
   createdAt: string;
 }
 
+export type IncidentUpdateStatus = "investigating" | "identified" | "monitoring" | "resolved";
+
+/** Workspace-scoped reusable wording for incident timeline updates. */
+export interface IncidentTemplate {
+  id: string;
+  workspaceId: string;
+  name: string;
+  defaultStatus: IncidentUpdateStatus;
+  message: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Built-in starter suggestion (not stored until added as a template). */
+export interface StarterIncidentTemplate {
+  name: string;
+  defaultStatus: IncidentUpdateStatus;
+  message: string;
+}
+
 export interface StatusPage {
   id: string;
   slug: string;
@@ -276,6 +302,8 @@ export interface StatusPage {
   announcement?: string | null;
   /** Whether the public page lists upcoming maintenance windows. */
   showUpcomingMaintenance?: boolean;
+  /** Whether maintenance windows are announced automatically (default true). */
+  autoAnnounceMaintenance?: boolean;
   createdAt: string;
   monitorIds: string[];
   /** Component groups in display order (GET /:id, list, PATCH responses). */

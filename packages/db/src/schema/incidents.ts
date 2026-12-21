@@ -41,6 +41,12 @@ export const incidents = pgTable(
     remindersSent: integer("reminders_sent").notNull().default(0),
     nextReminderAt: timestamp("next_reminder_at", { withTimezone: true }),
     lastRemindedAt: timestamp("last_reminded_at", { withTimezone: true }),
+    /** Short root-cause summary (≤ 500 chars, API-validated). */
+    rootCause: text("root_cause"),
+    /** Postmortem write-up (Markdown rendered safely on public pages once published). */
+    postmortem: text("postmortem"),
+    /** When the postmortem was made public on status pages (null = private). */
+    postmortemPublishedAt: timestamp("postmortem_published_at", { withTimezone: true }),
   },
   (table) => [
     index("incidents_monitor_started_at_idx").on(table.monitorId, table.startedAt),

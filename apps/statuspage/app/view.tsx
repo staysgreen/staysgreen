@@ -67,6 +67,8 @@ export interface PublicPage {
   announcement?: string | null;
   /** Whether the public page lists upcoming maintenance windows. */
   showUpcomingMaintenance?: boolean;
+  /** Whether maintenance start/end notices are published automatically. */
+  autoAnnounceMaintenance?: boolean;
   upcomingMaintenance?: UpcomingWindow[];
   monitors: PublicMonitor[];
   groups?: PublicGroup[];
@@ -114,18 +116,61 @@ export interface PublicIncident {
   startedAt: string;
   /** null while the incident is ongoing. */
   resolvedAt: string | null;
+  /** Root-cause summary (public when present). */
+  rootCause?: string | null;
+  /**
+   * Timestamp when a public postmortem was published; null/absent when there is
+   * none or it is private. The body is not inlined — the incident links to the
+   * dedicated postmortem page when this is present.
+   */
+  postmortemPublishedAt?: string | null;
   /** Timeline entries oldest → newest (embedded by the history endpoint). */
   updates: PublicIncidentUpdate[];
 }
 
+/** One published maintenance announcement (start/pending completion). */
+export interface PublicMaintenanceNotice {
+  id: string;
+  windowId: string;
+  name: string;
+  /** Concrete occurrence window start/end (ISO UTC). */
+  startsAt: string;
+  endsAt: string;
+  /** When the start announcement was published. */
+  announcedAt: string;
+  /** When the end/resolved announcement was published; null while active. */
+  resolvedAt: string | null;
+  status: "active" | "completed";
+}
+
 export interface PublicHistory {
   monitors: HistoryMonitor[];
+  /** Published maintenance notices for the page's monitors (newest first). */
+  maintenance?: PublicMaintenanceNotice[];
   incidents: {
     items: PublicIncident[];
     page: number;
     pageSize: number;
     hasMore: boolean;
   };
+}
+
+/** Dedicated public postmortem content page payload. */
+export interface PublicPostmortem {
+  slug: string;
+  pageName: string;
+  logoUrl: string | null;
+  accentColor: string | null;
+  backgroundColor: string | null;
+  incidentId: string;
+  monitorId: string;
+  monitorName: string;
+  message: string | null;
+  rootCause: string | null;
+  startedAt: string;
+  resolvedAt: string | null;
+  postmortem: string;
+  postmortemPublishedAt: string;
 }
 
 function statusBadge(status: string, isInMaintenance?: boolean) {
@@ -203,14 +248,41 @@ function DailyBars({ daily }: { daily: DailyUptimePoint[] }) {
   );
 }
 
+function MaintenanceNoticeCard({ notice }: { notice: PublicMaintenanceNotice }) {
+  const completed = notice.status === "completed" || notice.resolvedAt !== null;
+  return (
+    <li className="sp-incident sp-maint-notice">
+      <div className="sp-row-top">
+        <span className="sp-name">{notice.name}</span>
+        {completed ? (
+          <span className="sp-badge sp-ok">completed</span>
+        ) : (
+          <span className="sp-badge sp-maintenance">maintenance</span>
+        )}
+      </div>
+      <div className="sp-incident-msg">Scheduled maintenance</div>
+      <div className="sp-muted sp-last">
+        {formatUtcWindow(notice.startsAt, notice.endsAt)}
+        {notice.resolvedAt
+          ? ` · Completed ${new Date(notice.resolvedAt).toLocaleString()}`
+          : ` · Announced ${new Date(notice.announcedAt).toLocaleString()}`}
+      </div>
+    </li>
+  );
+}
+
 /** Shared renderer for slug pages and custom-domain hosts. */
 export async function StatusPageView({
   page,
   history,
+  basePath,
 }: {
   page: PublicPage;
   history?: PublicHistory | null;
+  /** URL prefix for links ("" on custom-domain root, "/<slug>" otherwise). */
+  basePath?: string;
 }) {
+  const linkBase = basePath ?? `/${encodeURIComponent(page.slug)}`;
   const isDown = (m: PublicMonitor) => m.status === "down" && !m.isInMaintenance;
   const isDegraded = (m: PublicMonitor) => m.status === "degraded" && !m.isInMaintenance;
   const anyDown = page.monitors.some(isDown);
@@ -279,6 +351,25 @@ export async function StatusPageView({
   const incidents = history?.incidents;
   const incidentItems = incidents?.items ?? [];
   const page0 = incidents?.page ?? 1;
+  const maintenanceNotices = history?.maintenance ?? [];
+  const timeline: Array<
+    | { kind: "incident"; at: number; incident: PublicIncident }
+    | { kind: "maintenance"; at: number; notice: PublicMaintenanceNotice }
+  > = [
+    ...incidentItems.map((incident) => ({
+      kind: "incident" as const,
+      at: new Date(incident.startedAt).getTime(),
+      incident,
+    })),
+    // Notices are not paginated; show them alongside the newest incidents.
+    ...(page0 === 1
+      ? maintenanceNotices.map((notice) => ({
+          kind: "maintenance" as const,
+          at: new Date(notice.startsAt).getTime(),
+          notice,
+        }))
+      : []),
+  ].sort((a, b) => b.at - a.at);
 
   // branding overrides (CSS custom props consumed by status.css)
   const accent = page.accentColor?.trim();
@@ -368,12 +459,16 @@ export async function StatusPageView({
       ) : null}
 
       <section className="sp-incidents">
-        <h2 className="sp-section-title">Past incidents</h2>
-        {incidentItems.length === 0 ? (
-          <p className="sp-muted">No incidents recorded.</p>
+        <h2 className="sp-section-title">Incident &amp; maintenance history</h2>
+        {timeline.length === 0 ? (
+          <p className="sp-muted">No incidents or maintenance recorded.</p>
         ) : (
           <ul className="sp-incident-list">
-            {incidentItems.map((inc) => {
+            {timeline.map((item) => {
+              if (item.kind === "maintenance") {
+                return <MaintenanceNoticeCard key={`notice-${item.notice.id}`} notice={item.notice} />;
+              }
+              const inc = item.incident;
               const start = new Date(inc.startedAt);
               const end = inc.resolvedAt ? new Date(inc.resolvedAt) : null;
               const durationMs = (end ?? new Date()).getTime() - start.getTime();
@@ -391,6 +486,12 @@ export async function StatusPageView({
                     )}
                   </div>
                   {inc.message ? <div className="sp-incident-msg">{inc.message}</div> : null}
+                  {inc.rootCause ? (
+                    <div className="sp-root-cause">
+                      <span className="sp-meta-label">Root cause</span>
+                      <p>{inc.rootCause}</p>
+                    </div>
+                  ) : null}
                   {inc.updates && inc.updates.length > 0 ? (
                     <ol className="sp-updates">
                       {inc.updates.map((u, idx) => (
@@ -418,6 +519,19 @@ export async function StatusPageView({
                         </li>
                       ))}
                     </ol>
+                  ) : null}
+                  {inc.postmortemPublishedAt ? (
+                    <div className="sp-postmortem-link-row">
+                      <a
+                        className="sp-postmortem-link"
+                        href={`${linkBase}/postmortems/${encodeURIComponent(inc.id)}`}
+                      >
+                        Read the postmortem <span aria-hidden="true">→</span>
+                      </a>
+                      <span className="sp-muted">
+                        Published {new Date(inc.postmortemPublishedAt).toLocaleString()}
+                      </span>
+                    </div>
                   ) : null}
                   <div className="sp-muted sp-last">
                     {start.toLocaleString()} → {end ? end.toLocaleString() : "ongoing"} ·{" "}
@@ -468,6 +582,19 @@ export async function fetchPublicHistory(slug: string, page = 1): Promise<Public
   );
   if (!res.ok) return null;
   return (await res.json()) as PublicHistory;
+}
+
+/** Dedicated public postmortem page payload; null = unavailable (404/API down). */
+export async function fetchPublicPostmortem(
+  slug: string,
+  incidentId: string,
+): Promise<PublicPostmortem | null> {
+  const res = await fetch(
+    `${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/postmortems/${encodeURIComponent(incidentId)}`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) return null;
+  return (await res.json()) as PublicPostmortem;
 }
 
 /** Parses ?page= — anything invalid falls back to page 1. */

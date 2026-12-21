@@ -155,7 +155,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     listIncidents: vi.fn().mockResolvedValue([]),
     getIncident: vi.fn().mockResolvedValue(null),
     acknowledgeIncident: vi.fn().mockResolvedValue(null),
-    updateIncidentNotes: vi.fn().mockResolvedValue(null),
+    updateIncident: vi.fn().mockResolvedValue(null),
     listIncidentUpdates: vi.fn().mockResolvedValue([]),
     insertIncidentUpdate: vi
       .fn()
@@ -166,6 +166,30 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
           createdAt: new Date("2026-01-02T04:00:00Z"),
         }) as never,
       ),
+    listIncidentTemplates: vi.fn().mockResolvedValue([]),
+    getIncidentTemplate: vi.fn().mockResolvedValue(null),
+    getIncidentTemplateByName: vi.fn().mockResolvedValue(null),
+    insertIncidentTemplate: vi.fn().mockImplementation((values: Record<string, unknown>) =>
+      Promise.resolve({
+        id: "abababab-abab-abab-abab-abababababab",
+        ...values,
+        createdAt: new Date("2026-01-03T00:00:00Z"),
+        updatedAt: new Date("2026-01-03T00:00:00Z"),
+      }) as never,
+    ),
+    updateIncidentTemplate: vi.fn().mockImplementation((id: string, _ws: string, patch: Record<string, unknown>) =>
+      Promise.resolve({
+        id,
+        workspaceId: WS_ID,
+        name: "Template",
+        defaultStatus: "investigating",
+        message: "Update",
+        createdAt: new Date("2026-01-03T00:00:00Z"),
+        updatedAt: new Date("2026-01-03T00:00:00Z"),
+        ...patch,
+      }) as never,
+    ),
+    deleteIncidentTemplate: vi.fn().mockResolvedValue(true),
     getStatusPageBySlug: vi.fn().mockResolvedValue(null),
     listStatusPages: vi.fn().mockResolvedValue([]),
     insertStatusPage: vi.fn().mockResolvedValue({ id: "44444444-4444-4444-4444-444444444444", userId: USER_ID, slug: "status", name: "Status", createdAt: new Date() }),
@@ -260,6 +284,8 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     }),
     listPublicIncidents: vi.fn().mockResolvedValue({ incidents: [], hasMore: false }),
     listUpcomingMaintenance: vi.fn().mockResolvedValue([]),
+    listPublicMaintenanceNotices: vi.fn().mockResolvedValue([]),
+    getPublicPostmortem: vi.fn().mockResolvedValue(null),
     getStatusPageById: vi.fn().mockResolvedValue(null),
     getDomainByHost: vi.fn().mockResolvedValue(null),
     getDomainById: vi.fn().mockResolvedValue(null),
@@ -5103,6 +5129,9 @@ describe("incident acknowledge & notes", () => {
       acknowledgedBy: null,
       acknowledgedByName: null,
       notes: null,
+      rootCause: null,
+      postmortem: null,
+      postmortemPublishedAt: null,
       ...overrides,
     };
   }
@@ -5201,7 +5230,8 @@ describe("incident acknowledge & notes", () => {
 
   it("updates notes (PATCH, 200)", async () => {
     const repos = fakeRepos({
-      updateIncidentNotes: vi.fn().mockResolvedValue(incidentFixture({ notes: "DB pool exhausted" })),
+      getIncident: vi.fn().mockResolvedValue(incidentFixture()),
+      updateIncident: vi.fn().mockResolvedValue(incidentFixture({ notes: "DB pool exhausted" })),
     });
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(incidentUrl(), {
@@ -5210,14 +5240,15 @@ describe("incident acknowledge & notes", () => {
       body: JSON.stringify({ notes: "DB pool exhausted" }),
     });
     expect(res.status).toBe(200);
-    expect(repos.updateIncidentNotes).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, "DB pool exhausted");
+    expect(repos.updateIncident).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, { notes: "DB pool exhausted" });
     const body = (await res.json()) as { notes: string | null };
     expect(body.notes).toBe("DB pool exhausted");
   });
 
   it("clears notes with null (PATCH)", async () => {
     const repos = fakeRepos({
-      updateIncidentNotes: vi.fn().mockResolvedValue(incidentFixture({ notes: null })),
+      getIncident: vi.fn().mockResolvedValue(incidentFixture()),
+      updateIncident: vi.fn().mockResolvedValue(incidentFixture({ notes: null })),
     });
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(incidentUrl(), {
@@ -5226,7 +5257,7 @@ describe("incident acknowledge & notes", () => {
       body: JSON.stringify({ notes: null }),
     });
     expect(res.status).toBe(200);
-    expect(repos.updateIncidentNotes).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, null);
+    expect(repos.updateIncident).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, { notes: null });
   });
 
   it("rejects an oversized note (400)", async () => {
@@ -5238,7 +5269,7 @@ describe("incident acknowledge & notes", () => {
       body: JSON.stringify({ notes: "x".repeat(5001) }),
     });
     expect(res.status).toBe(400);
-    expect(repos.updateIncidentNotes).not.toHaveBeenCalled();
+    expect(repos.updateIncident).not.toHaveBeenCalled();
   });
 
   it("viewers cannot edit notes (403)", async () => {
@@ -5250,13 +5281,13 @@ describe("incident acknowledge & notes", () => {
       body: JSON.stringify({ notes: "nope" }),
     });
     expect(res.status).toBe(403);
-    expect(repos.updateIncidentNotes).not.toHaveBeenCalled();
+    expect(repos.updateIncident).not.toHaveBeenCalled();
   });
 
   it("404s on notes update for an incident in another workspace", async () => {
     const repos = fakeRepos({
       getMonitor: vi.fn().mockResolvedValue(null),
-      updateIncidentNotes: vi.fn().mockResolvedValue(incidentFixture()),
+      updateIncident: vi.fn().mockResolvedValue(incidentFixture()),
     });
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(incidentUrl(), {
@@ -5265,7 +5296,7 @@ describe("incident acknowledge & notes", () => {
       body: JSON.stringify({ notes: "hi" }),
     });
     expect(res.status).toBe(404);
-    expect(repos.updateIncidentNotes).not.toHaveBeenCalled();
+    expect(repos.updateIncident).not.toHaveBeenCalled();
   });
 
   it("lists incidents with the new fields (GET monitor incidents)", async () => {
@@ -7482,5 +7513,743 @@ describe("GET /v1/onboarding", () => {
     expect(repos.listNotificationChannels).not.toHaveBeenCalled();
     expect(repos.listStatusPages).not.toHaveBeenCalled();
     expect(repos.listMembers).not.toHaveBeenCalled();
+  });
+});
+
+describe("incident postmortems & root cause", () => {
+  const INCIDENT_ID = "88888888-8888-8888-8888-888888888888";
+
+  function fixture(overrides: Record<string, unknown> = {}) {
+    return {
+      id: INCIDENT_ID,
+      monitorId: MONITOR_ID,
+      message: "HTTP 500",
+      startedAt: new Date("2026-01-02T00:00:00Z"),
+      resolvedAt: new Date("2026-01-02T01:00:00Z"),
+      acknowledgedAt: null,
+      acknowledgedBy: null,
+      acknowledgedByName: null,
+      notes: null,
+      rootCause: null,
+      postmortem: null,
+      postmortemPublishedAt: null,
+      ...overrides,
+    };
+  }
+
+  function url(path = ""): string {
+    return `/v1/monitors/${MONITOR_ID}/incidents/${INCIDENT_ID}${path}`;
+  }
+
+  async function patchRequest(app: ReturnType<typeof createApp>, body: unknown, headers: Record<string, string> = {}) {
+    return app.request(url(), {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function lastAudit(repos: Repos) {
+    const calls = (repos.insertAuditLog as ReturnType<typeof vi.fn>).mock.calls;
+    return calls[calls.length - 1]![0] as { action: string; metadata: Record<string, unknown> };
+  }
+
+  it("saves root cause and a private postmortem without publishing", async () => {
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(fixture()),
+      updateIncident: vi.fn().mockImplementation((_m: string, _i: string, patch: Record<string, unknown>) =>
+        Promise.resolve(fixture({ ...patch })),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, {
+      rootCause: "  Config typo  ",
+      postmortem: "## Timeline\n\n- 08:00 deploy",
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateIncident).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, {
+      rootCause: "Config typo",
+      postmortem: "## Timeline\n\n- 08:00 deploy",
+    });
+    const body = (await res.json()) as {
+      rootCause: string;
+      postmortem: string;
+      postmortemPublishedAt: string | null;
+      postmortemVisibility: string;
+    };
+    expect(body.rootCause).toBe("Config typo");
+    expect(body.postmortem).toContain("## Timeline");
+    expect(body.postmortemPublishedAt).toBeNull();
+    expect(body.postmortemVisibility).toBe("private");
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident.updated",
+      metadata: { fields: ["rootCause", "postmortem"] },
+    });
+  });
+
+  it("marks an existing postmortem public with postmortemVisibility: public and audits it", async () => {
+    const existing = fixture({ postmortem: "Root cause analysis", postmortemPublishedAt: null });
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(existing),
+      updateIncident: vi.fn().mockImplementation((_m: string, _i: string, patch: Record<string, unknown>) =>
+        Promise.resolve(fixture({ ...existing, ...patch })),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortemVisibility: "public" });
+    expect(res.status).toBe(200);
+    const patch = (repos.updateIncident as ReturnType<typeof vi.fn>).mock.calls[0]![2] as {
+      postmortemPublishedAt: Date;
+    };
+    expect(patch.postmortemPublishedAt).toBeInstanceOf(Date);
+    const body = (await res.json()) as { postmortemPublishedAt: string; postmortemVisibility: string };
+    expect(body.postmortemPublishedAt).toBeTruthy();
+    expect(body.postmortemVisibility).toBe("public");
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident.postmortem_published",
+      metadata: { postmortemVisibility: "public" },
+    });
+  });
+
+  it("saves content and marks it public in one request", async () => {
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(fixture()),
+      updateIncident: vi.fn().mockImplementation((_m: string, _i: string, patch: Record<string, unknown>) =>
+        Promise.resolve(fixture({ ...patch })),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, {
+      rootCause: "Bad deploy",
+      postmortem: "Details",
+      postmortemVisibility: "public",
+    });
+    expect(res.status).toBe(200);
+    const patch = (repos.updateIncident as ReturnType<typeof vi.fn>).mock.calls[0]![2] as Record<string, unknown>;
+    expect(patch).toMatchObject({ rootCause: "Bad deploy", postmortem: "Details" });
+    expect(patch.postmortemPublishedAt).toBeInstanceOf(Date);
+    expect(lastAudit(repos).action).toBe("incident.postmortem_published");
+  });
+
+  it("rejects making a postmortem public without text (400 postmortem_required)", async () => {
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(fixture({ postmortem: null })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortemVisibility: "public" });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("postmortem_required");
+    expect(repos.updateIncident).not.toHaveBeenCalled();
+    expect(repos.insertAuditLog).not.toHaveBeenCalled();
+  });
+
+  it("rejects public visibility when the supplied postmortem is blank", async () => {
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(fixture({ postmortem: "old" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortem: "   ", postmortemVisibility: "public" });
+    expect(res.status).toBe(400);
+    expect(repos.updateIncident).not.toHaveBeenCalled();
+  });
+
+  it("marks a public postmortem private and clears postmortemPublishedAt", async () => {
+    const published = fixture({
+      postmortem: "Details",
+      postmortemPublishedAt: new Date("2026-01-03T00:00:00Z"),
+    });
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(published),
+      updateIncident: vi.fn().mockResolvedValue({ ...published, postmortemPublishedAt: null }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortemVisibility: "private" });
+    expect(res.status).toBe(200);
+    expect(repos.updateIncident).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, {
+      postmortemPublishedAt: null,
+    });
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident.postmortem_unpublished",
+      metadata: { postmortemVisibility: "private" },
+    });
+    expect(((await res.json()) as { postmortemVisibility: string }).postmortemVisibility).toBe("private");
+  });
+
+  it("auto-makes private when a public postmortem text is cleared", async () => {
+    const published = fixture({
+      postmortem: "Details",
+      postmortemPublishedAt: new Date("2026-01-03T00:00:00Z"),
+    });
+    const repos = fakeRepos({
+      getIncident: vi.fn().mockResolvedValue(published),
+      updateIncident: vi.fn().mockResolvedValue({ ...published, postmortem: null, postmortemPublishedAt: null }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortem: "  " });
+    expect(res.status).toBe(200);
+    expect(repos.updateIncident).toHaveBeenCalledWith(MONITOR_ID, INCIDENT_ID, {
+      postmortem: null,
+      postmortemPublishedAt: null,
+    });
+    expect(lastAudit(repos).action).toBe("incident.postmortem_unpublished");
+  });
+
+  it("is idempotent when marking an already public postmortem public", async () => {
+    const published = fixture({
+      postmortem: "Details",
+      postmortemPublishedAt: new Date("2026-01-03T00:00:00Z"),
+    });
+    const repos = fakeRepos({ getIncident: vi.fn().mockResolvedValue(published) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { postmortemVisibility: "public" });
+    expect(res.status).toBe(200);
+    expect(repos.updateIncident).not.toHaveBeenCalled();
+    expect(repos.insertAuditLog).not.toHaveBeenCalled();
+    expect(((await res.json()) as { postmortemVisibility: string }).postmortemVisibility).toBe("public");
+  });
+
+  it("validates length limits and empty bodies", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    for (const body of [
+      {},
+      { rootCause: "x".repeat(501) },
+      { postmortem: "x".repeat(20001) },
+      { notes: "x".repeat(5001) },
+      { postmortemVisibility: "yes" },
+      { postmortemPublished: true },
+      { unknownField: true },
+    ]) {
+      const res = await patchRequest(app, body);
+      // unknown-only payloads are stripped to {} by Zod and rejected
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("forbids viewers (403) without writing or auditing", async () => {
+    const repos = fakeRepos({
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { rootCause: "nope" }, { "x-workspace-id": WS_ID });
+    expect(res.status).toBe(403);
+    expect(repos.updateIncident).not.toHaveBeenCalled();
+    expect(repos.insertAuditLog).not.toHaveBeenCalled();
+  });
+
+  it("404s when the incident is unknown", async () => {
+    const repos = fakeRepos({ getIncident: vi.fn().mockResolvedValue(null) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patchRequest(app, { rootCause: "Ghost" });
+    expect(res.status).toBe(404);
+    expect(repos.updateIncident).not.toHaveBeenCalled();
+  });
+
+  it("returns the new fields and visibility from GET monitor incidents", async () => {
+    const repos = fakeRepos({
+      listIncidents: vi.fn().mockResolvedValue([
+        fixture({
+          rootCause: "Bad deploy",
+          postmortem: "Details",
+          postmortemPublishedAt: new Date("2026-03-01T10:00:00Z"),
+        }),
+        fixture({ id: "99999999-9999-9999-9999-999999999999", postmortem: "Private notes" }),
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/incidents`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<Record<string, unknown>>;
+    expect(body[0]).toMatchObject({
+      rootCause: "Bad deploy",
+      postmortem: "Details",
+      postmortemPublishedAt: "2026-03-01T10:00:00.000Z",
+      postmortemVisibility: "public",
+    });
+    expect(body[1]).toMatchObject({ postmortemVisibility: "private", postmortemPublishedAt: null });
+  });
+
+  it("serves one incident with visibility for the dedicated editor page (viewer readable)", async () => {
+    const repos = fakeRepos({
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+      getIncident: vi.fn().mockResolvedValue(
+        fixture({
+          rootCause: "Bad deploy",
+          postmortem: "**Private** notes",
+          postmortemPublishedAt: null,
+        }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(url(), {
+      headers: { ...authed(await authedToken()), "x-workspace-id": WS_ID },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      id: INCIDENT_ID,
+      postmortem: "**Private** notes",
+      postmortemVisibility: "private",
+      rootCause: "Bad deploy",
+    });
+  });
+
+  it("404s GET single incident for unknown monitor/incident", async () => {
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ getMonitor: vi.fn().mockResolvedValue(null) }),
+    });
+    expect((await app.request(url(), { headers: authed(await authedToken()) })).status).toBe(404);
+    const app2 = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ getIncident: vi.fn().mockResolvedValue(null) }),
+    });
+    expect((await app2.request(url(), { headers: authed(await authedToken()) })).status).toBe(404);
+  });
+});
+
+describe("incident update templates", () => {
+  const TPL_ID = "abababab-abab-abab-abab-abababababab";
+  const OTHER_TPL_ID = "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd";
+
+  function fixture(overrides: Record<string, unknown> = {}) {
+    return {
+      id: TPL_ID,
+      workspaceId: WS_ID,
+      name: "Investigating — database",
+      defaultStatus: "investigating",
+      message: "We are looking into database latency.",
+      createdAt: new Date("2026-01-03T00:00:00Z"),
+      updatedAt: new Date("2026-01-03T00:00:00Z"),
+      ...overrides,
+    };
+  }
+
+  function lastAudit(repos: Repos) {
+    const calls = (repos.insertAuditLog as ReturnType<typeof vi.fn>).mock.calls;
+    return calls[calls.length - 1]![0] as { action: string; targetType: string; targetId: string; metadata: Record<string, unknown> };
+  }
+
+  it("lists templates for any role including viewers", async () => {
+    const repos = fakeRepos({
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+      listIncidentTemplates: vi.fn().mockResolvedValue([fixture()]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/incident-templates", {
+      headers: { ...authed(await authedToken()), "x-workspace-id": WS_ID },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([expect.objectContaining({ id: TPL_ID, name: "Investigating — database" })]);
+  });
+
+  it("serves built-in starter suggestions", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request("/v1/incident-templates/suggestions", {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<{ name: string; defaultStatus: string; message: string }>;
+    expect(body.map((s) => s.defaultStatus)).toEqual(["investigating", "identified", "monitoring", "resolved"]);
+    expect(body.every((s) => s.message.length > 0)).toBe(true);
+  });
+
+  it("creates a template (default status investigating) and audits it", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/incident-templates", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "  Triage  ", message: "  We are investigating.  " }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertIncidentTemplate).toHaveBeenCalledWith({
+      workspaceId: WS_ID,
+      name: "Triage",
+      defaultStatus: "investigating",
+      message: "We are investigating.",
+    });
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident_template.created",
+      targetType: "incident_template",
+      metadata: { name: "Triage" },
+    });
+    const body = (await res.json()) as { name: string; defaultStatus: string };
+    expect(body.name).toBe("Triage");
+    expect(body.defaultStatus).toBe("investigating");
+  });
+
+  it("accepts an explicit default status", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/incident-templates", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Resolved", defaultStatus: "resolved", message: "Fixed." }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertIncidentTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultStatus: "resolved" }),
+    );
+  });
+
+  it("rejects duplicate template names (409)", async () => {
+    const repos = fakeRepos({ getIncidentTemplateByName: vi.fn().mockResolvedValue(fixture()) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/incident-templates", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Investigating — database", message: "dup" }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("name_taken");
+    expect(repos.insertIncidentTemplate).not.toHaveBeenCalled();
+  });
+
+  it("validates create bodies (400)", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    for (const body of [
+      { name: "", message: "x" },
+      { name: "x".repeat(101), message: "x" },
+      { name: "Name", message: "" },
+      { name: "Name", message: "x".repeat(2001) },
+      { name: "Name", message: "ok", defaultStatus: "outage" },
+      {},
+    ]) {
+      const res = await app.request("/v1/incident-templates", {
+        method: "POST",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("forbids viewers from creating, updating and deleting templates", async () => {
+    const viewer = {
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+      getIncidentTemplate: vi.fn().mockResolvedValue(fixture()),
+    };
+    const repos = fakeRepos(viewer);
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const headers = { ...authed(await authedToken()), "x-workspace-id": WS_ID, "content-type": "application/json" };
+    expect(
+      (
+        await app.request("/v1/incident-templates", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ name: "T", message: "M" }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/v1/incident-templates/${TPL_ID}`, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ name: "T2" }),
+        })
+      ).status,
+    ).toBe(403);
+    expect((await app.request(`/v1/incident-templates/${TPL_ID}`, { method: "DELETE", headers })).status).toBe(403);
+    expect(repos.insertIncidentTemplate).not.toHaveBeenCalled();
+    expect(repos.updateIncidentTemplate).not.toHaveBeenCalled();
+    expect(repos.deleteIncidentTemplate).not.toHaveBeenCalled();
+    expect(repos.insertAuditLog).not.toHaveBeenCalled();
+  });
+
+  it("updates a template and audits the changed fields", async () => {
+    const repos = fakeRepos({ getIncidentTemplate: vi.fn().mockResolvedValue(fixture()) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/incident-templates/${TPL_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Monitoring", defaultStatus: "monitoring", message: "Watching." }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateIncidentTemplate).toHaveBeenCalledWith(TPL_ID, WS_ID, {
+      name: "Monitoring",
+      defaultStatus: "monitoring",
+      message: "Watching.",
+    });
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident_template.updated",
+      targetId: TPL_ID,
+      metadata: { fields: ["name", "defaultStatus", "message"] },
+    });
+  });
+
+  it("rejects renaming to an existing template name (409) but allows unchanged name", async () => {
+    const repos = fakeRepos({
+      getIncidentTemplate: vi.fn().mockResolvedValue(fixture({ name: "Old" })),
+      getIncidentTemplateByName: vi.fn().mockResolvedValue(fixture({ id: OTHER_TPL_ID, name: "Taken" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const conflict = await app.request(`/v1/incident-templates/${TPL_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Taken" }),
+    });
+    expect(conflict.status).toBe(409);
+
+    repos.getIncidentTemplateByName = vi.fn().mockResolvedValue(fixture({ name: "Old" }));
+    const same = await app.request(`/v1/incident-templates/${TPL_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Old", message: "Updated" }),
+    });
+    expect(same.status).toBe(200);
+  });
+
+  it("rejects empty or invalid PATCH bodies (400)", async () => {
+    const repos = fakeRepos({ getIncidentTemplate: vi.fn().mockResolvedValue(fixture()) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const body of [{}, { message: "" }, { defaultStatus: "nope" }, { name: "x".repeat(101) }]) {
+      const res = await app.request(`/v1/incident-templates/${TPL_ID}`, {
+        method: "PATCH",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("404s updating/deleting an unknown or foreign-workspace template", async () => {
+    const repos = fakeRepos({ getIncidentTemplate: vi.fn().mockResolvedValue(null) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const headers = { ...authed(await authedToken()), "x-workspace-id": WS_ID };
+    expect(
+      (
+        await app.request(`/v1/incident-templates/${TPL_ID}`, {
+          method: "PATCH",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ name: "New" }),
+        })
+      ).status,
+    ).toBe(404);
+    expect((await app.request(`/v1/incident-templates/${TPL_ID}`, { method: "DELETE", headers })).status).toBe(404);
+  });
+
+  it("deletes a template and audits it", async () => {
+    const repos = fakeRepos({ getIncidentTemplate: vi.fn().mockResolvedValue(fixture()) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/incident-templates/${TPL_ID}`, {
+      method: "DELETE",
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ deleted: true });
+    expect(repos.deleteIncidentTemplate).toHaveBeenCalledWith(TPL_ID, WS_ID);
+    expect(lastAudit(repos)).toMatchObject({
+      action: "incident_template.deleted",
+      targetId: TPL_ID,
+      metadata: { name: "Investigating — database" },
+    });
+  });
+});
+
+describe("public maintenance announcements & status page opt-out", () => {
+  const notice = {
+    id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    windowId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    name: "DB upgrade",
+    startsAt: "2026-06-02T02:00:00.000Z",
+    endsAt: "2026-06-02T03:00:00.000Z",
+    announcedAt: "2026-06-02T02:00:05.000Z",
+    resolvedAt: "2026-06-02T03:00:06.000Z",
+    status: "completed",
+  };
+
+  function page(overrides: Record<string, unknown> = {}) {
+    return {
+      id: PAGE_ID,
+      slug: "status",
+      name: "Status",
+      workspaceId: WS_ID,
+      userId: USER_ID,
+      announcement: null,
+      showUpcomingMaintenance: false,
+      autoAnnounceMaintenance: true,
+      createdAt: new Date(),
+      ...overrides,
+    };
+  }
+
+  it("includes maintenance notices in the public history and exposes autoAnnounceMaintenance", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(page()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listPublicMaintenanceNotices: vi.fn().mockResolvedValue([notice]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/public/status-pages/status/history");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { maintenance: unknown[] };
+    expect(body.maintenance).toEqual([notice]);
+    expect(repos.listPublicMaintenanceNotices).toHaveBeenCalledWith(WS_ID, [MONITOR_ID], 20);
+
+    const pageRes = await app.request("/v1/public/status-pages/status");
+    expect(pageRes.status).toBe(200);
+    expect(((await pageRes.json()) as { autoAnnounceMaintenance: boolean }).autoAnnounceMaintenance).toBe(true);
+  });
+
+  it("omits maintenance notices from history and feed when the page opts out", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(page({ autoAnnounceMaintenance: false })),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const historyRes = await app.request("/v1/public/status-pages/status/history");
+    expect(historyRes.status).toBe(200);
+    expect(((await historyRes.json()) as { maintenance: unknown[] }).maintenance).toEqual([]);
+    const feedRes = await app.request("/v1/public/status-pages/status/feed");
+    expect(feedRes.status).toBe(200);
+    const xml = await feedRes.text();
+    expect(xml).not.toContain("DB upgrade");
+    expect(repos.listPublicMaintenanceNotices).not.toHaveBeenCalled();
+  });
+
+  it("publishes maintenance start/end items in the public RSS feed", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(page()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listPublicIncidents: vi.fn().mockResolvedValue({
+        incidents: [
+          {
+            id: "i1",
+            monitorId: MONITOR_ID,
+            monitorName: "site",
+            message: "down",
+            startedAt: "2026-06-01T08:00:00.000Z",
+            resolvedAt: "2026-06-01T09:00:00.000Z",
+            rootCause: "Overload",
+            postmortemPublishedAt: "2026-06-01T10:00:00.000Z",
+            updates: [],
+          },
+        ],
+        hasMore: false,
+      }),
+      listPublicMaintenanceNotices: vi.fn().mockResolvedValue([notice]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, statuspagePublicUrl: "https://status.example.com" });
+    const res = await app.request("/v1/public/status-pages/status/feed");
+    expect(res.status).toBe(200);
+    const xml = await res.text();
+    expect(xml).toContain("DB upgrade: scheduled maintenance");
+    expect(xml).toContain("DB upgrade: maintenance completed");
+    expect(xml).toContain("Root cause: Overload");
+    expect(xml).toContain("Postmortem: https://status.example.com/status/postmortems/i1");
+    expect(xml).not.toContain("Full secret postmortem body");
+    expect(repos.listPublicMaintenanceNotices).toHaveBeenCalledWith(WS_ID, [MONITOR_ID], 30);
+  });
+
+  it("updates autoAnnounceMaintenance on PATCH status pages", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(page()),
+      updateStatusPage: vi.fn().mockResolvedValue(page({ autoAnnounceMaintenance: false })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/status-pages/${PAGE_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ autoAnnounceMaintenance: false }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateStatusPage).toHaveBeenCalledWith(PAGE_ID, WS_ID, { autoAnnounceMaintenance: false });
+    expect(((await res.json()) as { autoAnnounceMaintenance: boolean }).autoAnnounceMaintenance).toBe(false);
+  });
+
+  it("passes autoAnnounceMaintenance on status page creation", async () => {
+    const repos = fakeRepos({
+      insertStatusPage: vi.fn().mockResolvedValue({ ...page({ autoAnnounceMaintenance: false }) }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/status-pages", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Status", slug: "status", monitorIds: [], autoAnnounceMaintenance: false }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertStatusPage).toHaveBeenCalledWith(
+      expect.objectContaining({ autoAnnounceMaintenance: false }),
+    );
+  });
+});
+
+
+describe("public postmortem content page endpoint", () => {
+  const POSTMORTEM_ID = "12121212-1212-1212-1212-121212121212";
+  function page(overrides: Record<string, unknown> = {}) {
+    return {
+      id: PAGE_ID,
+      slug: "status",
+      name: "Status",
+      workspaceId: WS_ID,
+      logoUrl: "/v1/public/files/status-pages/logo.png",
+      accentColor: "#1a7f4b",
+      backgroundColor: "#0b0f19",
+      ...overrides,
+    };
+  }
+  const publicPostmortem = {
+    incidentId: POSTMORTEM_ID,
+    monitorId: MONITOR_ID,
+    monitorName: "site",
+    message: "HTTP 500",
+    rootCause: "Bad deploy",
+    startedAt: "2026-03-01T08:00:00.000Z",
+    resolvedAt: "2026-03-01T09:00:00.000Z",
+    postmortem: "## Timeline\n\nFixed.",
+    postmortemPublishedAt: "2026-03-01T10:00:00.000Z",
+  };
+
+  it("returns a public postmortem with page branding and incident context", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(page()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      getPublicPostmortem: vi.fn().mockResolvedValue(publicPostmortem),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/public/status-pages/status/postmortems/${POSTMORTEM_ID}`);
+    expect(res.status).toBe(200);
+    expect(repos.getPublicPostmortem).toHaveBeenCalledWith([MONITOR_ID], POSTMORTEM_ID);
+    expect(await res.json()).toEqual({
+      slug: "status",
+      pageName: "Status",
+      logoUrl: "/v1/public/files/status-pages/logo.png",
+      accentColor: "#1a7f4b",
+      backgroundColor: "#0b0f19",
+      ...publicPostmortem,
+    });
+  });
+
+  it("404s for private postmortems (repo returns null)", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue(page()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      getPublicPostmortem: vi.fn().mockResolvedValue(null),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/public/status-pages/status/postmortems/${POSTMORTEM_ID}`);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toBe("not_found");
+  });
+
+  it("404s for malformed incident ids without hitting the repo", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/public/status-pages/status/postmortems/not-a-uuid");
+    expect(res.status).toBe(404);
+    expect(repos.getStatusPageBySlug).not.toHaveBeenCalled();
+  });
+
+  it("404s for unknown status page slugs", async () => {
+    const repos = fakeRepos({ getStatusPageBySlug: vi.fn().mockResolvedValue(null) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/public/status-pages/nope/postmortems/${POSTMORTEM_ID}`);
+    expect(res.status).toBe(404);
+    expect(repos.getPublicPostmortem).not.toHaveBeenCalled();
   });
 });

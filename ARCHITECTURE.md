@@ -421,8 +421,9 @@ self-host-friendly deployment.
   `NOTIFICATION_DELIVERY_RETENTION_DAYS` (default 30; `0` disables).
 - **Weekly digest:** sent at `DIGEST_HOUR_UTC` on the workspace's digest day.
 - **Status-page subscribers:** double opt-in. Confirm/unsubscribe tokens are
-  single-purpose; incident open/resolve e-mails go to confirmed subscribers
-  only. Subscription endpoints always answer `202 {ok:true}` and never reveal
+  single-purpose; incident open/resolve and maintenance start/completed e-mails
+  go to confirmed subscribers only, once per event/occurrence. Subscription
+  endpoints always answer `202 {ok:true}` and never reveal
   whether an address is already subscribed. They are protected by the shared
   PostgreSQL fixed-window limiter (default 10 req/min/IP for subscribe and
   600 req/min/IP for public reads/confirm/unsubscribe/domain lookups), shared
@@ -469,16 +470,18 @@ and restore a versioned JSON document covering the workspace's configuration.
   status/history/snooze state),
   notification channels of every type (Slack, Telegram, e-mail, webhook,
   Discord, ntfy, Gotify, Teams, PagerDuty), monitor↔channel assignments,
-  status pages (branding, announcement, upcoming-maintenance toggle, component
-  groups, monitor ordering and group assignments) and maintenance windows.
+  status pages (branding, announcement, upcoming-maintenance toggle, automatic
+  maintenance-announcement toggle, component groups, monitor ordering and group
+  assignments), maintenance windows and workspace incident-update templates.
   Escalation channels are exported as document channel keys and remapped on
   import. The exported workspace name is informational — the importer never
   renames the target workspace. Status-page custom domains, members/invites,
   sessions, audit logs, subscribers, API tokens, account-security/TOTP state,
   notification deliveries, worker/system health, alert snooze state, in-app
-  notifications and all runtime data (checks, incidents, rollups) are
-  deliberately excluded. There are no workspace-scoped templates or per-group
-  overrides in the schema, so none are exported.
+  notifications and all runtime data (checks, incidents, rollups, maintenance
+  notices) are deliberately excluded. Per-group overrides do not exist in the
+  schema; there are no other workspace-scoped templates beyond incident-update
+  templates.
 - **Stable keys, never client IDs:** the exporter assigns deterministic
   per-document keys (`monitor-1`, `channel-1`, `group-1`, …) and all
   cross-references point at those keys. The importer validates every reference,
@@ -487,8 +490,9 @@ and restore a versioned JSON document covering the workspace's configuration.
   monitors and channels by name (channels of another type are a conflict
   error), status pages by slug (same workspace → updated if different, foreign
   workspace → error), maintenance windows by name (updated when schedule/scope
-  differs). Existing monitor/channel links are kept; missing links are added
-  without removing others.
+  differs) and incident-update templates by name (updated when status/message
+  differ; duplicates in one document are rejected). Existing monitor/channel
+  links are kept; missing links are added without removing others.
 - **Secrets:** default exports redact channel webhook URLs/secrets/tokens
   (Slack/Discord/Teams webhook URLs, webhook signing secret, ntfy/Gotify
   tokens, PagerDuty routing key), monitor push tokens, legacy Slack webhook
@@ -507,7 +511,6 @@ and restore a versioned JSON document covering the workspace's configuration.
   transactional apply that respects a locked deployment retention policy (the
   retention change is skipped with a warning). Existing per-monitor
   export/import (`/v1/monitors/export|import`) remains unchanged.
-
 ### Workspaces and access control
 
 Everything is scoped to a workspace, not a user. Middleware resolves the
@@ -705,6 +708,44 @@ owner to admin in one transaction.
 
 - Branding: logo URL, accent colour, background colour; optional R2 upload.
 - Component groups, incident history, announcements, maintenance notices.
+- **Incident postmortems:** incidents carry `rootCause` (≤ 500 chars),
+  `postmortem` (≤ 20 000 chars, minimal Markdown subset) and
+  `postmortemPublishedAt` (non-null = **public**, null = **private**).
+  API payloads expose the derived `postmortemVisibility` (`public` | `private`).
+  Public postmortems require non-empty text; clearing the body makes it private.
+  Private postmortems stay dashboard-only. Public history/feed projections
+  (`projectPublicIncident` in `packages/db/src/ops.ts`) never include postmortem
+  bodies — only `postmortemPublishedAt`, so public incident entries link to a
+  dedicated content page (`/{slug}/postmortems/:incidentId`, or
+  `/postmortems/:incidentId` on custom-domain hosts). That page fetches
+  `GET /v1/public/status-pages/:slug/postmortems/:incidentId`, which returns
+  the body only for public postmortems belonging to monitors published on the
+  page (`projectPublicPostmortem` gates private/empty bodies to 404). The RSS
+  feed includes the postmortem link, not the body. The shared safe Markdown
+  renderer (`packages/ui/src/markdown.tsx`) never uses raw HTML: only headings,
+  paragraphs, lists, fenced/inline code, bold/italic, horizontal rules and
+  http(s)/mailto links are rendered, with all text escaped by React and unsafe
+  link schemes rejected as literal text. The dashboard edits postmortems on a
+  dedicated page (`/monitors/:id/incidents/:incidentId/postmortem`) with a
+  Markdown toolbar, split live preview, and public/private visibility picker.
+- **Incident update templates:** workspace-scoped `incident_templates`
+  (`name`, `defaultStatus`, `message`; unique per workspace) with CRUD at
+  `/v1/incident-templates` (viewer read, write roles mutate, audit entries).
+  `GET /v1/incident-templates/suggestions` serves built-in starter wording for
+  one-click creation; the dashboard quick-picks templates (or starters) in the
+  incident timeline composer and prefills status + message, still editable.
+- **Automatic maintenance announcements:** the monitor worker detects active
+  maintenance occurrences and endpoint transitions on every scheduler tick.
+  A `maintenance_notices` row per (window, occurrence) is inserted with
+  `ON CONFLICT DO NOTHING` (unique key makes start announcements idempotent
+  across workers and weekly recurrences); `resolved_at` is stamped atomically
+  for the end notice. Status pages expose a start/completed entry in the public
+  history timeline and RSS feed (start + end items), and confirmed subscribers
+  of affected pages receive one start e-mail and one completion e-mail per
+  occurrence. Per-page `autoAnnounceMaintenance` (default **true**,
+  backwards-compatible opt-out) disables notices/feed items/e-mails for that
+  page. Only pages containing at least one monitor in the window scope are
+  affected (NULL/empty window scope = all workspace monitors).
 - Custom domains are DNS-verified before they resolve.
 - Degraded monitors render as `degraded` rows with amber badges, component
   groups derive `degraded` when any member is degraded (maintenance still
@@ -713,9 +754,9 @@ owner to admin in one transaction.
   the 90-day history bars stay availability-based (`ok/total`), since slow
   checks are successful availability checks. Public JSON includes incident
   `kind` and check `slow` flags.
-- RSS 2.0 feed of the 30 most recent incidents (open + resolved) at
-  `/{slug}/feed.xml`, `/feed.xml` on custom-domain hosts, and
-  `GET /v1/public/status-pages/:slug/feed` on the API.
+- RSS 2.0 feed of the 30 most recent incidents (open + resolved) and published
+  maintenance notices (start/end items) at `/{slug}/feed.xml`, `/feed.xml` on
+  custom-domain hosts, and `GET /v1/public/status-pages/:slug/feed` on the API.
 - Embeddable status badges (including `degraded`) and a public JSON summary.
 
 ## 3. Repository layout

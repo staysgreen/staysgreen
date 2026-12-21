@@ -33,7 +33,8 @@ import { pushExpiryOutcome } from "./push";
 import type { EmailSender } from "./notify-email";
 import { createTelegramSender, type TelegramSender } from "./notify-telegram";
 import { startDigestScheduler } from "./digest";
-import { createSubscriberNotifier } from "./notify-subscribers";
+import { createMaintenanceSubscriberNotifier, createSubscriberNotifier } from "./notify-subscribers";
+import { processMaintenanceAnnouncements } from "./maintenance-announcements";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
 
@@ -183,6 +184,14 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
         logger,
       })
     : null;
+  const maintenanceSubscriberNotifier = opts.subscribers
+    ? createMaintenanceSubscriberNotifier({
+        db: opts.db,
+        mailer: opts.subscribers.mailer,
+        publicUrlBase: opts.subscribers.publicUrlBase,
+        logger,
+      })
+    : null;
   let running = false;
   const heartbeatStartedAt = opts.heartbeat?.startedAt ?? new Date();
 
@@ -318,6 +327,31 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
           }
         }),
       ]);
+      // Maintenance start/end announcements: idempotent across workers; a
+      // failure never affects check execution.
+      try {
+        const announcements = await processMaintenanceAnnouncements({
+          db: opts.db,
+          logger,
+          onStarted: maintenanceSubscriberNotifier
+            ? ({ window, notice }) => maintenanceSubscriberNotifier(window, notice, "started")
+            : undefined,
+          onEnded: maintenanceSubscriberNotifier
+            ? ({ window, notice }) => maintenanceSubscriberNotifier(window, notice, "completed")
+            : undefined,
+        });
+        if (announcements.started > 0 || announcements.ended > 0) {
+          logger.info(
+            { started: announcements.started, ended: announcements.ended },
+            "maintenance announcements processed",
+          );
+        }
+      } catch (err) {
+        logger.error(
+          { err: err instanceof Error ? err.message : String(err) },
+          "maintenance announcement scan failed",
+        );
+      }
     } catch (err) {
       logger.error({ err: err instanceof Error ? err.message : String(err) }, "scheduler tick failed");
     } finally {

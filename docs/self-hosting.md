@@ -300,6 +300,29 @@ Deliverability tools:
   verified when GitHub supplies a primary verified e-mail address (the
   public-profile e-mail fallback stays unverified).
 
+### Incident communication & maintenance notices
+
+- Incidents support a short **root cause** and a **postmortem** (Markdown:
+  headings, lists, emphasis, code and http(s)/mailto links; raw HTML is always
+  escaped) edited on a dedicated dashboard page with a Markdown toolbar and
+  live preview. Each postmortem is marked **Private** (readable only in the
+  dashboard; never returned by public APIs/feeds) or **Public** (public
+  incident entries link to a dedicated postmortem content page on the status
+  site). Postmortem bodies are never inlined into incident history or feeds —
+  only public ones are served by the public postmortem endpoint.
+- **Settings → Incident templates** stores workspace-scoped status-page
+  wording (name, default status, message) with starter suggestions. Templates
+  can be quick-picked in the incident timeline composer and remain editable
+  before posting.
+- When a maintenance window becomes active, the worker automatically publishes
+  a notice on affected status pages (history timeline and RSS feed) and e-mails
+  confirmed subscribers once per occurrence; a completed notice is published
+  when the window ends. Weekly windows are handled per occurrence and multiple
+  workers are safe (idempotent inserts/updates). Disable this per status page
+  in the designer via **Announce maintenance automatically** (enabled by
+  default). E-mails still require SMTP and `STATUSPAGE_PUBLIC_URL`.
+
+
 ## 6. GitHub OAuth (optional)
 
 Create a GitHub OAuth App with the callback URL:
@@ -625,9 +648,11 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
 - **Included:** workspace settings (retention override, digest), monitors
   (including response-time degradation thresholds and alert reminder /
   escalation policy), all notification channel types, monitor↔channel links,
-  status pages (branding, announcement, groups, monitor ordering/group
-  assignments) and maintenance windows. Escalation channels are exported as
-  document channel keys and remapped on import. The exported workspace name is
+  status pages (branding, announcement, upcoming-maintenance and automatic
+  maintenance-announcement toggles, groups, monitor ordering/group
+  assignments), maintenance windows and workspace incident-update templates.
+  Escalation channels are exported as document channel keys and remapped on
+  import. The exported workspace name is
   informational; importing does not rename the target workspace. Uploaded logo
   URLs are kept as URLs — copy the object or re-upload if you move storage.
 - **Excluded:** runtime and account data — checks, incidents and timelines,
@@ -650,7 +675,8 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
   a different type is an error); status pages are matched by slug and updated
   if they differ (a slug owned by another workspace is an error); maintenance
   windows are matched by name and updated when their schedule or monitor scope
-  differs. Existing monitor/channel links are never removed.
+  differs; incident-update templates are matched by name and updated when their
+  default status or message differs. Existing monitor/channel links are never removed.
 - Deployments that lock retention via a retention policy will have imported
   retention changes skipped with a warning; digest settings still apply.
 

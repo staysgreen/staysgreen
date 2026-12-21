@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { Monitor, Workspace } from "@staysgreen/db";
 import {
   bulkMonitorActionSchema,
+  createIncidentTemplateSchema,
   createIncidentUpdateSchema,
   createMaintenanceWindowSchema,
   createMonitorSchema,
@@ -19,6 +20,7 @@ import {
   reorderStatusPageGroupsSchema,
   snoozeMonitorSchema,
   updateIncidentSchema,
+  updateIncidentTemplateSchema,
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
   updateNotificationChannelSchema,
@@ -545,6 +547,21 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       body: (input) => ({ notes: input.notes }),
     }),
     apiTool(runtime, {
+      name: "incidents_update",
+      title: "Update incident details",
+      description:
+        "Set notes, root cause, postmortem (Markdown-safe subset) and mark the postmortem private or public. Public postmortems link from public incident entries to a dedicated page; private ones stay dashboard-only.",
+      inputSchema: updateIncidentSchema.extend({ monitorId: z.guid(), incidentId: z.guid() }),
+      scopes: ["incidents:write"],
+      annotations: { idempotentHint: true },
+      method: "PATCH",
+      path: (input) => `/v1/monitors/${enc(input.monitorId)}/incidents/${enc(input.incidentId)}`,
+      body: (input) => {
+        const { monitorId: _m, incidentId: _i, ...patch } = input as Record<string, unknown>;
+        return patch;
+      },
+    }),
+    apiTool(runtime, {
       name: "incidents_list_updates",
       title: "List incident updates",
       description: "List the timeline updates of an incident, newest first.",
@@ -564,6 +581,67 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       method: "POST",
       path: (input) => `/v1/monitors/${enc(input.monitorId)}/incidents/${enc(input.incidentId)}/updates`,
       body: (input) => ({ status: input.status, message: input.message }),
+    }),
+  );
+
+  // ---- incident update templates ----
+
+  tools.push(
+    apiTool(runtime, {
+      name: "incident_templates_list",
+      title: "List incident update templates",
+      description: "List reusable workspace incident update templates.",
+      inputSchema: z.object({}),
+      scopes: ["incidents:read"],
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      method: "GET",
+      path: () => "/v1/incident-templates",
+    }),
+    apiTool(runtime, {
+      name: "incident_templates_suggestions",
+      title: "List starter incident templates",
+      description: "Built-in starter suggestions for incident update templates (not yet saved in the workspace).",
+      inputSchema: z.object({}),
+      scopes: ["incidents:read"],
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      method: "GET",
+      path: () => "/v1/incident-templates/suggestions",
+    }),
+    apiTool(runtime, {
+      name: "incident_templates_create",
+      title: "Create incident update template",
+      description: "Create a reusable incident update template (name, defaultStatus, message).",
+      inputSchema: createIncidentTemplateSchema,
+      scopes: ["incidents:write"],
+      annotations: { idempotentHint: false },
+      method: "POST",
+      path: () => "/v1/incident-templates",
+      body: (input) => input,
+    }),
+    apiTool(runtime, {
+      name: "incident_templates_update",
+      title: "Update incident update template",
+      description: "Update an incident update template's name, defaultStatus or message.",
+      inputSchema: updateIncidentTemplateSchema.extend({ id: z.guid() }),
+      scopes: ["incidents:write"],
+      annotations: { idempotentHint: true },
+      method: "PATCH",
+      path: (input) => `/v1/incident-templates/${enc(input.id)}`,
+      body: (input) => {
+        const { id: _id, ...patch } = input as { id: string } & Record<string, unknown>;
+        return patch;
+      },
+    }),
+    apiTool(runtime, {
+      name: "incident_templates_delete",
+      title: "Delete incident update template",
+      description: "Delete an incident update template permanently.",
+      inputSchema: idSchema,
+      scopes: ["incidents:write", "danger:write"],
+      annotations: { destructiveHint: true, idempotentHint: true },
+      confirmation: (_ctx, input) => `Delete incident template ${input.id}?`,
+      method: "DELETE",
+      path: (input) => `/v1/incident-templates/${enc(input.id)}`,
     }),
   );
 
@@ -718,7 +796,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       name: "status_pages_update",
       title: "Update status page",
       description:
-        "Update name, monitorIds, component group assignments/order, branding colors, announcement banner or upcoming-maintenance toggle.",
+        "Update name, monitorIds, component group assignments/order, branding colors, announcement banner, upcoming-maintenance toggle or autoAnnounceMaintenance.",
       inputSchema: updateStatusPageSchema.extend({ id: z.guid() }),
       scopes: ["statuspages:write"],
       annotations: { idempotentHint: true },

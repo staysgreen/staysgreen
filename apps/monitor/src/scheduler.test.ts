@@ -28,6 +28,10 @@ vi.mock("@staysgreen/db", async (importOriginal) => {
     pruneOldWorkerHeartbeats: vi.fn().mockResolvedValue(0),
     upsertWorkerHeartbeat: vi.fn().mockResolvedValue(undefined),
     pruneOldNotificationDeliveries: vi.fn().mockResolvedValue(3),
+    listActiveMaintenanceWindows: vi.fn().mockResolvedValue([]),
+    listMaintenanceNoticesDueEnd: vi.fn().mockResolvedValue([]),
+    insertMaintenanceNoticeIfNew: vi.fn().mockResolvedValue(null),
+    resolveMaintenanceNotice: vi.fn().mockResolvedValue(null),
     openIncident: vi.fn(),
     recordCheck: vi.fn(),
     resolveOpenIncidents: vi.fn(),
@@ -36,6 +40,10 @@ vi.mock("@staysgreen/db", async (importOriginal) => {
     setMonitorSslExpiry: vi.fn(),
   };
 });
+
+vi.mock("./maintenance-announcements", () => ({
+  processMaintenanceAnnouncements: vi.fn().mockResolvedValue({ started: 0, ended: 0 }),
+}));
 
 import {
   claimDueMonitors,
@@ -51,6 +59,7 @@ import {
   pruneRateLimitBuckets,
   upsertWorkerHeartbeat,
 } from "@staysgreen/db";
+import { processMaintenanceAnnouncements } from "./maintenance-announcements";
 import {
   DEFAULT_BATCH_SIZE,
   DEFAULT_SCAN_INTERVAL_MS,
@@ -405,6 +414,20 @@ describe("scheduler regional claim mode", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(claimDueMonitors).toHaveBeenCalledWith(db, 50);
     expect(claimDueMonitorsForRegion).not.toHaveBeenCalled();
+    scheduler.stop();
+  });
+});
+
+
+describe("scheduler maintenance announcements", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("runs the maintenance announcement scan on each scheduler tick", async () => {
+    vi.clearAllMocks();
+    const scheduler = startScheduler({ db });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(processMaintenanceAnnouncements).toHaveBeenCalled();
     scheduler.stop();
   });
 });

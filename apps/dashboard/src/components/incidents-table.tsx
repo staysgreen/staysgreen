@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -14,7 +15,9 @@ import {
   DialogTitle,
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
   Table,
@@ -24,7 +27,12 @@ import {
   TableHeader,
   TableRow,
 } from "@staysgreen/ui";
-import type { Incident, IncidentUpdate } from "@/lib/api";
+import type {
+  Incident,
+  IncidentTemplate,
+  IncidentUpdate,
+  StarterIncidentTemplate,
+} from "@/lib/api";
 
 const NOTES_MAX = 5000;
 const UPDATE_MAX = 2000;
@@ -60,6 +68,20 @@ function byLabel(incident: Incident): string {
   return incident.acknowledgedByName ?? incident.acknowledgedBy ?? "—";
 }
 
+/** One-line preview of a Markdown postmortem for the incident row summary. */
+function postmortemSnippet(markdown: string): string {
+  const text = markdown
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+[.)]\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`>#]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
+}
+
 /** Incidents table with acknowledge + inline notes editing + incident timeline (client-side). */
 export default function IncidentsTable({
   monitorId,
@@ -86,6 +108,56 @@ export default function IncidentsTable({
   const [postStatus, setPostStatus] = useState<UpdateStatus>("investigating");
   const [postMessage, setPostMessage] = useState("");
   const [postBusy, setPostBusy] = useState(false);
+  const [templates, setTemplates] = useState<IncidentTemplate[] | null>(null);
+  const [suggestions, setSuggestions] = useState<StarterIncidentTemplate[]>([]);
+  const [templatesError, setTemplatesError] = useState(false);
+  const [templatePick, setTemplatePick] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      fetch("/api/incident-templates"),
+      fetch("/api/incident-templates/suggestions"),
+    ])
+      .then(async ([tRes, sRes]) => {
+        if (cancelled) return;
+        if (!tRes.ok || !sRes.ok) {
+          setTemplatesError(true);
+          setTemplates([]);
+          return;
+        }
+        const tData = (await tRes.json()) as IncidentTemplate[];
+        const sData = (await sRes.json()) as StarterIncidentTemplate[];
+        if (cancelled) return;
+        setTemplates(tData);
+        setSuggestions(sData);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setTemplatesError(true);
+        setTemplates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function applyTemplate(value: string) {
+    setTemplatePick(value);
+    if (value.startsWith("tpl:")) {
+      const t = templates?.find((item) => `tpl:${item.id}` === value);
+      if (t) {
+        setPostStatus(t.defaultStatus);
+        setPostMessage(t.message);
+      }
+    } else if (value.startsWith("starter:")) {
+      const s = suggestions[Number(value.slice("starter:".length))];
+      if (s) {
+        setPostStatus(s.defaultStatus);
+        setPostMessage(s.message);
+      }
+    }
+  }
 
   async function acknowledge(incident: Incident) {
     setError(null);
@@ -151,7 +223,10 @@ export default function IncidentsTable({
   async function toggleTimeline(incident: Incident) {
     const next = expandedId === incident.id ? null : incident.id;
     setExpandedId(next);
-    if (next) setPostMessage("");
+    if (next) {
+      setPostMessage("");
+      setTemplatePick(undefined);
+    }
     if (!next || updatesByIncident[incident.id]) return;
     setTimelineLoading(true);
     const res = await fetch(`/api/monitors/${monitorId}/incidents/${incident.id}/updates`);
@@ -204,6 +279,7 @@ export default function IncidentsTable({
       ...all,
       [incident.id]: (all[incident.id] ?? []).map((u) => (u.id === tempId ? saved : u)),
     }));
+    setTemplatePick(undefined);
     toast.success("Update posted.");
     router.refresh();
   }
@@ -218,17 +294,17 @@ export default function IncidentsTable({
       {incidents.length === 0 ? (
         <p className="p-4 text-sm text-muted-foreground">No incidents.</p>
       ) : (
-        <Table>
+        <Table className="table-fixed">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-8 pl-4">
                 <span className="sr-only">Timeline</span>
               </TableHead>
-              <TableHead>Started</TableHead>
-              <TableHead>Resolved</TableHead>
+              <TableHead className="w-[100px] sm:w-[150px] md:w-[190px]">Started</TableHead>
+              <TableHead className="hidden w-[190px] md:table-cell">Resolved</TableHead>
               <TableHead>Message</TableHead>
-              <TableHead>Acknowledged</TableHead>
-              <TableHead className="pr-4 text-right">Notes</TableHead>
+              <TableHead className="hidden w-[200px] md:table-cell">Acknowledged</TableHead>
+              <TableHead className="w-[96px] pr-4 text-right sm:w-[150px] md:w-[180px]">Notes</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -255,13 +331,19 @@ export default function IncidentsTable({
                         <span className="sr-only">Toggle incident timeline</span>
                       </button>
                     </TableCell>
-                    <TableCell suppressHydrationWarning className="py-2 font-mono text-[12.5px] text-muted-foreground">
+                    <TableCell
+                      suppressHydrationWarning
+                      className="py-2 font-mono text-[11.5px] whitespace-normal text-muted-foreground"
+                    >
                       {new Date(i.startedAt).toLocaleString()}
                     </TableCell>
-                    <TableCell suppressHydrationWarning className="py-2 font-mono text-[12.5px] text-muted-foreground">
+                    <TableCell
+                      suppressHydrationWarning
+                      className="hidden py-2 font-mono text-[11.5px] whitespace-normal text-muted-foreground md:table-cell"
+                    >
                       {i.resolvedAt ? new Date(i.resolvedAt).toLocaleString() : <span className="text-down-text">open</span>}
                     </TableCell>
-                    <TableCell className="py-2 text-[12.5px] text-muted-foreground">
+                    <TableCell className="py-2 text-[12.5px] whitespace-normal text-muted-foreground">
                       <span className="inline-flex flex-wrap items-center gap-1.5">
                         {i.kind === "performance" && (
                           <span className="inline-flex shrink-0 items-center rounded-full border border-degraded/30 bg-degraded/10 px-2 py-0.5 text-[10.5px] font-medium tracking-wide text-degraded-text uppercase">
@@ -271,9 +353,9 @@ export default function IncidentsTable({
                         <span>{i.message ?? "-"}</span>
                       </span>
                     </TableCell>
-                    <TableCell className="py-2 text-[12.5px]">
+                    <TableCell className="hidden py-2 text-[12.5px] md:table-cell">
                       {acknowledged ? (
-                        <span className="inline-flex items-center gap-1.5 text-up-text">
+                        <span className="inline-flex flex-wrap items-center gap-1.5 text-up-text">
                           <span aria-hidden="true" className="size-1.5 rounded-full bg-up" />
                           <span>
                             {byLabel(i)}
@@ -294,9 +376,27 @@ export default function IncidentsTable({
                       )}
                     </TableCell>
                     <TableCell className="py-2 pr-4 text-right text-[12.5px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-2">
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+                        {i.postmortemPublishedAt ? (
+                          <span
+                            title="Postmortem is public on status pages"
+                            className="rounded-full border border-up/30 bg-up/10 px-1.5 py-0.5 text-[10px] font-medium text-up-text"
+                          >
+                            public
+                          </span>
+                        ) : i.postmortem ? (
+                          <span
+                            title="Postmortem is private — dashboard only"
+                            className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          >
+                            private
+                          </span>
+                        ) : null}
                         {i.notes && (
-                          <span title={i.notes} className="max-w-40 truncate font-mono text-[11.5px]">
+                          <span
+                            title={i.notes}
+                            className="hidden max-w-32 truncate font-mono text-[11.5px] sm:inline"
+                          >
                             {i.notes}
                           </span>
                         )}
@@ -308,8 +408,12 @@ export default function IncidentsTable({
                   </TableRow>
                   {expanded && (
                     <TableRow key={`${i.id}-timeline`} className="hover:bg-transparent">
-                      <TableCell id={`incident-timeline-${i.id}`} colSpan={6} className="bg-muted/30 px-4 py-3">
-                        <div className="flex flex-col gap-3">
+                      <TableCell
+                        id={`incident-timeline-${i.id}`}
+                        colSpan={6}
+                        className="bg-muted/30 px-3 py-3 whitespace-normal sm:px-4"
+                      >
+                        <div className="flex min-w-0 flex-col gap-3">
                           <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
                             Incident timeline
                           </p>
@@ -339,8 +443,111 @@ export default function IncidentsTable({
                               ))}
                             </ol>
                           )}
+                          <div className="rounded-md border border-border bg-background p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                                  Postmortem
+                                </span>
+                                {i.postmortem ? (
+                                  i.postmortemPublishedAt ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-up/30 bg-up/10 px-2 py-0.5 text-[10.5px] font-medium text-up-text">
+                                      <span aria-hidden="true" className="size-1.5 rounded-full bg-up" />
+                                      Public
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                      Private
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-[11.5px] text-muted-foreground">Not written yet</span>
+                                )}
+                              </div>
+                              <Button variant="outline" size="sm" asChild>
+                                <Link
+                                  href={`/monitors/${monitorId}/incidents/${i.id}/postmortem`}
+                                >
+                                  {i.postmortem ? "Open postmortem" : "Write postmortem"}
+                                </Link>
+                              </Button>
+                            </div>
+                            {i.rootCause ? (
+                              <p className="mt-1.5 text-[12px] text-muted-foreground">
+                                <span className="font-medium text-foreground">Root cause:</span>{" "}
+                                {i.rootCause}
+                              </p>
+                            ) : null}
+                            {i.postmortem ? (
+                              <p className="mt-1 line-clamp-2 text-[12px] text-muted-foreground">
+                                {postmortemSnippet(i.postmortem)}
+                              </p>
+                            ) : (
+                              <p className="mt-1 text-[12px] text-muted-foreground">
+                                Write a postmortem with Markdown preview and choose whether it is
+                                public on status pages or private to your dashboard.
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-2 border-t border-border pt-3">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                              {templatesError ? (
+                                <span className="text-[11.5px] text-muted-foreground">
+                                  Templates unavailable.
+                                </span>
+                              ) : templates === null ? (
+                                <span className="text-[11.5px] text-muted-foreground">
+                                  Loading templates…
+                                </span>
+                              ) : (
+                                <>
+                                  {templates.length > 0 || suggestions.length > 0 ? (
+                                    <Select value={templatePick} onValueChange={applyTemplate}>
+                                      <SelectTrigger
+                                        aria-label="Insert update template"
+                                        className="h-8 w-full text-[12.5px] sm:w-56"
+                                      >
+                                        <SelectValue placeholder="Insert update template…" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {templates.length > 0 && (
+                                          <SelectGroup>
+                                            <SelectLabel>Workspace templates</SelectLabel>
+                                            {templates.map((t) => (
+                                              <SelectItem key={t.id} value={`tpl:${t.id}`}>
+                                                {t.name}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectGroup>
+                                        )}
+                                        {suggestions.length > 0 && (
+                                          <SelectGroup>
+                                            <SelectLabel>Starter suggestions</SelectLabel>
+                                            {suggestions.map((s, idx) => (
+                                              <SelectItem key={`starter-${idx}`} value={`starter:${idx}`}>
+                                                Starter: {s.name}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectGroup>
+                                        )}
+                                      </SelectContent>
+                                    </Select>
+                                  ) : (
+                                    <span className="text-[11.5px] text-muted-foreground">
+                                      No templates yet.
+                                    </span>
+                                  )}
+                                  <Link
+                                    href="/settings/templates"
+                                    className="text-[11.5px] text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
+                                  >
+                                    Manage templates
+                                  </Link>
+                                </>
+                              )}
+                            </div>
                           <form
-                            className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-start"
+                            className="flex flex-col gap-2 sm:flex-row sm:items-start"
                             onSubmit={(e) => {
                               e.preventDefault();
                               void postUpdate(i);
@@ -373,6 +580,7 @@ export default function IncidentsTable({
                               {postBusy ? "Posting…" : "Post update"}
                             </Button>
                           </form>
+                          </div>
                         </div>
                       </TableCell>
                     </TableRow>
