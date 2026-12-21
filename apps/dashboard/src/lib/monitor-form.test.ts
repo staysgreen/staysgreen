@@ -16,6 +16,7 @@ function makeState(overrides: Partial<MonitorFormState> = {}): MonitorFormState 
     intervalSeconds: "60",
     timeoutSeconds: "30",
     failureThreshold: "1",
+    minFailedRegions: "1",
     expiryReminderDays: "30",
     ignoreTlsErrors: false,
     keyword: "",
@@ -70,6 +71,7 @@ describe("monitor form payload builder", () => {
       intervalSeconds: 60,
       timeoutSeconds: 30,
       failureThreshold: 1,
+      minFailedRegions: 1,
       notificationChannelIds: [],
       ignoreTlsErrors: true,
       grpcService: "my.package.Health",
@@ -367,5 +369,35 @@ describe("monitor form payload builder", () => {
     expect(monitorTargetLabel({ ...base, type: "whois", target: "example.com" })).toBe(
       "example.com",
     );
+  });
+});
+
+describe("minFailedRegions payload", () => {
+  it("sends the normalized confirming-regions value for active monitor types", () => {
+    const payload = buildMonitorPayload(
+      makeState({ type: "http", target: "https://example.com", minFailedRegions: " 2 " }),
+      { editing: false },
+    );
+    expect(payload.minFailedRegions).toBe(2);
+
+    const clampedHigh = buildMonitorPayload(
+      makeState({ type: "tcp", target: "db.internal", port: "5432", minFailedRegions: "99" }),
+      { editing: true },
+    );
+    expect(clampedHigh.minFailedRegions).toBe(10);
+
+    const clampedLow = buildMonitorPayload(
+      makeState({ type: "ssl", target: "example.com", minFailedRegions: "0" }),
+      { editing: true },
+    );
+    expect(clampedLow.minFailedRegions).toBe(1);
+  });
+
+  it("forces push/heartbeat monitors to keep the region-less default 1", () => {
+    const payload = buildMonitorPayload(
+      makeState({ type: "push", minFailedRegions: "4", cronExpression: "*/5 * * * *" }),
+      { editing: false },
+    );
+    expect(payload.minFailedRegions).toBe(1);
   });
 });

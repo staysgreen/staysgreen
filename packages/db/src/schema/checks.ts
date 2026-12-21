@@ -18,12 +18,17 @@ export const checks = pgTable(
     // or the failure reason for failed checks (e.g. "expected 2xx, got 500",
     // structured assertion failure). null when there is nothing to report.
     message: text("message"),
+    // region name reported by a regional probe worker (PROBE_REGION). null for
+    // region-less checks: push heartbeats and legacy single-worker deployments.
+    region: text("region"),
     checkedAt: timestamp("checked_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
   (table) => [
     index("checks_monitor_checked_at_idx").on(table.monitorId, table.checkedAt),
+    // per-region history / latest result lookups
+    index("checks_monitor_region_checked_at_idx").on(table.monitorId, table.region, table.checkedAt),
   ],
 );
 

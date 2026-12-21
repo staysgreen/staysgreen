@@ -5,6 +5,7 @@ import {
   type Check,
   type Incident,
   type Monitor,
+  type MonitorRegionsResponse,
   type MonitorUptime,
   type NotificationChannel,
   type NotificationDeliveriesPage,
@@ -16,10 +17,12 @@ import IncidentsTable from "@/components/incidents-table";
 import NotificationDeliveries from "@/components/notification-deliveries";
 import { SslBadge } from "@/components/ssl-badge";
 import PushMonitorPanel from "@/components/push-monitor-panel";
+import RegionalStatusPanel from "@/components/regional-status-panel";
 import ResponseTimePanel from "@/components/response-time-panel";
 import { SnoozeBanner } from "@/components/snooze-control";
 import { describeReminderPolicy } from "@/lib/alert-policy";
 import { monitorTargetLabel, monitorTypeLabel } from "@/lib/monitor-form";
+import { shouldShowRegionalPanel } from "@/lib/regions";
 import {
   StatusBadge,
   MicroLabel,
@@ -126,7 +129,7 @@ async function MonitorDetailContent({
     typeof sp.window === "string" ? sp.window : undefined,
   );
 
-  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes, deliveriesRes, meRes] = await Promise.all([
+  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes, deliveriesRes, meRes, regionsRes] = await Promise.all([
     apiFetch(`/v1/monitors/${id}`),
     apiFetch(`/v1/monitors/${id}/checks?limit=60`),
     apiFetch(`/v1/monitors/${id}/incidents?limit=10`),
@@ -134,6 +137,7 @@ async function MonitorDetailContent({
     apiFetch(`/v1/notification-channels`),
     apiFetch(`/v1/notification-deliveries?monitorId=${id}&limit=5`),
     apiFetch("/v1/auth/me"),
+    apiFetch(`/v1/monitors/${id}/regions`),
   ]);
 
   if (monitorRes.status === 401) {
@@ -171,6 +175,9 @@ async function MonitorDetailContent({
     d30: null,
   };
   const buckets: UptimeBucket[] = uptime?.buckets ?? [];
+  const regions: MonitorRegionsResponse | null = regionsRes.ok
+    ? ((await regionsRes.json()) as MonitorRegionsResponse)
+    : null;
 
   // Channel names for the metadata line + escalation policy summary
   const channels = channelsRes.ok ? ((await channelsRes.json()) as NotificationChannel[]) : [];
@@ -190,6 +197,7 @@ async function MonitorDetailContent({
   const okCount = checks.filter((c) => c.ok).length;
   const uptimePct = total > 0 ? Math.round((okCount / total) * 100) : null;
   const last = checks[0];
+  const showCheckRegions = checks.some((c) => Boolean(c.region));
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:py-10">
@@ -260,6 +268,9 @@ async function MonitorDetailContent({
         )}
         {monitor.type !== "push" ? ` · timeout ${monitor.timeoutSeconds}s` : ""}
         · down after {monitor.failureThreshold} consecutive failure{monitor.failureThreshold === 1 ? "" : "s"}
+        {monitor.type !== "push" && monitor.minFailedRegions > 1
+          ? ` · needs ≥${monitor.minFailedRegions} failing regions`
+          : ""}
         {monitor.responseTimeThresholdMs != null
           ? ` · degraded above ${monitor.responseTimeThresholdMs} ms for ${monitor.responseTimeThresholdConsecutive} slow check${monitor.responseTimeThresholdConsecutive === 1 ? "" : "s"}`
           : ""}
@@ -409,6 +420,11 @@ async function MonitorDetailContent({
         </div>
       </div>
 
+      {/* Regional probe status (shown once regions report, or when consensus is required) */}
+      {shouldShowRegionalPanel(monitor.minFailedRegions, regions?.regions.length ?? 0) && (
+        <RegionalStatusPanel data={regions} />
+      )}
+
       {/* Uptime */}
       <Card className="mb-4">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border py-3">
@@ -495,6 +511,7 @@ async function MonitorDetailContent({
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-4">Time</TableHead>
+                  {showCheckRegions && <TableHead className="hidden sm:table-cell">Region</TableHead>}
                   <TableHead>Result</TableHead>
                   <TableHead className="pr-4 text-right">Duration</TableHead>
                 </TableRow>
@@ -505,7 +522,23 @@ async function MonitorDetailContent({
                     <TableCell className="py-2 pl-4 font-mono text-[12.5px] text-muted-foreground">
                       {new Date(c.checkedAt).toLocaleTimeString()}
                     </TableCell>
+                    {showCheckRegions && (
+                      <TableCell className="hidden py-2 sm:table-cell">
+                        {c.region ? (
+                          <span className="inline-flex items-center rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                            {c.region}
+                          </span>
+                        ) : (
+                          <span className="text-[12px] text-muted-foreground">–</span>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell className="whitespace-normal break-words py-2">
+                      {showCheckRegions && c.region && (
+                        <span className="mr-2 inline-flex items-center rounded-md border border-border bg-muted px-1.5 py-0.5 align-middle font-mono text-[10.5px] text-muted-foreground sm:hidden">
+                          {c.region}
+                        </span>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1.5 text-[12.5px] ${
                           !c.ok ? "text-down-text" : c.slow ? "text-degraded-text" : "text-up-text"

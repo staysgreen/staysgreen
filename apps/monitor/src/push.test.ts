@@ -19,6 +19,7 @@ function makePushMonitor(overrides: Partial<Monitor> = {}): Monitor {
     responseTimeThresholdMs: null,
     responseTimeThresholdConsecutive: 3,
     consecutiveSlow: 0,
+    minFailedRegions: 1,
     notifyEmail: null,
     slackWebhookUrl: null,
     telegramChatId: null,

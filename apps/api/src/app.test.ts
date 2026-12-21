@@ -56,6 +56,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     lastCheckedAt: null,
     failureThreshold: 3,
     consecutiveFailures: 0,
+    minFailedRegions: 1,
     responseTimeThresholdMs: null,
     responseTimeThresholdConsecutive: 3,
     consecutiveSlow: 0,
@@ -150,6 +151,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     bulkDelete: vi.fn().mockResolvedValue([MONITOR_ID]),
     listChecks: vi.fn().mockResolvedValue([{ id: "c1", monitorId: MONITOR_ID, ok: true, responseTimeMs: 12, message: "certificate expires in 10 day(s) on 2026-12-12", checkedAt: new Date() }]),
     listChecksSince: vi.fn().mockResolvedValue([{ id: "c2", monitorId: MONITOR_ID, ok: true, responseTimeMs: 20, checkedAt: new Date() }]),
+    listMonitorRegions: vi.fn().mockResolvedValue([]),
     listIncidents: vi.fn().mockResolvedValue([]),
     getIncident: vi.fn().mockResolvedValue(null),
     acknowledgeIncident: vi.fn().mockResolvedValue(null),
@@ -6968,5 +6970,224 @@ describe("new monitor types (grpc, websocket, whois, smtp)", () => {
       expiryReminderDays: 30,
     });
     expect(calls[3]![2]).toMatchObject({ smtpStartTls: true, port: 2525 });
+  });
+});
+
+describe("regional multi-probe monitor API", () => {
+  it("creates a monitor with minFailedRegions for regional consensus", async () => {
+    const repos = fakeRepos({
+      insertMonitor: vi.fn().mockResolvedValue(makeMonitor({ minFailedRegions: 2 })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "site",
+        type: "http",
+        target: "https://example.com",
+        minFailedRegions: 2,
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({ minFailedRegions: 2 }),
+    );
+    expect(((await res.json()) as { minFailedRegions: number }).minFailedRegions).toBe(2);
+  });
+
+  it("rejects minFailedRegions above 1 for push monitors (400)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "cron", type: "push", minFailedRegions: 2 }),
+    });
+    expect(res.status).toBe(400);
+    expect(repos.insertMonitor).not.toHaveBeenCalled();
+  });
+
+  it("updates minFailedRegions", async () => {
+    const repos = fakeRepos({
+      updateMonitor: vi.fn().mockResolvedValue(makeMonitor({ minFailedRegions: 3 })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ minFailedRegions: 3 }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, { minFailedRegions: 3 });
+    expect(((await res.json()) as { minFailedRegions: number }).minFailedRegions).toBe(3);
+  });
+
+  it("rejects minFailedRegions above 1 for push monitors on PATCH (400)", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "push", target: "push" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ minFailedRegions: 2 }),
+    });
+    expect(res.status).toBe(400);
+    expect(repos.updateMonitor).not.toHaveBeenCalled();
+  });
+
+  it("rejects out-of-range minFailedRegions", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    for (const bad of [0, 11, 1.5]) {
+      const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+        method: "PATCH",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify({ minFailedRegions: bad }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("returns per-region probe state with freshness markers", async () => {
+    const now = new Date();
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(makeMonitor({ minFailedRegions: 2, failureThreshold: 2 })),
+      listMonitorRegions: vi.fn().mockResolvedValue([
+        {
+          region: "eu-west",
+          status: "up",
+          consecutiveFailures: 0,
+          consecutiveSlow: 0,
+          lastCheckedAt: now,
+          lastOk: true,
+          lastResponseTimeMs: 42,
+          lastError: null,
+        },
+        {
+          region: "us-east",
+          status: "down",
+          consecutiveFailures: 2,
+          consecutiveSlow: 0,
+          lastCheckedAt: new Date(0),
+          lastOk: false,
+          lastResponseTimeMs: null,
+          lastError: "HTTP 500",
+        },
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/regions`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.listMonitorRegions).toHaveBeenCalledWith(MONITOR_ID);
+    const body = (await res.json()) as {
+      minFailedRegions: number;
+      confirmationWindowSeconds: number;
+      regions: Array<Record<string, unknown>>;
+    };
+    // threshold 2, interval 60, timeout 30 -> max(120, 2*60+60)=180s
+    expect(body.minFailedRegions).toBe(2);
+    expect(body.confirmationWindowSeconds).toBe(180);
+    expect(body.regions).toEqual([
+      {
+        region: "eu-west",
+        status: "up",
+        consecutiveFailures: 0,
+        lastCheckedAt: now.toISOString(),
+        lastOk: true,
+        lastResponseTimeMs: 42,
+        lastError: null,
+        stale: false,
+      },
+      {
+        region: "us-east",
+        status: "down",
+        consecutiveFailures: 2,
+        lastCheckedAt: new Date(0).toISOString(),
+        lastOk: false,
+        lastResponseTimeMs: null,
+        lastError: "HTTP 500",
+        stale: true,
+      },
+    ]);
+  });
+
+  it("widens the reported confirmation window when degradation is enabled", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi
+        .fn()
+        .mockResolvedValue(makeMonitor({ responseTimeThresholdMs: 500, responseTimeThresholdConsecutive: 4 })),
+      listMonitorRegions: vi.fn().mockResolvedValue([]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/regions`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { confirmationWindowSeconds: number; regions: unknown[] };
+    // failureThreshold 3 vs slow 4, interval 60, timeout 30 -> 4*60+60=300
+    expect(body.confirmationWindowSeconds).toBe(300);
+    expect(body.regions).toEqual([]);
+  });
+
+  it("returns an empty regions list for legacy monitors and 404 for unknown monitors", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/regions`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ regions: [] });
+
+    const missing = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ getMonitor: vi.fn().mockResolvedValue(null) }),
+    });
+    const res404 = await missing.request(`/v1/monitors/${MONITOR_ID}/regions`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res404.status).toBe(404);
+  });
+
+  it("exports minFailedRegions and defaults old imports to 1", async () => {
+    const monitor = makeMonitor({ minFailedRegions: 4 });
+    const repos = fakeRepos({ listMonitors: vi.fn().mockResolvedValue([monitor]) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const exportRes = await app.request("/v1/monitors/export", {
+      headers: authed(await authedToken()),
+    });
+    expect(exportRes.status).toBe(200);
+    const exported = (await exportRes.json()) as { monitors: Array<Record<string, unknown>> };
+    expect(exported.monitors[0]!.minFailedRegions).toBe(4);
+
+    const importRes = await app.request("/v1/monitors/import", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        monitors: [
+          { name: "regional", type: "http", target: "https://example.com", minFailedRegions: 2 },
+          { name: "legacy", type: "http", target: "https://example.org" },
+        ],
+      }),
+    });
+    expect(importRes.status).toBe(200);
+    expect((await importRes.json()) as unknown).toEqual({ created: 2, failed: [] });
+    expect(repos.insertMonitor).toHaveBeenNthCalledWith(
+      1,
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({ name: "regional", minFailedRegions: 2 }),
+    );
+    expect(repos.insertMonitor).toHaveBeenNthCalledWith(
+      2,
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({ name: "legacy", minFailedRegions: 1 }),
+    );
   });
 });

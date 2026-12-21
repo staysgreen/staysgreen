@@ -5,6 +5,7 @@
  */
 import {
   claimDueMonitors,
+  claimDueMonitorsForRegion,
   claimDueReminders,
   claimLatePushMonitors,
   getNotificationChannelConfig,
@@ -106,6 +107,16 @@ export interface SchedulerOptions {
   notificationDeliveryRetentionDays?: number;
   /** Injectable delivery-log recorder (tests); defaults to a DB-backed timed recorder. */
   deliveryRecorder?: DeliveryRecorder | null;
+  /**
+   * Regional probe identity from PROBE_REGION. null/omitted = legacy
+   * single-probe scheduling (`claimDueMonitors`, global last_checked_at lock).
+   * When set, each region claims every due monitor on its own per-region
+   * schedule (`claimDueMonitorsForRegion`) and checks flow through the
+   * per-region threshold + consensus path.
+   */
+  region?: string | null;
+  /** Descriptive probe instance id for logs (PROBE_ID/hostname). */
+  probeId?: string;
   /** Sends incident e-mails when a monitor has notifyEmail set. */
   emailNotifier?: EmailSender | null;
   /** Sends Telegram messages when a monitor has telegramChatId set. */
@@ -134,6 +145,7 @@ export interface SchedulerOptions {
 export function startScheduler(opts: SchedulerOptions): { stop(): void } {
   const scanIntervalMs = opts.scanIntervalMs ?? 5000;
   const batchSize = opts.batchSize ?? 50;
+  const region = opts.region?.trim() || null;
   const retentionDays = opts.retentionDays ?? 14;
   const auditRetentionDays = opts.auditRetentionDays ?? 90;
   const mcpLogRetentionDays = opts.mcpLogRetentionDays ?? 90;
@@ -198,9 +210,13 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
     if (running) return; // previous scan still executing
     running = true;
     try {
-      const due = await claimDueMonitors(opts.db, batchSize);
+      const due = region
+        ? await claimDueMonitorsForRegion(opts.db, region, batchSize)
+        : await claimDueMonitors(opts.db, batchSize);
       // push (heartbeat) monitors are not executed — silence is evaluated
       // against last_pushed_at and flows through the same processCheck path
+      // (push monitors remain region-less; the global claim lock ensures only
+      // one worker evaluates each late/recovered heartbeat)
       const latePush = await claimLatePushMonitors(opts.db, batchSize);
       // atomically claimed alert reminders (FOR UPDATE SKIP LOCKED; next
       // reminder already advanced / reminders_sent incremented)
@@ -224,7 +240,11 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
         ...due.map(async (monitor) => {
           const startedAt = Date.now();
           try {
-            const outcome = await processCheck(checkDeps, monitor, runCheck);
+            const outcome = await processCheck(
+              region ? { ...checkDeps, region } : checkDeps,
+              monitor,
+              runCheck,
+            );
             logger.info(
               {
                 monitorId: monitor.id,
@@ -233,6 +253,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
                 responseTimeMs: outcome.responseTimeMs,
                 error: outcome.error ?? undefined,
                 durationMs: Date.now() - startedAt,
+                ...(region ? { region, probeId: opts.probeId } : {}),
               },
               "check executed",
             );

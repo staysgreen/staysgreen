@@ -3,6 +3,7 @@ import {
   AUTO_RESOLVE_PERFORMANCE_SUPERSEDED_MESSAGE,
   AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
   AUTO_RESOLVE_UPDATE_MESSAGE,
+  applyRegionalCheck,
   firstReminderAt,
   insertUserEventsForWorkspace,
   isSnoozeActive,
@@ -20,7 +21,7 @@ import {
   type DueReminder,
   type Monitor,
 } from "@staysgreen/db";
-import { decideWithThreshold, isSlowCheck } from "./incident";
+import { decideWithThreshold, isSlowCheck, type ThresholdDecision } from "./incident";
 import { type EmailSender } from "./notify-email";
 import { notifySlack } from "./notify-slack";
 import { notifyDiscord } from "./notify-discord";
@@ -45,6 +46,14 @@ import { runCheck } from "./check";
 
 export interface ProcessDeps {
   db: Db;
+  /**
+   * Regional probe identity (`PROBE_REGION`). When set, the check is recorded
+   * with this region and per-region thresholds + multi-region consensus are
+   * applied atomically via applyRegionalCheck (returned directives flow
+   * through the same incident/notification pipeline below). Omitted/null
+   * preserves the legacy single-probe path.
+   */
+  region?: string | null;
   /**
    * Answers "is this monitor inside an active maintenance window right now?"
    * (one indexed query per check via isMonitorInMaintenance). Omitted in tests
@@ -225,15 +234,16 @@ export async function processCheck(
   const slack = deps.slackNotifier ?? notifySlack;
   const telegram = deps.telegramNotifier ?? null;
   const now = deps.now?.() ?? new Date();
+  const region = deps.region?.trim() || null;
   const outcome = await execute(monitor);
   const slow = isSlowCheck(outcome.ok, outcome.responseTimeMs, monitor.responseTimeThresholdMs);
 
-  await recordCheck(db, monitor.id, { ...outcome, slow });
+  await recordCheck(db, monitor.id, { ...outcome, slow }, region ?? undefined);
 
   if (deps.maintenanceLookup && (await deps.maintenanceLookup(monitor))) {
     // scheduled silence: checks are recorded, but no state transitions happen
     deps.logger?.debug(
-      { monitorId: monitor.id, outcomeOk: outcome.ok },
+      { monitorId: monitor.id, outcomeOk: outcome.ok, ...(region ? { region } : {}) },
       "check recorded during maintenance window",
     );
     return outcome;
@@ -250,28 +260,57 @@ export async function processCheck(
     await setMonitorDomainExpiry(db, monitor.id, outcome.domainExpiresAt);
   }
 
-  const decision = decideWithThreshold(
-    {
-      status: monitor.status,
-      consecutiveFailures: monitor.consecutiveFailures,
-      consecutiveSlow: monitor.consecutiveSlow ?? 0,
-    },
-    outcome.ok,
-    monitor.failureThreshold,
-    outcome.responseTimeMs,
-    monitor.responseTimeThresholdMs,
-    monitor.responseTimeThresholdConsecutive,
-  );
-  if (
-    decision.status !== monitor.status ||
-    decision.consecutiveFailures !== monitor.consecutiveFailures ||
-    decision.consecutiveSlow !== (monitor.consecutiveSlow ?? 0)
-  ) {
-    await setMonitorCheckState(db, monitor.id, {
-      status: decision.status,
-      consecutiveFailures: decision.consecutiveFailures,
-      consecutiveSlow: decision.consecutiveSlow,
+  let decision: ThresholdDecision;
+  if (region) {
+    // Regional mode: per-region threshold + degradation state, multi-region
+    // consensus and monitor status/counters update happen atomically in one
+    // transaction serialized by the monitor row lock. Only the region that
+    // observes a transition receives incident directives, so concurrent
+    // regions never double-open or double-notify.
+    const transition = await applyRegionalCheck(db, {
+      monitorId: monitor.id,
+      region,
+      outcome: { ...outcome, slow },
+      now,
     });
+    if (!transition) return outcome;
+    decision = transition;
+    deps.logger?.debug(
+      {
+        monitorId: monitor.id,
+        region,
+        status: transition.status,
+        regionStatus: transition.regionStatus,
+        failedRegions: transition.failedRegions,
+        degradedRegions: transition.degradedRegions,
+      },
+      "regional check applied",
+    );
+  } else {
+    // Legacy single-probe path: unchanged decideWithThreshold semantics.
+    decision = decideWithThreshold(
+      {
+        status: monitor.status,
+        consecutiveFailures: monitor.consecutiveFailures,
+        consecutiveSlow: monitor.consecutiveSlow ?? 0,
+      },
+      outcome.ok,
+      monitor.failureThreshold,
+      outcome.responseTimeMs,
+      monitor.responseTimeThresholdMs,
+      monitor.responseTimeThresholdConsecutive,
+    );
+    if (
+      decision.status !== monitor.status ||
+      decision.consecutiveFailures !== monitor.consecutiveFailures ||
+      decision.consecutiveSlow !== (monitor.consecutiveSlow ?? 0)
+    ) {
+      await setMonitorCheckState(db, monitor.id, {
+        status: decision.status,
+        consecutiveFailures: decision.consecutiveFailures,
+        consecutiveSlow: decision.consecutiveSlow,
+      });
+    }
   }
 
   const link = deps.dashboardUrl ? `${deps.dashboardUrl}/monitors/${monitor.id}` : undefined;

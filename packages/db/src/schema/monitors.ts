@@ -74,6 +74,10 @@ export const monitors = pgTable(
     // consecutive slow-but-successful checks so far; persisted like
     // consecutiveFailures so worker restarts do not lose the streak
     consecutiveSlow: integer("consecutive_slow").notNull().default(0),
+    // regional consensus: how many distinct fresh regions must be failing
+    // before the monitor flips down / opens an incident (1 = any region;
+    // push monitors are region-less and keep the default 1)
+    minFailedRegions: integer("min_failed_regions").notNull().default(1),
     notifyEmail: text("notify_email"), // optional: incident open/close e-mail recipient
     slackWebhookUrl: text("slack_webhook_url"), // optional: Slack incoming-webhook notifications
     telegramChatId: text("telegram_chat_id"), // optional: Telegram chat id (token comes from env)
@@ -177,6 +181,10 @@ export const monitors = pgTable(
     check(
       "monitors_alert_reminder_minutes_bounds",
       sql`${table.alertReminderMinutes} is null or (${table.alertReminderMinutes} >= 1 and ${table.alertReminderMinutes} <= 1440)`,
+    ),
+    check(
+      "monitors_min_failed_regions_range",
+      sql`${table.minFailedRegions} >= 1 AND ${table.minFailedRegions} <= 10`,
     ),
   ],
 );

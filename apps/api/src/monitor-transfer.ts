@@ -19,6 +19,8 @@ export interface ExportedMonitor {
   intervalSeconds: number;
   timeoutSeconds: number;
   failureThreshold: number;
+  /** Distinct failed regions required before down (default 1; push stays 1). */
+  minFailedRegions: number;
   /** Response-time degradation threshold in ms; null = disabled. */
   responseTimeThresholdMs: number | null;
   /** Consecutive slow checks required before degraded (1–10). */
@@ -84,6 +86,7 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     intervalSeconds: m.intervalSeconds,
     timeoutSeconds: m.timeoutSeconds,
     failureThreshold: m.failureThreshold,
+    minFailedRegions: m.minFailedRegions ?? 1,
     responseTimeThresholdMs: m.responseTimeThresholdMs ?? null,
     responseTimeThresholdConsecutive: m.responseTimeThresholdConsecutive ?? 3,
     keyword: m.keyword,

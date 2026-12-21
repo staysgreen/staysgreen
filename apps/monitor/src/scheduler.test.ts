@@ -11,6 +11,7 @@ vi.mock("@staysgreen/db", async (importOriginal) => {
   return {
     ...actual,
     claimDueMonitors: vi.fn().mockResolvedValue([]),
+    claimDueMonitorsForRegion: vi.fn().mockResolvedValue([]),
     claimLatePushMonitors: vi.fn().mockResolvedValue([]),
     claimDueReminders: vi.fn().mockResolvedValue([]),
     isMonitorInMaintenance: vi.fn().mockResolvedValue(false),
@@ -38,6 +39,7 @@ vi.mock("@staysgreen/db", async (importOriginal) => {
 
 import {
   claimDueMonitors,
+  claimDueMonitorsForRegion,
   claimDueReminders,
   getNotificationChannelConfig,
   insertUserEventsForWorkspace,
@@ -321,6 +323,7 @@ describe("scheduler alert reminders", () => {
           status: "down",
           failureThreshold: 1,
           consecutiveFailures: 1,
+          minFailedRegions: 1,
           responseTimeThresholdMs: null,
           responseTimeThresholdConsecutive: 3,
           consecutiveSlow: 0,
@@ -378,6 +381,30 @@ describe("scheduler alert reminders", () => {
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(5000);
     expect(claimDueReminders).toHaveBeenCalledTimes(2);
+    scheduler.stop();
+  });
+});
+
+describe("scheduler regional claim mode", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("claims due monitors per region when region is set", async () => {
+    const scheduler = startScheduler({ db, region: "eu-west", probeId: "worker-eu" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimDueMonitorsForRegion).toHaveBeenCalledWith(db, "eu-west", 50);
+    expect(claimDueMonitors).not.toHaveBeenCalled();
+    scheduler.stop();
+  });
+
+  it("keeps legacy global claiming when region is unset", async () => {
+    const scheduler = startScheduler({ db });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimDueMonitors).toHaveBeenCalledWith(db, 50);
+    expect(claimDueMonitorsForRegion).not.toHaveBeenCalled();
     scheduler.stop();
   });
 });

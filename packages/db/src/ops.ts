@@ -14,6 +14,15 @@ import {
   users,
 } from "./schema";
 import { isMonitorInMaintenance } from "./maintenance";
+import {
+  confirmationWindowMs,
+  decideRegionalConsensus,
+  decideRegionState,
+  type RegionIncidentDirective,
+  type RegionIncidentKind,
+  type RegionStateSnapshot,
+  type RegionStatus,
+} from "./regions";
 import type {
   IncidentUpdate,
   Monitor,
@@ -54,6 +63,35 @@ export type Db = Database["db"];
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+
+/** Extracts row arrays from raw `db.execute()` results (drizzle `{ rows }` or bare array fakes). */
+function resultRows(result: unknown): Record<string, unknown>[] {
+  if (Array.isArray(result)) return result as Record<string, unknown>[];
+  const rows = (result as { rows?: unknown } | null)?.rows;
+  return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+}
+
+/** Maps a stored/in-returning region-state row to the pure snapshot shape. */
+function mapRegionRow(r: Record<string, unknown>): RegionStateSnapshot {
+  const rawStatus = r.status;
+  const status: RegionStatus =
+    rawStatus === "up" || rawStatus === "degraded" || rawStatus === "down"
+      ? rawStatus
+      : "pending";
+  return {
+    region: String(r.region),
+    status,
+    consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    consecutiveSlow: Number(r.consecutive_slow ?? 0),
+    lastCheckedAt: r.last_checked_at ? new Date(r.last_checked_at as string) : null,
+    lastOk: typeof r.last_ok === "boolean" ? r.last_ok : null,
+    lastResponseTimeMs:
+      r.last_response_time_ms == null || r.last_response_time_ms === ""
+        ? null
+        : Number(r.last_response_time_ms),
+    lastError: (r.last_error as string | null) ?? null,
+  };
+}
 
 // ---- uptime windows (24h / 7d / 30d) ----
 
@@ -236,6 +274,7 @@ function mapMonitorRow(r: Record<string, unknown>): Monitor {
     status: r.status as Monitor["status"],
     failureThreshold: Number(r.failure_threshold ?? 1),
     consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    minFailedRegions: Number(r.min_failed_regions ?? 1),
     responseTimeThresholdMs:
       r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
     responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
@@ -311,6 +350,53 @@ export async function claimDueMonitors(db: Db, limit = 50): Promise<Monitor[]> {
   `);
   const rows = (result.rows ?? result) as Record<string, unknown>[];
   return rows.map(mapMonitorRow);
+}
+
+/**
+ * Claims due monitors for ONE region (`PROBE_REGION`) in regional mode.
+ *
+ * Each (monitor, region) pair gets its own schedule row in
+ * monitor_probe_schedules; a monitor is due in a region when that row is
+ * missing or `last_claimed_at + interval_seconds <= now()`. The monitor row is
+ * locked with `FOR UPDATE OF m SKIP LOCKED`: two workers in the same region
+ * serialize on the monitor row and schedule upsert, while workers in different
+ * regions keep independent due times and each check every monitor.
+ */
+export async function claimDueMonitorsForRegion(
+  db: Db,
+  region: string,
+  limit = 50,
+): Promise<Monitor[]> {
+  const result = await db.execute(sql`
+    WITH due AS (
+      SELECT m.id
+      FROM monitors m
+      LEFT JOIN monitor_probe_schedules s
+        ON s.monitor_id = m.id AND s.region = ${region}
+      WHERE m.status <> 'paused'
+        AND m.type <> 'push'
+        AND (
+          s.monitor_id IS NULL
+          OR s.last_claimed_at + make_interval(secs => m.interval_seconds) <= now()
+        )
+      ORDER BY s.last_claimed_at NULLS FIRST, m.last_checked_at NULLS FIRST
+      LIMIT ${limit}
+      FOR UPDATE OF m SKIP LOCKED
+    ),
+    claimed AS (
+      INSERT INTO monitor_probe_schedules (monitor_id, region, last_claimed_at)
+      SELECT id, ${region}, now() FROM due
+      ON CONFLICT (monitor_id, region) DO UPDATE
+        SET last_claimed_at = EXCLUDED.last_claimed_at
+      RETURNING monitor_id
+    )
+    UPDATE monitors m
+    SET last_checked_at = now()
+    FROM claimed c
+    WHERE m.id = c.monitor_id
+    RETURNING m.*
+  `);
+  return resultRows(result).map(mapMonitorRow);
 }
 
 /**
@@ -504,7 +590,12 @@ export async function recordPushPing(
   });
 }
 
-export async function recordCheck(db: Db, monitorId: string, outcome: CheckOutcome): Promise<void> {
+export async function recordCheck(
+  db: Db,
+  monitorId: string,
+  outcome: CheckOutcome,
+  region?: string | null,
+): Promise<void> {
   // Failed checks persist their human-readable failure reason in `message`
   // (e.g. "expected 2xx, got 500" or an assertion failure) so the dashboard
   // check history can show why the check failed. Successful checks keep their
@@ -518,8 +609,247 @@ export async function recordCheck(db: Db, monitorId: string, outcome: CheckOutco
     responseTimeMs: outcome.responseTimeMs,
     slow: outcome.slow ?? false,
     message,
+    // Region-less checks (legacy single-worker mode + push heartbeats) omit
+    // the column so existing rows/tests keep their original shape.
+    ...(region ? { region } : {}),
   };
   await db.insert(checks).values(row);
+}
+
+// ---- regional multi-probe state ----
+
+/** One region's state row as inserted/updated by a regional worker. */
+export interface RegionStateUpsert {
+  monitorId: string;
+  region: string;
+  status: RegionStatus;
+  consecutiveFailures: number;
+  consecutiveSlow: number;
+  lastCheckedAt: Date;
+  lastOk: boolean;
+  lastResponseTimeMs: number | null;
+  lastError: string | null;
+}
+
+/**
+ * Inserts or updates one monitor's per-region state row (upsert on the
+ * (monitor_id, region) primary key) and maps the returned snake_case row
+ * field-by-field. Called inside applyRegionalCheck's transaction.
+ */
+export async function upsertMonitorRegionState(
+  db: Db,
+  input: RegionStateUpsert,
+): Promise<RegionStateSnapshot> {
+  const result = await db.execute(sql`
+    INSERT INTO monitor_region_states
+      (monitor_id, region, status, consecutive_failures, consecutive_slow,
+       last_checked_at, last_ok, last_response_time_ms, last_error)
+    VALUES (
+      ${input.monitorId}::uuid,
+      ${input.region},
+      ${input.status}::monitor_status,
+      ${input.consecutiveFailures},
+      ${input.consecutiveSlow},
+      ${input.lastCheckedAt.toISOString()}::timestamptz,
+      ${input.lastOk},
+      ${input.lastResponseTimeMs},
+      ${input.lastError}
+    )
+    ON CONFLICT (monitor_id, region) DO UPDATE SET
+      status = EXCLUDED.status,
+      consecutive_failures = EXCLUDED.consecutive_failures,
+      consecutive_slow = EXCLUDED.consecutive_slow,
+      last_checked_at = EXCLUDED.last_checked_at,
+      last_ok = EXCLUDED.last_ok,
+      last_response_time_ms = EXCLUDED.last_response_time_ms,
+      last_error = EXCLUDED.last_error
+    RETURNING region, status, consecutive_failures, consecutive_slow,
+              last_checked_at, last_ok, last_response_time_ms, last_error
+  `);
+  const row = resultRows(result)[0];
+  if (!row) {
+    return {
+      region: input.region,
+      status: input.status,
+      consecutiveFailures: input.consecutiveFailures,
+      consecutiveSlow: input.consecutiveSlow,
+      lastCheckedAt: input.lastCheckedAt,
+      lastOk: input.lastOk,
+      lastResponseTimeMs: input.lastResponseTimeMs,
+      lastError: input.lastError,
+    };
+  }
+  return mapRegionRow(row);
+}
+
+/** All stored per-region states for a monitor, ordered by region name. */
+export async function listMonitorRegionStates(
+  db: Db,
+  monitorId: string,
+): Promise<RegionStateSnapshot[]> {
+  const result = await db.execute(sql`
+    SELECT region, status, consecutive_failures, consecutive_slow,
+           last_checked_at, last_ok, last_response_time_ms, last_error
+    FROM monitor_region_states
+    WHERE monitor_id = ${monitorId}::uuid
+    ORDER BY region ASC
+  `);
+  return resultRows(result).map(mapRegionRow);
+}
+
+export interface RegionalCheckTransition {
+  region: string;
+  regionStatus: RegionStatus;
+  regionConsecutiveFailures: number;
+  regionConsecutiveSlow: number;
+  /** Global monitor status after consensus. */
+  status: Monitor["status"];
+  consecutiveFailures: number;
+  consecutiveSlow: number;
+  incident: "open" | "close" | null;
+  incidentKind: RegionIncidentKind | null;
+  incidents: RegionIncidentDirective[];
+  failedRegions: string[];
+  degradedRegions: string[];
+  activeRegions: string[];
+}
+
+/**
+ * Applies one regional check outcome to the per-region state and recomputes
+ * global consensus ATOMICALLY in a single transaction:
+ *
+ * 1. lock the monitor row (`FOR UPDATE`) — serializes every region evaluating
+ *    the same monitor, so only one region can observe a status transition and
+ *    two regions can never double-open an incident;
+ * 2. load that monitor's region states, compute the region's threshold /
+ *    degradation transition and upsert its row (counters persist across
+ *    worker restarts);
+ * 3. compute global consensus (decideRegionalConsensus) over fresh regions;
+ * 4. persist monitor status + aggregate failure/slow counts when changed
+ *    (paused monitors are left untouched).
+ *
+ * The returned `incidents` directives mirror the legacy decideWithThreshold
+ * shape so the worker processor's shared incident/notification pipeline
+ * (reminders, snooze, delivery log, subscribers) handles them identically.
+ * Incidents are opened/resolved by the processor only for the directives
+ * returned here; the serialized monitor lock guarantees only one region
+ * receives an opening directive.
+ */
+export async function applyRegionalCheck(
+  db: Db,
+  input: {
+    monitorId: string;
+    region: string;
+    outcome: CheckOutcome;
+    now?: Date;
+  },
+): Promise<RegionalCheckTransition | null> {
+  const now = input.now ?? new Date();
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db;
+
+    const monitorResult = await tx.execute(sql`
+      SELECT id, status, consecutive_failures, consecutive_slow,
+             failure_threshold, min_failed_regions, interval_seconds,
+             timeout_seconds, response_time_threshold_ms,
+             response_time_threshold_consecutive
+      FROM monitors
+      WHERE id = ${input.monitorId}::uuid
+      FOR UPDATE
+    `);
+    const mr = resultRows(monitorResult)[0];
+    if (!mr) return null;
+
+    const monitorStatus = mr.status as Monitor["status"];
+    const previousFailures = Number(mr.consecutive_failures ?? 0);
+    const previousSlow = Number(mr.consecutive_slow ?? 0);
+    const failureThreshold = Number(mr.failure_threshold ?? 1);
+    const minFailedRegions = Number(mr.min_failed_regions ?? 1);
+    const intervalSeconds = Number(mr.interval_seconds ?? 60);
+    const timeoutSeconds = Number(mr.timeout_seconds ?? 30);
+    const responseTimeThresholdMs =
+      mr.response_time_threshold_ms == null ? null : Number(mr.response_time_threshold_ms);
+    const responseTimeThresholdConsecutive = Number(
+      mr.response_time_threshold_consecutive ?? 3,
+    );
+
+    const existingStates = await listMonitorRegionStates(txDb, input.monitorId);
+    const currentRegion = existingStates.find((s) => s.region === input.region) ?? null;
+    const regionDecision = decideRegionState(
+      currentRegion
+        ? {
+            status: currentRegion.status,
+            consecutiveFailures: currentRegion.consecutiveFailures,
+            consecutiveSlow: currentRegion.consecutiveSlow,
+          }
+        : null,
+      input.outcome.ok,
+      failureThreshold,
+      input.outcome.responseTimeMs,
+      responseTimeThresholdMs,
+      responseTimeThresholdConsecutive,
+    );
+    const savedRegion = await upsertMonitorRegionState(txDb, {
+      monitorId: input.monitorId,
+      region: input.region,
+      status: regionDecision.status,
+      consecutiveFailures: regionDecision.consecutiveFailures,
+      consecutiveSlow: regionDecision.consecutiveSlow,
+      lastCheckedAt: now,
+      lastOk: input.outcome.ok,
+      lastResponseTimeMs: input.outcome.responseTimeMs,
+      lastError: input.outcome.ok ? null : (input.outcome.error ?? "failed"),
+    });
+
+    const updatedStates = [
+      ...existingStates.filter((s) => s.region !== input.region),
+      savedRegion,
+    ];
+    const consensus = decideRegionalConsensus({
+      currentStatus: monitorStatus,
+      regionStates: updatedStates,
+      now,
+      minFailedRegions,
+      windowMs: confirmationWindowMs({
+        intervalSeconds,
+        timeoutSeconds,
+        failureThreshold,
+        responseTimeThresholdMs,
+        responseTimeThresholdConsecutive,
+      }),
+    });
+
+    if (
+      monitorStatus !== "paused" &&
+      (consensus.status !== monitorStatus ||
+        consensus.consecutiveFailures !== previousFailures ||
+        consensus.consecutiveSlow !== previousSlow)
+    ) {
+      await tx.execute(sql`
+        UPDATE monitors
+        SET status = ${consensus.status}::monitor_status,
+            consecutive_failures = ${consensus.consecutiveFailures},
+            consecutive_slow = ${consensus.consecutiveSlow}
+        WHERE id = ${input.monitorId}::uuid
+      `);
+    }
+
+    return {
+      region: input.region,
+      regionStatus: savedRegion.status,
+      regionConsecutiveFailures: savedRegion.consecutiveFailures,
+      regionConsecutiveSlow: savedRegion.consecutiveSlow,
+      status: consensus.status as Monitor["status"],
+      consecutiveFailures: consensus.consecutiveFailures,
+      consecutiveSlow: consensus.consecutiveSlow,
+      incident: consensus.incident,
+      incidentKind: consensus.incidentKind,
+      incidents: consensus.incidents,
+      failedRegions: consensus.failedRegions,
+      degradedRegions: consensus.degradedRegions,
+      activeRegions: consensus.activeRegions,
+    };
+  });
 }
 
 /** Mirrors the latest known certificate expiry onto the monitor row (ssl only). */

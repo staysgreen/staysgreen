@@ -24,6 +24,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     timeoutSeconds: 30,
     status: "up",
     failureThreshold: 1,
+    minFailedRegions: 1,
     consecutiveFailures: 0,
     notifyEmail: null,
     slackWebhookUrl: null,

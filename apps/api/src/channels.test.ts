@@ -94,6 +94,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
         status: "pending",
         failureThreshold: 1,
         consecutiveFailures: 0,
+        minFailedRegions: 1,
         webhookUrl: null,
         notifyEmail: null,
         slackWebhookUrl: null,

@@ -21,6 +21,7 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     timeoutSeconds: 10,
     status: "up",
     failureThreshold: 1,
+    minFailedRegions: 1,
     consecutiveFailures: 0,
     consecutiveSlow: 0,
     responseTimeThresholdMs: null,

@@ -1500,3 +1500,33 @@ describe("createMonitorSchema — gRPC, WebSocket, WHOIS and SMTP monitors", () 
     expect(updateMonitorSchema.safeParse({ httpHeaders: null }).success).toBe(true);
   });
 });
+
+describe("minFailedRegions validation", () => {
+  it("defaults minFailedRegions to 1 and bounds it to 1..10", () => {
+    const parsed = createMonitorSchema.parse({ name: "x", type: "http", target: "https://a.b" });
+    expect(parsed.minFailedRegions).toBe(1);
+    expect(
+      createMonitorSchema.safeParse({ name: "x", type: "http", target: "https://a.b", minFailedRegions: 2 }).success,
+    ).toBe(true);
+    expect(
+      createMonitorSchema.safeParse({ name: "x", type: "http", target: "https://a.b", minFailedRegions: 10 }).success,
+    ).toBe(true);
+    expect(
+      createMonitorSchema.safeParse({ name: "x", type: "http", target: "https://a.b", minFailedRegions: 0 }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({ name: "x", type: "http", target: "https://a.b", minFailedRegions: 11 }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({ name: "x", type: "http", target: "https://a.b", minFailedRegions: 1.5 }).success,
+    ).toBe(false);
+  });
+
+  it("keeps push monitors region-less (minFailedRegions must be 1)", () => {
+    expect(createMonitorSchema.parse({ name: "cron", type: "push" }).minFailedRegions).toBe(1);
+    expect(createMonitorSchema.safeParse({ name: "cron", type: "push", minFailedRegions: 1 }).success).toBe(true);
+    expect(createMonitorSchema.safeParse({ name: "cron", type: "push", minFailedRegions: 2 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ minFailedRegions: 3 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ minFailedRegions: 0 }).success).toBe(false);
+  });
+});

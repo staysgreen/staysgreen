@@ -46,6 +46,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     status: "up",
     failureThreshold: 1,
     consecutiveFailures: 0,
+    minFailedRegions: 1,
     notifyEmail: null,
     slackWebhookUrl: null,
     telegramChatId: null,

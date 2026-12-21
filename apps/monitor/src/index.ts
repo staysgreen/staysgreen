@@ -8,6 +8,7 @@ import { createEmailSender, loadEmailConfig } from "./notify-email";
 import { loadTelegramToken } from "./notify-telegram";
 import { loadSchedulerConfig, startScheduler } from "./scheduler";
 import { loadWorkerIdentity } from "./heartbeat";
+import { loadProbeIdentity } from "./probe";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
 
@@ -72,8 +73,17 @@ async function main(): Promise<void> {
   }
 
   const worker = loadWorkerIdentity(process.env);
+  // Optional regional probe identity (PROBE_REGION, or PROBE_ID fallback);
+  // unset = legacy single-probe mode (unchanged scheduling/alerting). Invalid
+  // PROBE_REGION fails fast with a clear error.
+  const probe = loadProbeIdentity(process.env);
+  if (probe.region) {
+    logger.info({ region: probe.region, probeId: probe.probeId }, "regional probe mode enabled");
+  }
   const scheduler = startScheduler({
     db,
+    region: probe.region,
+    probeId: probe.probeId,
     scanIntervalMs: schedulerConfig.scanIntervalMs,
     batchSize: schedulerConfig.batchSize,
     retentionDays,
@@ -85,7 +95,7 @@ async function main(): Promise<void> {
     telegramToken,
     digest: { mailer: digestMailer, hourUtc: digestHourUtc },
     subscribers: { mailer: digestMailer, publicUrlBase: statuspagePublicUrl },
-    heartbeat: worker,
+    heartbeat: { ...worker, region: worker.region ?? probe.region },
   });
   logger.info(
     {
@@ -94,7 +104,9 @@ async function main(): Promise<void> {
       dbPoolMax,
       workerId: worker.workerId,
       version: worker.version,
-      region: worker.region,
+      region: worker.region ?? probe.region,
+      probeId: probe.probeId,
+      mode: probe.region ? "regional" : "legacy",
     },
     "monitor worker started (db-driven scheduler)",
   );

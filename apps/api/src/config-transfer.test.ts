@@ -47,6 +47,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}): Monitor {
     status: "up",
     failureThreshold: 3,
     consecutiveFailures: 2,
+    minFailedRegions: 1,
     responseTimeThresholdMs: null,
     responseTimeThresholdConsecutive: 3,
     consecutiveSlow: 0,
