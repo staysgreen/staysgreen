@@ -1,4 +1,5 @@
 import "./../../status.css";
+import { forwardedClientHeaders } from "../../server-ip";
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -15,6 +16,7 @@ async function ConfirmResult({ token }: { token: string }) {
     const res = await fetch(`${API_URL}/v1/public/subscriptions/${encodeURIComponent(token)}/confirm`, {
       method: "GET",
       cache: "no-store",
+      headers: await forwardedClientHeaders(),
     });
     if (res.ok) {
       const body = (await res.json()) as { state?: string };

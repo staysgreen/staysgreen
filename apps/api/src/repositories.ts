@@ -10,6 +10,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizz
 import type { Database } from "@staysgreen/db";
 import {
   auditLogs,
+  authEvents,
   checks,
   incidents,
   maintenanceWindows,
@@ -59,12 +60,16 @@ import {
   type Workspace,
   type WorkspaceInvite,
   type WorkspaceMember,
+  type NewAuthEvent,
   type NewUserEvent,
 } from "@staysgreen/db";
 import type { z } from "zod";
 import type { DailyUptimeBucket, PublicIncident, UptimeBucket, UptimeWindow, UptimeWindows } from "@staysgreen/db";
 import type { IncidentUpdateItem, IncidentUpdateStatus } from "@staysgreen/db";
 import {
+  decrementRateLimitBucket,
+  incrementRateLimitBucket,
+  resetRateLimitBuckets,
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
   getUptimeBuckets,
@@ -445,6 +450,31 @@ export function createRepositories(db: Database["db"]) {
 
     async touchSession(id: string): Promise<void> {
       await db.update(userSessions).set({ lastSeenAt: new Date() }).where(eq(userSessions.id, id));
+    },
+
+    // ---- shared rate limits & auth security events ----
+
+    /** Atomic fixed-window increment shared by all API instances (PostgreSQL). */
+    async incrementRateLimitBucket(
+      key: string,
+      windowSeconds: number,
+    ): Promise<{ count: number; windowStart: Date; retryAfterSeconds: number }> {
+      return incrementRateLimitBucket(db, key, windowSeconds);
+    },
+
+    /** Gives back a reserved slot (successful login) without clearing prior failures. */
+    async decrementRateLimitBucket(key: string, windowSeconds: number): Promise<void> {
+      await decrementRateLimitBucket(db, key, windowSeconds);
+    },
+
+    /** Clears rate-limit counters for the given keys (e.g. after a successful login). */
+    async resetRateLimitBuckets(keys: string[]): Promise<void> {
+      await resetRateLimitBuckets(db, keys);
+    },
+
+    /** Appends one auth security event (failed/locked/rate-limited login, …). */
+    async insertAuthEvent(values: NewAuthEvent): Promise<void> {
+      await db.insert(authEvents).values(values);
     },
 
     // ---- workspaces ----

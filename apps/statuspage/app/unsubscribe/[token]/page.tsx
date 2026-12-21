@@ -1,4 +1,5 @@
 import "./../../status.css";
+import { forwardedClientHeaders } from "../../server-ip";
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -18,6 +19,7 @@ async function UnsubscribeResult({ token }: { token: string }) {
     const res = await fetch(`${API_URL}/v1/public/subscriptions/${encodeURIComponent(token)}/unsubscribe`, {
       method: "POST",
       cache: "no-store",
+      headers: await forwardedClientHeaders(),
     });
     if (res.ok) state = "unsubscribed";
   } catch {

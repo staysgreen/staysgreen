@@ -322,6 +322,13 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     // audit logs
     insertAuditLog: vi.fn().mockResolvedValue(undefined),
     listAuditLogs: vi.fn().mockResolvedValue({ logs: [], hasMore: false }),
+    // shared rate limits & auth security events
+    incrementRateLimitBucket: vi
+      .fn()
+      .mockResolvedValue({ count: 1, windowStart: new Date("2026-01-01T00:00:00Z"), retryAfterSeconds: 60 }),
+    resetRateLimitBuckets: vi.fn().mockResolvedValue(undefined),
+    decrementRateLimitBucket: vi.fn().mockResolvedValue(undefined),
+    insertAuthEvent: vi.fn().mockResolvedValue(undefined),
     // user events (in-app notification bell)
     listMemberUserIds: vi.fn().mockResolvedValue([USER_ID]),
     insertUserEvents: vi.fn().mockResolvedValue(undefined),

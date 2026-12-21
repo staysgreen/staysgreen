@@ -1,11 +1,11 @@
 /**
- * Public "Subscribe to updates" helpers — pure, unit-testable. The subscribe
- * endpoint is authless, so it is protected by a tiny in-memory rate limiter
- * (per instance). Route handlers live in app.ts; repos carry the drizzle.
+ * Public "Subscribe to updates" helpers — pure, unit-testable. Route handlers
+ * live in app.ts; shared rate limiting lives in ./rate-limit.ts and repos
+ * carry the drizzle.
  *
  * The incident-notify message builder + public link builders are shared with
  * the monitor worker via @staysgreen/mailer (re-exported below); the
- * double-opt-in confirmation message and the API-side limiter live here.
+ * double-opt-in confirmation message lives here.
  */
 export {
   publicPageUrl,
@@ -69,51 +69,4 @@ export async function sendSubscriptionConfirmation(
 ): Promise<boolean> {
   if (!mailer) return false;
   return mailer.send(to, message.subject, message.text, message.html);
-}
-
-export interface RateLimiter {
-  /** True when the request is allowed under the limit. */
-  allow(key: string): boolean;
-}
-
-/**
- * Tiny in-memory sliding-window limiter for the authless subscribe endpoint
- * (default: 10 requests / minute per IP). Bounded by construction: the IP
- * table is capped at MAX_IPS with oldest-first eviction, so a spoofed-XFF
- * flood cannot grow memory without limit.
- *
- * This protects ONE API instance only. Multi-instance deployments should
- * also enforce limits at the ingress proxy (nginx/Traefik/Cloudflare).
- */
-export function createRateLimiter(options?: { limit?: number; windowMs?: number; maxIps?: number }): RateLimiter {
-  const limit = options?.limit ?? 10;
-  const windowMs = options?.windowMs ?? 60_000;
-  const maxIps = options?.maxIps ?? 10_000;
-  const hits = new Map<string, number[]>();
-
-  return {
-    allow(key) {
-      const now = Date.now();
-      const windowStart = now - windowMs;
-      let stamps = hits.get(key);
-      if (stamps) {
-        stamps = stamps.filter((t) => t > windowStart);
-      }
-      if (!stamps || stamps.length === 0) stamps = [];
-      stamps.push(now);
-      if (stamps.length > limit) {
-        hits.set(key, stamps.slice(-limit)); // keep newest, deny
-        return false;
-      }
-      hits.set(key, stamps);
-      if (hits.size > maxIps) {
-        // Map preserves insertion order: drop the oldest keys first.
-        for (const oldest of hits.keys()) {
-          hits.delete(oldest);
-          if (hits.size <= maxIps) break;
-        }
-      }
-      return true;
-    },
-  };
 }

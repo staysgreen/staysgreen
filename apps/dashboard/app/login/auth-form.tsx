@@ -76,13 +76,29 @@ export default function AuthForm() {
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as {
         error?: string;
+        retryAfterSeconds?: number;
       } | null;
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const retrySeconds =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.ceil(retryAfter)
+          : typeof body?.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
+            ? Math.ceil(body.retryAfterSeconds)
+            : null;
+      const isRateLimited =
+        res.status === 429 ||
+        body?.error === "too_many_attempts" ||
+        body?.error === "rate_limited";
       toast.error(
-        body?.error === "email_taken"
-          ? "That e-mail address is already registered."
-          : body?.error === "invalid_credentials"
-            ? "Incorrect e-mail or password."
-            : "Something went wrong. Please try again.",
+        isRateLimited
+          ? retrySeconds
+            ? `Too many attempts. Please try again in ${Math.ceil(retrySeconds / 60)} minute${Math.ceil(retrySeconds / 60) === 1 ? "" : "s"}.`
+            : "Too many attempts. Please wait a moment and try again."
+          : body?.error === "email_taken"
+            ? "That e-mail address is already registered."
+            : body?.error === "invalid_credentials"
+              ? "Incorrect e-mail or password."
+              : "Something went wrong. Please try again.",
       );
       setBusy(false);
       return;

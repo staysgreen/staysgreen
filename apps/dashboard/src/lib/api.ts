@@ -1,4 +1,6 @@
+import { headers as nextHeaders } from "next/headers";
 import { getSessionToken, getWorkspaceId } from "./session";
+import { resolveForwardedClientIp } from "./security";
 
 export const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -263,5 +265,13 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   };
   if (token) headers.authorization = `Bearer ${token}`;
   if (workspaceId) headers["x-workspace-id"] = workspaceId;
+  // Forward the browser's client IP to the API behind this server-side proxy
+  // so shared rate limits and login lockouts are per real client.
+  try {
+    const clientIp = resolveForwardedClientIp(await nextHeaders());
+    if (clientIp && !headers["x-forwarded-for"]) headers["x-forwarded-for"] = clientIp;
+  } catch {
+    // headers() unavailable (e.g. build-time render) — skip forwarding
+  }
   return fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store" });
 }

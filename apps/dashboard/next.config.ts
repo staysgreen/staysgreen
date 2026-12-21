@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   // standalone build = minimal runtime footprint (see ARCHITECTURE.md §5)
   output: "standalone",
   async redirects() {

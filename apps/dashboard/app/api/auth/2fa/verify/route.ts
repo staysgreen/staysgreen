@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { API_URL } from "@/lib/api";
 import { sessionResponse } from "@/lib/auth-proxy";
 import { getPendingTwoFactorToken } from "@/lib/session";
+import { resolveForwardedClientIp } from "@/lib/security";
 
 /**
  * Completes a pending 2FA login challenge. The challenge token lives in an
@@ -19,24 +20,31 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   try {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    const clientIp = resolveForwardedClientIp(req.headers);
+    if (clientIp) headers["x-forwarded-for"] = clientIp;
     const res = await fetch(`${API_URL}/v1/auth/2fa/verify`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers,
       body: JSON.stringify({ challengeToken, code: body.code }),
       cache: "no-store",
     });
     const payload = (await res.json().catch(() => null)) as
-      | { token?: unknown; error?: unknown; attemptsRemaining?: unknown }
+      | { token?: unknown; error?: unknown; attemptsRemaining?: unknown; retryAfterSeconds?: unknown }
       | null;
     if (!res.ok) {
+      const outHeaders = new Headers();
+      const retryAfter = res.headers.get("retry-after");
+      if (retryAfter) outHeaders.set("retry-after", retryAfter);
       return NextResponse.json(
         {
           error: typeof payload?.error === "string" ? payload.error : "invalid_code",
           ...(typeof payload?.attemptsRemaining === "number"
             ? { attemptsRemaining: payload.attemptsRemaining }
             : {}),
+          ...(payload?.error === "rate_limited" ? { retryAfterSeconds: Number(retryAfter) || undefined } : {}),
         },
-        { status: res.status },
+        { status: res.status, headers: outHeaders },
       );
     }
     if (typeof payload?.token !== "string") {

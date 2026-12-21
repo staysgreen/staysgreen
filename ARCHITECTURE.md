@@ -34,6 +34,8 @@ self-host-friendly deployment.
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
+| Rate limiting | **PostgreSQL fixed-window buckets, shared across replicas** | `rate_limit_buckets` (key, window_start, count) is incremented with one atomic `INSERT … ON CONFLICT DO UPDATE` using the DB clock, so public-subscription/auth limits are global across API instances. 429 responses carry `Retry-After`. `RATE_LIMIT_*` / `LOGIN_*` env vars tune limits; the worker prunes old buckets (`RATE_LIMIT_RETENTION_HOURS`, default 24). Login has a separate (e-mail, IP) / e-mail / IP brute-force lockout policy with `auth_events` audit rows. |
+| Security headers | **Built in at the edge of each app** | The API (Hono middleware), dashboard and status page send `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, frame denial and CSP; HSTS is emitted only over HTTPS (direct or trusted `X-Forwarded-Proto: https`). Next.js apps per-request headers/CSRF live in `proxy.ts`; dashboard proxy routes enforce Origin + `Sec-Fetch-Site` checks on unsafe methods in addition to SameSite cookies. |
 | Runtime | **Node.js ≥ 26 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
 | Logging | **pino** | Structured logs only; no `console.log`. |
 | Tests | **Vitest + Playwright** | Coverage thresholds enforced in CI. Playwright covers dashboard/status-page flows against a live stack. |
@@ -152,9 +154,10 @@ self-host-friendly deployment.
 - **Status-page subscribers:** double opt-in. Confirm/unsubscribe tokens are
   single-purpose; incident open/resolve e-mails go to confirmed subscribers
   only. Subscription endpoints always answer `202 {ok:true}` and never reveal
-  whether an address is already subscribed. The in-memory limiter (10
-  req/min/IP) is per process; multi-instance deployments should rate-limit at
-  the reverse proxy.
+  whether an address is already subscribed. They are protected by the shared
+  PostgreSQL fixed-window limiter (default 10 req/min/IP for subscribe and
+  600 req/min/IP for public reads/confirm/unsubscribe/domain lookups), shared
+  across all API replicas; 429 responses include `Retry-After`.
 
 ### Workspaces and access control
 
@@ -243,6 +246,62 @@ owner to admin in one transaction.
   no-op loader; the private cloud edition adds its own files without modifying
   shared sources.
 
+### Security hardening
+
+- **Shared rate limiter:** `rate_limit_buckets` stores fixed windows keyed by
+  `(bucket_key, window_start)`. Every API instance increments count atomically
+  in PostgreSQL with `now()`-derived boundaries, so limits are shared globally
+  (no per-process state). Defaults: subscribe 10/min/IP
+  (`RATE_LIMIT_SUBSCRIBE_PER_MINUTE`), public lookups/confirm/unsubscribe/
+  domain lookup 600/min/IP (`RATE_LIMIT_PUBLIC_PER_MINUTE`), auth routes
+  30/min/IP (`RATE_LIMIT_AUTH_PER_MINUTE`). All 429s carry `Retry-After`.
+  The worker prunes buckets older than `RATE_LIMIT_RETENTION_HOURS` (default
+  24; `0` disables) hourly.
+- **Login brute-force protection:** login failures are counted in three
+  shared windows (default 15 min): per `(e-mail, client IP)` pair (5 —
+  primary lockout, so an attacker on one IP cannot lock the victim out from a
+  different IP), per e-mail across IPs (20 — distributed guessing) and per IP
+  across e-mails (30 — password spraying). Exceeding any threshold returns
+  429 + `Retry-After` with the generic `{error:"too_many_attempts"}` body;
+  invalid credentials are always `{error:"invalid_credentials"}` and unknown
+  accounts still run a dummy scrypt verify. Lockouts expire with the fixed
+  window (temporary by construction). Successful login clears the pair and
+  e-mail counters; the IP bucket only gives back the slot that successful
+  attempt reserved, so earlier IP abuse counts remain until they expire (an
+  attacker cannot reset IP spraying limits via an account they control). Failures, lockouts, rate limits and successes
+  are appended to `auth_events` (not workspace `audit_logs`, since they have no
+  workspace) and logged via pino; `AUDIT_LOG_RETENTION_DAYS` prunes them.
+  Register, OAuth start/callback and the account-security/second-factor
+  endpoints (forgot/reset password, verify/resend verification, 2FA challenge
+  verify) share the per-IP auth limiter (per-IP budget). There are currently no
+  other auth-recovery endpoints; the same `recordAuthEvent` + `RateLimiter`
+  helpers apply to any added later.
+- **Security headers/CSP:** API responses get `X-Content-Type-Options:
+  nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, a restrictive
+  `Permissions-Policy`, `X-Frame-Options: DENY`, a `default-src 'none'` CSP and
+  HSTS over HTTPS. Dashboard and status-page apps set equivalent headers via
+  Next.js `proxy.ts`; their CSP allows `'unsafe-inline'` scripts/styles because
+  Next.js SSR emits inline hydration scripts and inline styles (dev adds
+  `'unsafe-eval'`/`ws:` for HMR only). The status-page app allows HTTPS/HTTP
+  images for branding logos, denies framing of full pages (`frame-ancestors
+  'none'`), while embeddable badge SVGs remain usable via `<img>` (not iframes).
+  HSTS is emitted only when the request is HTTPS: directly or via a trusted
+  `X-Forwarded-Proto: https`; configured with `HSTS_MAX_AGE_SECONDS` (0 off),
+  `HSTS_INCLUDE_SUBDOMAINS`, `TRUST_PROXY`, `TRUST_PROXY_HOPS`.
+- **CSRF:** dashboard sessions use SameSite=Lax cookies; in addition,
+  `proxy.ts` rejects state-changing `/api/**` requests whose `Origin` does not
+  match the request host/proto (using `X-Forwarded-Host/Proto` behind a proxy)
+  or whose `Sec-Fetch-Site` is not `same-origin`. Requests without either
+  header (non-browser clients) are allowed. The status page `/api/subscribe`
+  proxy applies the same check. The Next apps forward the resolved client IP
+  (`X-Forwarded-For`, right-to-left up to `TRUST_PROXY_HOPS`) to the API so
+  shared limits apply per browser rather than per Next server container.
+- **Reverse proxy trust:** `TRUST_PROXY` defaults to `true` for backwards
+  compatibility; reverse proxies must append/overwrite `X-Forwarded-For`
+  (nginx `$proxy_add_x_forwarded_for`, Caddy default) and set
+  `X-Forwarded-Proto`. Set `TRUST_PROXY=false` if the API is exposed directly
+  so clients cannot spoof those headers.
+
 ### Status pages
 
 - Branding: logo URL, accent colour, background colour; optional R2 upload.
@@ -316,7 +375,9 @@ not used by the apps.
   plus schema metadata.
 - Rules:
   - pino for structured logs; no `console.log`.
-  - Caches are bounded (LRU/TTL); no unbounded `Map`s.
+  - Caches/limiter state are bounded (LRU/TTL or PostgreSQL); no unbounded
+    `Map`s. Shared rate-limit buckets are pruned hourly and auth events follow
+    audit retention.
   - Check results are persisted and pruned; no unbounded in-memory history.
   - Images use `node:26-alpine` and `NODE_ENV=production`.
   - Workers are separate processes from the API and scale independently.
@@ -333,6 +394,9 @@ not used by the apps.
   route handlers remain pure and fast to test. MCP tests cover protocol
   headers/origin/auth errors, scope and workspace isolation, secret redaction,
   destructive confirmation state, OAuth PKCE/refresh reuse and extension hooks.
+- **Security hardening tests:** shared limiter algorithm + atomic DB mapping,
+  login brute-force key combination/reset/audit events, security header/HSTS
+  middleware, client IP resolution and dashboard/status-page CSRF checks.
 - **Coverage:** v8 provider. Thresholds enforced in CI:
 
   | Metric | Threshold |

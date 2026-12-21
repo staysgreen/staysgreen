@@ -82,6 +82,11 @@ async function main(): Promise<void> {
     retentionDefaultDays: env.retentionDefaultDays,
     mcpConfig: env.mcp,
     extensions,
+    rateLimit: env.rateLimit,
+    trustProxy: env.trustProxy,
+    trustProxyHops: env.trustProxyHops,
+    hstsMaxAgeSeconds: env.hstsMaxAgeSeconds,
+    hstsIncludeSubDomains: env.hstsIncludeSubDomains,
   });
   if (env.mcp.enabled) {
     logger.info({ publicUrl: env.mcp.publicUrl }, "MCP endpoint enabled");

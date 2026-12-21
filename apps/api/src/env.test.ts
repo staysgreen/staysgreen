@@ -13,6 +13,19 @@ describe("loadEnv", () => {
     expect(env.r2).toBeNull();
     expect(env.retentionDefaultDays).toBe(14);
     expect(env.dbPoolMax).toBe(10);
+    expect(env.rateLimit).toEqual({
+      subscribePerMinute: 10,
+      publicPerMinute: 600,
+      authPerMinute: 30,
+      loginMaxFailures: 5,
+      loginEmailMaxFailures: 20,
+      loginIpMaxFailures: 30,
+      loginWindowSeconds: 900,
+    });
+    expect(env.trustProxy).toBe(true);
+    expect(env.trustProxyHops).toBe(1);
+    expect(env.hstsMaxAgeSeconds).toBe(15_552_000);
+    expect(env.hstsIncludeSubDomains).toBe(true);
   });
 
   it("reads DB_POOL_MAX and rejects invalid values", () => {
@@ -21,6 +34,58 @@ describe("loadEnv", () => {
     expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "0" })).toThrow(/Invalid DB_POOL_MAX/);
     expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "abc" })).toThrow(/Invalid DB_POOL_MAX/);
     expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "101" })).toThrow(/Invalid DB_POOL_MAX/);
+  });
+
+  it("parses rate-limit, proxy and HSTS overrides with bounds", () => {
+    const env = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      RATE_LIMIT_SUBSCRIBE_PER_MINUTE: "5",
+      RATE_LIMIT_PUBLIC_PER_MINUTE: "1200",
+      RATE_LIMIT_AUTH_PER_MINUTE: "45",
+      LOGIN_MAX_FAILURES: "3",
+      LOGIN_EMAIL_MAX_FAILURES: "12",
+      LOGIN_IP_MAX_FAILURES: "50",
+      LOGIN_FAILURE_WINDOW_MINUTES: "30",
+      TRUST_PROXY: "false",
+      TRUST_PROXY_HOPS: "2",
+      HSTS_MAX_AGE_SECONDS: "0",
+      HSTS_INCLUDE_SUBDOMAINS: "false",
+    });
+    expect(env.rateLimit).toEqual({
+      subscribePerMinute: 5,
+      publicPerMinute: 1200,
+      authPerMinute: 45,
+      loginMaxFailures: 3,
+      loginEmailMaxFailures: 12,
+      loginIpMaxFailures: 50,
+      loginWindowSeconds: 1800,
+    });
+    expect(env.trustProxy).toBe(false);
+    expect(env.trustProxyHops).toBe(2);
+    expect(env.hstsMaxAgeSeconds).toBe(0);
+    expect(env.hstsIncludeSubDomains).toBe(false);
+
+    const invalid = loadEnv({
+      DATABASE_URL,
+      JWT_SECRET,
+      RATE_LIMIT_SUBSCRIBE_PER_MINUTE: "0",
+      RATE_LIMIT_PUBLIC_PER_MINUTE: "nope",
+      RATE_LIMIT_AUTH_PER_MINUTE: "-1",
+      LOGIN_MAX_FAILURES: "1000",
+      LOGIN_EMAIL_MAX_FAILURES: "0",
+      LOGIN_IP_MAX_FAILURES: "abc",
+      LOGIN_FAILURE_WINDOW_MINUTES: "0",
+      TRUST_PROXY: "maybe",
+      TRUST_PROXY_HOPS: "99",
+      HSTS_MAX_AGE_SECONDS: "-5",
+      HSTS_INCLUDE_SUBDOMAINS: "nope",
+    });
+    expect(invalid.rateLimit).toEqual(loadEnv({ DATABASE_URL, JWT_SECRET }).rateLimit);
+    expect(invalid.trustProxy).toBe(true);
+    expect(invalid.trustProxyHops).toBe(1);
+    expect(invalid.hstsMaxAgeSeconds).toBe(15_552_000);
+    expect(invalid.hstsIncludeSubDomains).toBe(true);
   });
 
   it("reads CHECKS_RETENTION_DAYS and falls back on invalid values", () => {

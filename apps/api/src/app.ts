@@ -103,13 +103,24 @@ import {
 import { buildExportPayload, summarizeIssues } from "./monitor-transfer";
 import { keyFromUrl, logoKey, publicUrlFor, type FileStorage, type R2Config } from "./storage";
 import {
-  createRateLimiter,
   publicPageUrl,
   sendSubscriptionConfirmation,
   subscribeEmailMessage,
   subscriptionUrl,
-  type RateLimiter,
 } from "./subscriptions";
+import {
+  createFixedWindowRateLimiter,
+  createRepoRateLimitStore,
+  DEFAULT_RATE_LIMIT_CONFIG,
+  type AppRateLimiters,
+  type RateLimitConfig,
+  type RateLimiter,
+} from "./rate-limit";
+import { createLoginThrottle, type LoginThrottle } from "./auth-throttle";
+import { recordAuthEvent, type AuthEventName } from "./auth-events";
+import { isHttpsRequest, resolveClientIp } from "./client-ip";
+import { buildSecurityHeaders } from "./security-headers";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import pino from "pino";
 
 /** Route-level logger (public endpoints have no injected logger). */
@@ -156,8 +167,21 @@ export interface AppDeps {
   oauth?: OAuthConfig;
   /** Absolute base URL of the statuspage app (STATUSPAGE_PUBLIC_URL); null = relative self-links. */
   statuspagePublicUrl?: string | null;
-  /** Subscribe throttler; injectable in tests (defaults to 10 req/min per IP). */
+  /** Shared rate-limit policy (defaults match the documented env defaults). */
+  rateLimit?: RateLimitConfig;
+  /** Per-route-class limiter overrides (tests inject fakes; defaults use PostgreSQL). */
+  rateLimiters?: Partial<AppRateLimiters>;
+  /** Legacy shorthand for `rateLimiters.subscribe` (subscribe endpoint only). */
   rateLimiter?: RateLimiter;
+  /** Login brute-force throttle override (tests). Defaults to shared PostgreSQL buckets. */
+  loginThrottle?: LoginThrottle;
+  /** Trust X-Forwarded-* headers (default true; set false when directly exposed). */
+  trustProxy?: boolean;
+  /** Proxy hops counted from the right of X-Forwarded-For (default 1). */
+  trustProxyHops?: number;
+  /** HSTS max-age in seconds on HTTPS responses; 0 disables (default 180 days). */
+  hstsMaxAgeSeconds?: number;
+  hstsIncludeSubDomains?: boolean;
   /** Optional deployment policy that can lock workspace retention. */
   retentionPolicy?: RetentionPolicy | null;
   /** Fallback retention for workspaces without an explicit override (days). */
@@ -180,6 +204,12 @@ export interface AppEnv {
 
 /** Login session lifetime; kept in sync with the dashboard cookie (7 days). */
 const SESSION_TTL_SECONDS = 7 * 24 * 3600;
+
+/**
+ * Valid-shaped scrypt hash verified against when the account is unknown (or
+ * OAuth-only) so login timing does not reveal whether an e-mail exists.
+ */
+const DUMMY_PASSWORD_HASH = `scrypt$${"0".repeat(32)}$${"0".repeat(128)}`;
 
 /**
  * Default test-send implementation, shared with the worker's incident
@@ -293,14 +323,129 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   const redisPing = deps.redisPing ?? null;
   const mailer = deps.mailer ?? null;
   const storage = deps.storage ?? null;
-  /** Per-instance throttle for public subscriptions (multi-instance: front with proxy limits). */
-  const subscribeLimiter = deps.rateLimiter ?? createRateLimiter();
+  const rateLimitConfig: RateLimitConfig = deps.rateLimit ?? DEFAULT_RATE_LIMIT_CONFIG;
+  const trustProxy = deps.trustProxy ?? true;
+  const trustProxyHops = deps.trustProxyHops ?? 1;
+  const hstsMaxAgeSeconds = deps.hstsMaxAgeSeconds ?? 15_552_000;
+  const hstsIncludeSubDomains = deps.hstsIncludeSubDomains ?? true;
+  const rateLimitStore = createRepoRateLimitStore(repos);
+  // All limiters share the PostgreSQL-backed fixed-window store, so limits
+  // are enforced consistently across multiple API replicas.
+  const subscribeLimiter =
+    deps.rateLimiter ??
+    deps.rateLimiters?.subscribe ??
+    createFixedWindowRateLimiter({
+      limit: rateLimitConfig.subscribePerMinute,
+      windowSeconds: 60,
+      prefix: "rl:subscribe",
+      store: rateLimitStore,
+    });
+  const publicLimiter =
+    deps.rateLimiters?.public ??
+    createFixedWindowRateLimiter({
+      limit: rateLimitConfig.publicPerMinute,
+      windowSeconds: 60,
+      prefix: "rl:public",
+      store: rateLimitStore,
+    });
+  const authLimiter =
+    deps.rateLimiters?.auth ??
+    createFixedWindowRateLimiter({
+      limit: rateLimitConfig.authPerMinute,
+      windowSeconds: 60,
+      prefix: "rl:auth",
+      store: rateLimitStore,
+    });
+  const loginThrottle =
+    deps.loginThrottle ??
+    createLoginThrottle(rateLimitStore, {
+      maxPairFailures: rateLimitConfig.loginMaxFailures,
+      maxEmailFailures: rateLimitConfig.loginEmailMaxFailures,
+      maxIpFailures: rateLimitConfig.loginIpMaxFailures,
+      windowSeconds: rateLimitConfig.loginWindowSeconds,
+    });
   const testSender =
     deps.channelTestSender ?? createChannelTestSender(mailer, deps.telegramBotToken ?? null);
   const publicStatus =
     deps.publicStatus ?? ((monitorId: string) => getPublicMonitorStatus(deps.db.db, monitorId));
 
   const app = new Hono<AppEnv>();
+
+  /** Heap-free per-request client IP (trusted proxy headers or socket peer). */
+  const clientIp = (c: Context): string => {
+    let remoteAddress: string | null = null;
+    try {
+      remoteAddress = getConnInfo(c as never).remote.address ?? null;
+    } catch {
+      remoteAddress = null;
+    }
+    return resolveClientIp({
+      forwardedFor: c.req.header("x-forwarded-for") ?? null,
+      realIp: c.req.header("x-real-ip") ?? null,
+      remoteAddress,
+      trustProxy,
+      hops: trustProxyHops,
+    });
+  };
+
+  const rateLimitedResponse = (c: Context, decision: { retryAfterSeconds: number }) => {
+    c.header("Retry-After", String(Math.max(1, Math.ceil(decision.retryAfterSeconds))));
+    return c.json({ error: "rate_limited" }, 429);
+  };
+
+  const authRateLimitMiddleware = (event: AuthEventName) =>
+    async (c: Context, next: () => Promise<void>): Promise<Response | void> => {
+      const ip = clientIp(c);
+      const limit = await authLimiter.consume(`ip:${ip}`);
+      if (!limit.allowed) {
+        await recordAuthEvent(repos, routeLogger, {
+          event,
+          ip,
+          metadata: { endpoint: c.req.path, retryAfterSeconds: limit.retryAfterSeconds },
+        });
+        return rateLimitedResponse(c, limit);
+      }
+      await next();
+    };
+
+  // Security response headers on every API response (incl. 404/errors).
+  app.use("*", async (c, next) => {
+    const https = isHttpsRequest({
+      url: c.req.url,
+      forwardedProto: c.req.header("x-forwarded-proto") ?? null,
+      trustProxy,
+    });
+    const headers = buildSecurityHeaders({
+      https,
+      hstsMaxAgeSeconds,
+      hstsIncludeSubDomains,
+    });
+    for (const [name, value] of Object.entries(headers)) c.header(name, value);
+    await next();
+  });
+
+  // Shared public-endpoint limiter. The subscribe endpoint has its own
+  // stricter bucket below and is skipped here to avoid double counting.
+  app.use("/v1/public/*", async (c, next) => {
+    const isSubscribe = c.req.method === "POST" && c.req.path.endsWith("/subscribe");
+    if (isSubscribe) return next();
+    const ip = clientIp(c);
+    const decision = await publicLimiter.consume(`ip:${ip}`);
+    if (!decision.allowed) {
+      routeLogger.warn({ ip, path: c.req.path }, "public endpoint rate limited");
+      return rateLimitedResponse(c, decision);
+    }
+    return next();
+  });
+
+  // Per-IP auth throttling for account-security and second-factor endpoints
+  // (password reset, e-mail verification resend/verify, 2FA challenge verify),
+  // sharing the same rl:auth bucket as login/register/OAuth.
+  app.use("/v1/auth/forgot-password", authRateLimitMiddleware("auth.password_reset_rate_limited"));
+  app.use("/v1/auth/reset-password", authRateLimitMiddleware("auth.password_reset_rate_limited"));
+  app.use("/v1/auth/verify-email", authRateLimitMiddleware("auth.verification_rate_limited"));
+  app.use("/v1/auth/resend-verification", authRateLimitMiddleware("auth.verification_rate_limited"));
+  app.use("/v1/auth/2fa/verify", authRateLimitMiddleware("auth.two_factor_rate_limited"));
 
   const oauth: OAuthConfig = deps.oauth ?? {
     github: null,
@@ -390,6 +535,16 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   app.post("/v1/auth/register", async (c) => {
+    const ip = clientIp(c);
+    const limit = await authLimiter.consume(`ip:${ip}`);
+    if (!limit.allowed) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.register_rate_limited",
+        ip,
+        metadata: { endpoint: "/v1/auth/register", retryAfterSeconds: limit.retryAfterSeconds },
+      });
+      return rateLimitedResponse(c, limit);
+    }
     const body = registerSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) {
       return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
@@ -413,16 +568,66 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   app.post("/v1/auth/login", async (c) => {
+    const ip = clientIp(c);
+    const routeLimit = await authLimiter.consume(`ip:${ip}`);
+    if (!routeLimit.allowed) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.login_rate_limited",
+        ip,
+        metadata: { endpoint: "/v1/auth/login", retryAfterSeconds: routeLimit.retryAfterSeconds },
+      });
+      return rateLimitedResponse(c, routeLimit);
+    }
     const body = loginSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) {
       return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     }
+    const email = body.data.email.trim().toLowerCase();
+    // Combined (email, IP), email and IP signals: time-limited lockout with
+    // Retry-After. Checked before password hashing so lockouts are cheap.
+    const throttle = await loginThrottle.check(email, ip);
+    if (!throttle.allowed) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.login_locked",
+        email,
+        ip,
+        metadata: {
+          endpoint: "/v1/auth/login",
+          lockedSignals: throttle.lockedSignals,
+          retryAfterSeconds: throttle.retryAfterSeconds,
+        },
+      });
+      c.header("Retry-After", String(Math.max(1, Math.ceil(throttle.retryAfterSeconds))));
+      return c.json({ error: "too_many_attempts" }, 429);
+    }
     const user = await repos.getUserByEmail(body.data.email);
-    if (!user || !user.passwordHash || !(await verifyPassword(body.data.password, user.passwordHash))) {
+    // Always run scrypt (dummy hash for unknown users) — no timing oracle.
+    const passwordHash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
+    const passwordOk = await verifyPassword(body.data.password, passwordHash);
+    if (!user || !user.passwordHash || !passwordOk) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.login_failed",
+        email,
+        ip,
+        userId: user?.id ?? null,
+        metadata: { endpoint: "/v1/auth/login", reason: "invalid_credentials" },
+      });
       return c.json({ error: "invalid_credentials" }, 401);
     }
     // Accounts with 2FA enabled do not receive a session until the second
     // factor is verified; non-2FA login stays exactly as before.
+    // Successful password proof clears account-scoped failure counters.
+    await loginThrottle.resetOnSuccess(email, ip);
+    await recordAuthEvent(repos, routeLogger, {
+      event: "auth.login_succeeded",
+      email,
+      ip,
+      userId: user.id,
+      metadata: {
+        endpoint: "/v1/auth/login",
+        twoFactorRequired: hasTwoFactorEnabled(user),
+      },
+    });
     if (hasTwoFactorEnabled(user)) {
       const challenge = await issueTwoFactorChallenge(c, user, "password");
       return c.json({
@@ -503,8 +708,18 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   /** Sends the browser to GitHub; also plants the CSRF state cookie here. */
-  app.get("/v1/auth/oauth/github", (c) => {
+  app.get("/v1/auth/oauth/github", async (c) => {
     if (!githubEnabled(oauth)) return c.json({ error: "oauth_disabled" }, 404);
+    const ip = clientIp(c);
+    const limit = await authLimiter.consume(`ip:${ip}`);
+    if (!limit.allowed) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.oauth_rate_limited",
+        ip,
+        metadata: { endpoint: "/v1/auth/oauth/github", retryAfterSeconds: limit.retryAfterSeconds },
+      });
+      return rateLimitedResponse(c, limit);
+    }
     const state = createState(deps.jwtSecret);
     setCookie(c, OAUTH_STATE_COOKIE, state, {
       httpOnly: true,
@@ -526,6 +741,16 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
    */
   app.get("/v1/auth/oauth/github/callback", async (c) => {
     if (!githubEnabled(oauth)) return c.json({ error: "oauth_disabled" }, 404);
+    const ip = clientIp(c);
+    const limit = await authLimiter.consume(`ip:${ip}`);
+    if (!limit.allowed) {
+      await recordAuthEvent(repos, routeLogger, {
+        event: "auth.oauth_rate_limited",
+        ip,
+        metadata: { endpoint: "/v1/auth/oauth/github/callback", retryAfterSeconds: limit.retryAfterSeconds },
+      });
+      return rateLimitedResponse(c, limit);
+    }
     const state = c.req.query("state");
     const cookieState = getCookie(c, OAUTH_STATE_COOKIE) ?? undefined;
     if (
@@ -1978,11 +2203,14 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   const SUBSCRIBER_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   app.post("/v1/public/status-pages/:slug/subscribe", async (c) => {
-    const ip =
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
-    if (!subscribeLimiter.allow(ip)) {
-      routeLogger.warn({ ip }, "subscribe rate limited");
-      return c.json({ error: "rate_limited" }, 429);
+    const ip = clientIp(c);
+    const decision = await subscribeLimiter.consume(`ip:${ip}`);
+    if (!decision.allowed) {
+      routeLogger.warn(
+        { ip, slug: c.req.param("slug") },
+        "subscribe rate limited",
+      );
+      return rateLimitedResponse(c, decision);
     }
     const body = subscribeSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: "invalid_body" }, 400);

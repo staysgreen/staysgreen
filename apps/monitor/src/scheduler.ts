@@ -9,8 +9,10 @@ import {
   isMonitorInMaintenance,
   listMonitorNotificationChannels,
   pruneOldAuditLogs,
+  pruneOldAuthEvents,
   pruneOldChecks,
   pruneOldMcpToolCalls,
+  pruneRateLimitBuckets,
   runHourlyRollup,
   type Db,
 } from "@staysgreen/db";
@@ -91,6 +93,8 @@ export interface SchedulerOptions {
   auditRetentionDays?: number;
   /** MCP tool-call audit rows older than this are pruned daily (days). 0 disables. Default 90. */
   mcpLogRetentionDays?: number;
+  /** Rate-limit bucket rows older than this are pruned hourly (hours). 0 disables. Default 24. */
+  rateLimitRetentionHours?: number;
   /** Sends incident e-mails when a monitor has notifyEmail set. */
   emailNotifier?: EmailSender | null;
   /** Sends Telegram messages when a monitor has telegramChatId set. */
@@ -112,6 +116,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
   const retentionDays = opts.retentionDays ?? 14;
   const auditRetentionDays = opts.auditRetentionDays ?? 90;
   const mcpLogRetentionDays = opts.mcpLogRetentionDays ?? 90;
+  const rateLimitRetentionHours = opts.rateLimitRetentionHours ?? 24;
   const telegramNotifier: TelegramSender | null = opts.telegramToken
     ? createTelegramSender(opts.telegramToken)
     : null;
@@ -233,16 +238,37 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
         .catch((err) => logger.error({ err: String(err) }, "check pruning failed")),
     60 * 60_000,
   );
-  // audit-log retention: workspace activity entries expire after N days (daily)
+  // rate-limit buckets are tiny and fixed-window; old windows are pruned
+  // hourly so the shared limiter table stays bounded.
+  const rateLimitTimer =
+    rateLimitRetentionHours > 0
+      ? setInterval(
+          () =>
+            void pruneRateLimitBuckets(opts.db, rateLimitRetentionHours)
+              .then((deleted) => {
+                if (deleted > 0) logger.info({ deleted, retentionHours: rateLimitRetentionHours }, "old rate-limit buckets pruned");
+              })
+              .catch((err) => logger.error({ err: String(err) }, "rate-limit bucket pruning failed")),
+          60 * 60_000,
+        )
+      : null;
+  // audit-log retention: workspace activity entries and auth security events
+  // expire after N days (daily)
   const auditTimer =
     auditRetentionDays > 0
       ? setInterval(
-          () =>
+          () => {
             void pruneOldAuditLogs(opts.db, auditRetentionDays)
               .then((deleted) => {
                 if (deleted > 0) logger.info({ deleted, retentionDays: auditRetentionDays }, "old audit logs pruned");
               })
-              .catch((err) => logger.error({ err: String(err) }, "audit log pruning failed")),
+              .catch((err) => logger.error({ err: String(err) }, "audit log pruning failed"));
+            void pruneOldAuthEvents(opts.db, auditRetentionDays)
+              .then((deleted) => {
+                if (deleted > 0) logger.info({ deleted, retentionDays: auditRetentionDays }, "old auth events pruned");
+              })
+              .catch((err) => logger.error({ err: String(err) }, "auth event pruning failed"));
+          },
           24 * 60 * 60_000,
         )
       : null;
@@ -269,6 +295,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       clearInterval(timer);
       clearInterval(rollupTimer);
       clearInterval(retentionTimer);
+      if (rateLimitTimer) clearInterval(rateLimitTimer);
       if (auditTimer) clearInterval(auditTimer);
       if (mcpLogTimer) clearInterval(mcpLogTimer);
       digestScheduler?.stop();

@@ -2,6 +2,7 @@ import { loadR2Config, type R2Config } from "./storage";
 import type { OAuthConfig } from "./oauth";
 import { loadMcpConfig, type McpConfig } from "./mcp/config";
 import { parseDbPoolMax } from "@staysgreen/db";
+import type { RateLimitConfig } from "./rate-limit";
 
 export interface Env {
   port: number;
@@ -21,12 +22,47 @@ export interface Env {
   retentionDefaultDays: number;
   /** MCP server / OAuth authorization server configuration (opt-in). */
   mcp: McpConfig;
+  /** Shared PostgreSQL rate-limit and login brute-force policy. */
+  rateLimit: RateLimitConfig;
+  /** Trust X-Forwarded-* from a reverse proxy (default true for compatibility). */
+  trustProxy: boolean;
+  /** Number of trusted proxy hops counted from the right of X-Forwarded-For. */
+  trustProxyHops: number;
+  /** HSTS max-age emitted on HTTPS responses; 0 disables the header. */
+  hstsMaxAgeSeconds: number;
+  hstsIncludeSubDomains: boolean;
 }
 
 /** Same env var as the worker; invalid values fall back to 14 days. */
 function loadRetentionDefaultDays(source: Record<string, string | undefined>): number {
   const raw = Number(source.CHECKS_RETENTION_DAYS ?? "14");
   return Number.isInteger(raw) && raw >= 1 && raw <= 3650 ? raw : 14;
+}
+
+function parseBool(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value.trim() === "") return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
+function parseIntInRange(value: string | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
+}
+
+function loadRateLimitConfig(source: Record<string, string | undefined>): RateLimitConfig {
+  return {
+    subscribePerMinute: parseIntInRange(source.RATE_LIMIT_SUBSCRIBE_PER_MINUTE, 10, 1, 10_000),
+    publicPerMinute: parseIntInRange(source.RATE_LIMIT_PUBLIC_PER_MINUTE, 600, 1, 100_000),
+    authPerMinute: parseIntInRange(source.RATE_LIMIT_AUTH_PER_MINUTE, 30, 1, 10_000),
+    loginMaxFailures: parseIntInRange(source.LOGIN_MAX_FAILURES, 5, 1, 100),
+    loginEmailMaxFailures: parseIntInRange(source.LOGIN_EMAIL_MAX_FAILURES, 20, 1, 1000),
+    loginIpMaxFailures: parseIntInRange(source.LOGIN_IP_MAX_FAILURES, 30, 1, 1000),
+    loginWindowSeconds: parseIntInRange(source.LOGIN_FAILURE_WINDOW_MINUTES, 15, 1, 1440) * 60,
+  };
 }
 
 export function loadEnv(source: Record<string, string | undefined>): Env {
@@ -69,6 +105,11 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     oauth,
     retentionDefaultDays: loadRetentionDefaultDays(source),
     mcp: loadMcpConfig(source, { dashboardUrl: oauth.dashboardUrl }),
+    rateLimit: loadRateLimitConfig(source),
+    trustProxy: parseBool(source.TRUST_PROXY, true),
+    trustProxyHops: parseIntInRange(source.TRUST_PROXY_HOPS, 1, 1, 10),
+    hstsMaxAgeSeconds: parseIntInRange(source.HSTS_MAX_AGE_SECONDS, 15_552_000, 0, 63_072_000),
+    hstsIncludeSubDomains: parseBool(source.HSTS_INCLUDE_SUBDOMAINS, true),
   };
 }
 

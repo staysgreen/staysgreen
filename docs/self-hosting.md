@@ -153,6 +153,55 @@ docker compose -f docker-compose.prod.yml up -d
 If you use plain HTTP locally, set `COOKIE_SECURE=false`; otherwise the login
 cookie is marked `Secure` and the browser will not send it.
 
+### Security headers, CSRF and rate limiting
+
+The API, dashboard and status page send security headers automatically
+(`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`,
+`X-Frame-Options`, CSP, and HSTS over HTTPS). The CSP allows Next.js's inline
+SSR hydration scripts/styles (`'unsafe-inline'`), which is required for Next.js
+without nonce wiring; everything else is locked to `'self'` (plus HTTPS/HTTP
+logo images on status pages). Full status pages and the dashboard deny
+framing; embeddable badge SVGs still work as `<img>` embeds.
+
+HSTS and client-IP-aware rate limits depend on the proxy forwarding headers:
+
+- `Host` (and `X-Forwarded-Proto: https`) so HSTS is emitted and CSRF origin
+  checks match the browser's URL. Caddy does this automatically; the nginx
+  examples above set both.
+- `X-Forwarded-For` so clients are rate-limited individually. nginx's
+  `$proxy_add_x_forwarded_for` appends the peer address; the app counts from
+  the right (`TRUST_PROXY_HOPS=1` by default). Set `TRUST_PROXY_HOPS=2` when a
+  CDN sits in front of your proxy. Set `TRUST_PROXY=false` only if the API is
+  directly exposed (no proxy), so clients cannot spoof forwarded headers.
+
+Rate limits are stored in PostgreSQL (`rate_limit_buckets`) and shared by all
+API replicas. Defaults and knobs:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `RATE_LIMIT_SUBSCRIBE_PER_MINUTE` | `10` | Public subscription requests per IP |
+| `RATE_LIMIT_PUBLIC_PER_MINUTE` | `600` | Public reads, confirm/unsubscribe and custom-domain lookups per IP |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | `30` | Login/register/OAuth attempts per IP |
+| `LOGIN_MAX_FAILURES` | `5` | Failures per (e-mail, IP) pair before lockout |
+| `LOGIN_EMAIL_MAX_FAILURES` | `20` | Failures per e-mail across IPs |
+| `LOGIN_IP_MAX_FAILURES` | `30` | Failures per IP across e-mails |
+| `LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Fixed window for all login counters |
+| `RATE_LIMIT_RETENTION_HOURS` | `24` | Worker bucket cleanup (`0` disables) |
+| `HSTS_MAX_AGE_SECONDS` | `15552000` | HSTS max-age over HTTPS (`0` disables) |
+| `HSTS_INCLUDE_SUBDOMAINS` | `true` | Append `includeSubDomains` |
+
+Login lockouts are time-limited (fixed window, never permanent) and IP-aware:
+a low per-(e-mail, IP) threshold stops one attacker without blocking the
+victim from another IP, while higher e-mail/IP thresholds slow distributed
+guessing. A successful login resets the pair and e-mail counters (the IP bucket only
+refunds that successful attempt's own slot, so earlier IP abuse counts persist
+until their window expires). Failed, locked, rate-limited and successful auth
+attempts are recorded in `auth_events` (pruned with
+`AUDIT_LOG_RETENTION_DAYS`). Password-reset, e-mail-verification (verify and
+resend) and 2FA challenge verification endpoints share the same per-IP auth
+limiter bucket as login/register/OAuth. All 429 responses include
+`Retry-After`.
+
 ## 4. Custom status-page domains
 
 1. In the dashboard, add the domain to a status page. StaysGreen shows a TXT
@@ -600,9 +649,11 @@ previous version) if `up -d` fails.
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
   monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated.
-- **API:** mostly stateless, but the status-page subscription limiter is
-  in-memory (per process). For multiple API replicas, rate-limit at the reverse
-  proxy.
+- **API:** stateless, with rate limits and login lockouts shared through
+  PostgreSQL (`rate_limit_buckets`), so multiple API replicas enforce the same
+  budgets. The fronting reverse proxy should still apply a coarse flood limit.
+  Forward `X-Forwarded-For`/`X-Forwarded-Proto`/`Host` as described in section 3
+  so limits and HSTS/CSRF checks see the real client and scheme.
 - **Dashboard/statuspage:** stateless; scale behind the proxy.
 - **Scheduler:** `SCHEDULER_SCAN_INTERVAL_MS` (default 5000, range
   1000–60000) controls how often the worker polls for due checks;
@@ -634,6 +685,8 @@ previous version) if `up -d` fails.
 | Worker does not check | API healthy first; `docker compose -f docker-compose.prod.yml logs monitor`; monitor not paused |
 | `JWT_SECRET is required` | Set it in `.env` and restart |
 | Backup/restore fails | `docker compose -f docker-compose.prod.yml ps`; run from the repo directory or pass `--compose-file`; see warnings above |
+| Frequent `429` / `Retry-After` | Check `RATE_LIMIT_*` / `LOGIN_*` env values and that the proxy forwards `X-Forwarded-For` (`TRUST_PROXY_HOPS` for CDN chains); `docker compose ... logs api` shows rate-limit warnings |
+| No HSTS header | Serve via HTTPS and ensure the proxy sends `X-Forwarded-Proto: https` (or `TRUST_PROXY` is enabled/inspected); `HSTS_MAX_AGE_SECONDS=0` disables HSTS |
 
 ### Worker not running or checks not updating
 
@@ -718,6 +771,10 @@ will serve them:
 - PostgreSQL and Redis not published to the internet
 - HTTPS everywhere; `COOKIE_SECURE=true`
 - Firewall: expose only 80/443 (and SSH) publicly
+- Reverse proxy forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`;
+  set `TRUST_PROXY=false` if the API is exposed without a proxy
+- Review rate-limit / login-lockout thresholds if you expect high traffic;
+  consider a coarse flood limit at the reverse proxy as well
 - Keep images and dependencies updated
 - Back up and test restores (TOTP secrets live in the database; recovery codes are hashed)
 - Encourage 2FA and offline recovery-code storage; no password-reset flow bypasses 2FA
