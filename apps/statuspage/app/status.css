@@ -1,18 +1,178 @@
-body {
-  margin: 0;
-  background: #f5f7fb;
-}
-
 /* Branding theme vars — overridden inline by status page settings */
 .sp-container {
+  /* Light palette defaults (also forced by .sp-theme-light for custom light
+     background colours, so branded pages stay readable in OS dark mode). */
+  --sp-ink: #1a2233;
+  --sp-muted: #525e70;
+  --sp-page-bg: #ffffff;
+  --sp-card-bg: #ffffff;
+  --sp-subtle-bg: #f7f9fc;
+  --sp-border: #d8e0ea;
+  --sp-control-border: #7b8794;
+  --sp-focus: #1a2233;
+  --sp-link: color-mix(in srgb, var(--sp-accent, #1db584) 40%, #000);
+  --sp-button-bg: color-mix(in srgb, var(--sp-accent, #1db584) 40%, #000);
+  --sp-bar-ok: var(--sp-accent, #1db584);
+  --sp-bar-fail: #e5484d;
+  --sp-bar-none: #cbd5e1;
+  --sp-banner-ok-bg: #e7f8ee;
+  --sp-banner-ok-fg: #157a43;
+  --sp-banner-ok-border: #bcead0;
+  --sp-banner-down-bg: #fdeaea;
+  --sp-banner-down-fg: #a52a1d;
+  --sp-banner-down-border: #f3c2bd;
+  --sp-banner-degraded-bg: #fff7e6;
+  --sp-banner-degraded-fg: #92400e;
+  --sp-banner-degraded-border: #f5d08a;
+  --sp-banner-maint-bg: #eef2ff;
+  --sp-banner-maint-fg: #3b4fc0;
+  --sp-banner-maint-border: #ccd6f6;
+  --sp-banner-info-bg: #e6f6f9;
+  --sp-banner-info-fg: #0b6e7f;
+  --sp-banner-info-border: #bfe3ea;
+  --sp-result-ok-bg: #e7f8ee;
+  --sp-result-ok-border: #bcead0;
+  /* Semantic badges keep fixed, contrast-checked backgrounds independent of
+     the user-picked accent colour (accent is used for bars/links/buttons). */
+  --sp-badge-ok: #157a43;
+  --sp-badge-down: #b42318;
+  --sp-badge-other: #475569;
+  --sp-badge-maintenance: #4655cc;
+  --sp-badge-degraded: #9a5b00;
+
   max-width: 720px;
   margin: 0 auto;
   padding: 40px 16px 80px;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #1a2233;
-  background: var(--sp-bg, transparent);
+  color: var(--sp-ink);
+  background: var(--sp-bg, var(--sp-page-bg));
   min-height: 100vh;
   box-sizing: border-box;
+}
+
+/* Explicit dark surface for a dark custom background (works in any OS theme). */
+.sp-container.sp-theme-dark {
+  --sp-ink: #e6eaf2;
+  --sp-muted: #a7b2c4;
+  --sp-page-bg: #0d1220;
+  --sp-card-bg: #1b2230;
+  --sp-subtle-bg: #121a27;
+  --sp-border: #2c3648;
+  --sp-control-border: #94a3b8;
+  --sp-focus: #f0f4fa;
+  --sp-link: color-mix(in srgb, var(--sp-accent, #1db584) 65%, #fff);
+  --sp-button-bg: color-mix(in srgb, var(--sp-accent, #1db584) 40%, #000);
+  --sp-bar-ok: var(--sp-accent, #1db584);
+  --sp-bar-fail: #e5484d;
+  --sp-bar-none: #2c3648;
+  --sp-banner-ok-bg: #10261a;
+  --sp-banner-ok-fg: #7ce0a3;
+  --sp-banner-ok-border: #1f4a33;
+  --sp-banner-down-bg: #2a1214;
+  --sp-banner-down-fg: #ffb3ad;
+  --sp-banner-down-border: #5c2b28;
+  --sp-banner-degraded-bg: #2c1f0a;
+  --sp-banner-degraded-fg: #f5b942;
+  --sp-banner-degraded-border: #5c4215;
+  --sp-banner-maint-bg: #171d3a;
+  --sp-banner-maint-fg: #b9c3ff;
+  --sp-banner-maint-border: #2c3672;
+  --sp-banner-info-bg: #0c2a2e;
+  --sp-banner-info-fg: #8fe3ec;
+  --sp-banner-info-border: #1b4a50;
+  --sp-result-ok-bg: #10261a;
+  --sp-result-ok-border: #1f4a33;
+}
+
+/* Dark mode (public pages follow the OS preference unless a custom background
+   forced a specific palette via .sp-theme-light / .sp-theme-dark). */
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #0d1220;
+  }
+
+  .sp-container:not(.sp-theme-light):not(.sp-theme-dark) {
+    --sp-ink: #e6eaf2;
+    --sp-muted: #a7b2c4;
+    --sp-page-bg: #0d1220;
+    --sp-card-bg: #1b2230;
+    --sp-subtle-bg: #121a27;
+    --sp-border: #2c3648;
+    --sp-control-border: #94a3b8;
+    --sp-focus: #f0f4fa;
+    --sp-link: color-mix(in srgb, var(--sp-accent, #1db584) 65%, #fff);
+    --sp-button-bg: color-mix(in srgb, var(--sp-accent, #1db584) 40%, #000);
+    --sp-bar-ok: var(--sp-accent, #1db584);
+    --sp-bar-fail: #e5484d;
+    --sp-bar-none: #2c3648;
+    --sp-banner-ok-bg: #10261a;
+    --sp-banner-ok-fg: #7ce0a3;
+    --sp-banner-ok-border: #1f4a33;
+    --sp-banner-down-bg: #2a1214;
+    --sp-banner-down-fg: #ffb3ad;
+    --sp-banner-down-border: #5c2b28;
+  --sp-banner-degraded-bg: #2c1f0a;
+  --sp-banner-degraded-fg: #f5b942;
+  --sp-banner-degraded-border: #5c4215;
+    --sp-banner-maint-bg: #171d3a;
+    --sp-banner-maint-fg: #b9c3ff;
+    --sp-banner-maint-border: #2c3672;
+    --sp-banner-info-bg: #0c2a2e;
+    --sp-banner-info-fg: #8fe3ec;
+    --sp-banner-info-border: #1b4a50;
+    --sp-result-ok-bg: #10261a;
+    --sp-result-ok-border: #1f4a33;
+  }
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: #1a2233;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Skip link: hidden until keyboard focus. */
+.sp-skip-link {
+  position: absolute;
+  top: -100px;
+  left: 8px;
+  z-index: 100;
+  padding: 10px 14px;
+  border: 2px solid var(--sp-focus, #1a2233);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1a2233;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sp-skip-link:focus {
+  top: 8px;
+}
+
+.sp-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sp-container a:focus-visible,
+.sp-container button:focus-visible,
+.sp-container input:focus-visible,
+.sp-container textarea:focus-visible,
+.sp-container select:focus-visible {
+  outline: 2px solid var(--sp-focus);
+  outline-offset: 2px;
 }
 
 .sp-header {
@@ -40,43 +200,35 @@ body {
 }
 
 .sp-banner-ok {
-  background: #e7f8ee;
-  color: #157a43;
-  border: 1px solid #bcead0;
+  background: var(--sp-banner-ok-bg);
+  color: var(--sp-banner-ok-fg);
+  border: 1px solid var(--sp-banner-ok-border);
 }
 
 .sp-banner-down {
-  background: #fdeaea;
-  color: #a52a1d;
-  border: 1px solid #f3c2bd;
+  background: var(--sp-banner-down-bg);
+  color: var(--sp-banner-down-fg);
+  border: 1px solid var(--sp-banner-down-border);
 }
 
 .sp-banner-degraded {
-  background: #fff7e6;
-  color: #92400e;
-  border: 1px solid #f5d08a;
+  background: var(--sp-banner-degraded-bg);
+  color: var(--sp-banner-degraded-fg);
+  border: 1px solid var(--sp-banner-degraded-border);
 }
 
 .sp-banner-maintenance {
-  background: #eef2ff;
-  color: #3b4fc0;
-  border: 1px solid #ccd6f6;
+  background: var(--sp-banner-maint-bg);
+  color: var(--sp-banner-maint-fg);
+  border: 1px solid var(--sp-banner-maint-border);
 }
 
 /* info banner (operator announcement) — deliberately a different hue and
    weight than the status/maintenance banners so each reads uniquely */
 .sp-banner-info {
-  background: #eefbfd;
-  color: #0f766e;
-  border: 1px solid #b8e7e2;
-  font-weight: 500;
-}
-
-/* announcement: teal info tone — deliberately unlike the indigo maintenance banner */
-.sp-banner-info {
-  background: #e6f6f9;
-  color: #0b6e7f;
-  border: 1px solid #bfe3ea;
+  background: var(--sp-banner-info-bg);
+  color: var(--sp-banner-info-fg);
+  border: 1px solid var(--sp-banner-info-border);
   font-weight: 500;
 }
 
@@ -87,11 +239,11 @@ body {
 }
 
 .sp-row {
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 10px;
   padding: 14px 16px;
   margin-bottom: 10px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 .sp-row-top {
@@ -111,27 +263,32 @@ body {
   font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
-  color: #fff;
+  color: #ffffff;
+  background: var(--sp-badge-other);
 }
 
 .sp-badge.sp-ok {
-  background: var(--sp-accent, #1db584);
+  background: var(--sp-badge-ok);
 }
 
 .sp-badge.sp-down {
-  background: #e5484d;
+  background: var(--sp-badge-down);
 }
 
 .sp-badge.sp-other {
-  background: #94a3b8;
+  background: var(--sp-badge-other);
 }
 
 .sp-badge.sp-maintenance {
-  background: #6478f0;
+  background: var(--sp-badge-maintenance);
+}
+
+.sp-badge.sp-degraded {
+  background: var(--sp-badge-degraded);
 }
 
 .sp-uptime {
-  color: #5b6473;
+  color: var(--sp-muted);
   font-size: 0.85rem;
 }
 
@@ -149,15 +306,15 @@ body {
 }
 
 .sp-bar.sp-ok {
-  background: var(--sp-accent, #1db584);
+  background: var(--sp-bar-ok);
 }
 
 .sp-bar.sp-fail {
-  background: #e5484d;
+  background: var(--sp-bar-fail);
 }
 
 .sp-bar.sp-none {
-  background: #e3e8f0;
+  background: var(--sp-bar-none);
 }
 
 .sp-last {
@@ -166,7 +323,7 @@ body {
 }
 
 .sp-muted {
-  color: #7a8496;
+  color: var(--sp-muted);
   font-size: 0.85rem;
 }
 
@@ -177,7 +334,6 @@ body {
   font-size: 0.8rem;
   font-weight: 500;
   margin-top: 4px;
-  opacity: 0.85;
 }
 
 /* daily strips: 90 bars — smaller minimum so they fit narrow screens */
@@ -191,7 +347,7 @@ body {
 }
 
 .sp-bar.sp-degraded {
-  background: #d97706;
+  background: var(--sp-badge-degraded);
 }
 
 /* scheduled maintenance windows */
@@ -202,11 +358,11 @@ body {
 }
 
 .sp-upcoming .sp-window {
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 10px;
   padding: 12px 16px;
   margin-bottom: 8px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 /* recurrence pill: outlined, accent-tinted — not a status badge */
@@ -215,8 +371,8 @@ body {
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 700;
-  color: var(--sp-accent, #1db584);
-  border: 1px solid var(--sp-accent, #1db584);
+  color: var(--sp-link);
+  border: 1px solid currentColor;
   background: transparent;
 }
 
@@ -232,17 +388,17 @@ body {
 }
 
 .sp-incident {
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 10px;
   padding: 12px 16px;
   margin-bottom: 8px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 .sp-incident-msg {
   margin-top: 6px;
   font-size: 0.88rem;
-  color: #3a4356;
+  color: var(--sp-ink);
 }
 
 /* incident timeline (updates embedded by the history endpoint, oldest -> newest) */
@@ -255,9 +411,9 @@ body {
 .sp-update {
   position: relative;
   padding: 0 0 10px 14px;
-  border-left: 2px solid #e3e8f0;
+  border-left: 2px solid var(--sp-border);
   font-size: 0.82rem;
-  color: #3a4356;
+  color: var(--sp-ink);
 }
 
 .sp-update:last-child {
@@ -278,13 +434,29 @@ body {
   padding: 2px 7px;
 }
 
+.sp-update-chip.sp-update-investigating {
+  background: var(--sp-badge-down);
+}
+
+.sp-update-chip.sp-update-identified {
+  background: var(--sp-badge-degraded);
+}
+
+.sp-update-chip.sp-update-monitoring {
+  background: var(--sp-badge-maintenance);
+}
+
+.sp-update-chip.sp-update-resolved {
+  background: var(--sp-badge-ok);
+}
+
 .sp-update-time {
-  color: #5b6473;
+  color: var(--sp-muted);
   font-size: 0.74rem;
 }
 
 .sp-update-author {
-  color: #5b6473;
+  color: var(--sp-muted);
   font-size: 0.74rem;
   font-weight: 600;
 }
@@ -302,14 +474,19 @@ body {
 }
 
 .sp-page-link {
-  color: var(--sp-accent, #1db584);
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 2px 4px;
+  color: var(--sp-link);
   font-weight: 600;
   font-size: 0.88rem;
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .sp-page-link:hover {
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 
 /* ---- subscribe to updates (double opt-in) ---- */
@@ -317,9 +494,9 @@ body {
 .sp-subscribe {
   margin-top: 34px;
   padding: 16px 18px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 .sp-subscribe .sp-section-title {
@@ -335,28 +512,35 @@ body {
 .sp-subscribe-input {
   flex: 1;
   min-width: 0;
+  min-height: 40px;
   padding: 9px 12px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-control-border);
   border-radius: 8px;
   font: inherit;
-  color: inherit;
-  background: transparent;
+  color: var(--sp-ink);
+  background: var(--sp-card-bg);
 }
 
-.sp-subscribe-input:focus {
-  outline: 2px solid var(--sp-accent, #1db584);
-  outline-offset: 1px;
+.sp-subscribe-input:focus-visible {
+  outline: 2px solid var(--sp-focus);
+  outline-offset: 2px;
 }
 
 .sp-subscribe-button {
+  min-height: 40px;
   padding: 9px 18px;
-  border: none;
+  border: 1px solid var(--sp-button-bg);
   border-radius: 8px;
-  background: var(--sp-accent, #1db584);
-  color: #fff;
+  background: var(--sp-button-bg);
+  color: #ffffff;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+}
+
+.sp-subscribe-button:focus-visible {
+  outline: 2px solid var(--sp-focus);
+  outline-offset: 2px;
 }
 
 .sp-subscribe-button:disabled {
@@ -366,26 +550,26 @@ body {
 
 .sp-subscribe-success {
   margin: 4px 0 0;
-  color: #157a43;
+  color: var(--sp-banner-ok-fg);
   font-weight: 600;
 }
 
 .sp-subscribe-error {
   margin: 8px 0 0;
-  color: #a52a1d;
+  color: var(--sp-banner-down-fg);
 }
 
 /* confirm / unsubscribe result pages */
 .sp-result {
   padding: 26px 20px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 .sp-result-ok {
-  border-color: #bcead0;
-  background: #e7f8ee;
+  border-color: var(--sp-result-ok-border);
+  background: var(--sp-result-ok-bg);
 }
 
 .sp-result .sp-title {
@@ -395,11 +579,11 @@ body {
 /* ---- component groups ---- */
 
 .sp-group {
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 12px;
   padding: 12px 12px 4px;
   margin-bottom: 12px;
-  background: #f7f9fc;
+  background: var(--sp-subtle-bg);
 }
 
 .sp-group-head {
@@ -419,10 +603,6 @@ body {
   list-style: none;
   padding: 0;
   margin: 0;
-}
-
-.sp-badge.sp-degraded {
-  background: #b45309;
 }
 
 /* ---- 404 not-found ---- */
@@ -449,8 +629,7 @@ body {
   font-size: 4rem;
   font-weight: 800;
   line-height: 1;
-  color: var(--sp-accent, #1a2233);
-  opacity: 0.85;
+  color: var(--sp-ink);
 }
 
 .sp-not-found .sp-title {
@@ -478,106 +657,25 @@ body {
   .sp-uptime {
     flex: 1 1 auto;
   }
+
+  .sp-subscribe-form {
+    flex-direction: column;
+  }
+
+  .sp-subscribe-button {
+    width: 100%;
+  }
 }
 
-/* ---- dark mode (public pages follow the OS preference) ----
-   Placed last so it overrides the base component styles above. */
-@media (prefers-color-scheme: dark) {
-  html,
-  body {
-    background: #0a0f18;
-  }
-
-  .sp-container {
-    color: #e6eaf2;
-  }
-
-  .sp-group {
-    background: #111826;
-    border-color: #2c3648;
-  }
-
-  .sp-row,
-  .sp-incident,
-  .sp-window,
-  .sp-upcoming .sp-window,
-  .sp-subscribe,
-  .sp-result {
-    background: #1b2230;
-    border-color: #2c3648;
-  }
-
-  .sp-result-ok {
-    background: #10261a;
-    border-color: #1f4a33;
-  }
-
-  .sp-muted,
-  .sp-uptime,
-  .sp-last,
-  .sp-update-time,
-  .sp-update-author {
-    color: #9aa6ba;
-  }
-
-  .sp-incident-msg,
-  .sp-update {
-    color: #c3cbda;
-  }
-
-  .sp-update {
-    border-left-color: #2c3648;
-  }
-
-  .sp-badge.sp-degraded {
-    background: #b45309;
-  }
-
-  .sp-bar.sp-none {
-    background: #2c3648;
-  }
-
-  .sp-subscribe-input {
-    border-color: #2c3648;
-    color: #e6eaf2;
-  }
-
-  .sp-banner-ok {
-    background: #10261a;
-    color: #4fd18d;
-    border-color: #1f4a33;
-  }
-
-  .sp-banner-down {
-    background: #2a1214;
-    color: #f08d85;
-    border-color: #5c2b28;
-  }
-
-  .sp-banner-degraded {
-    background: #2c1f0a;
-    color: #f5b942;
-    border-color: #5c4215;
-  }
-
-  .sp-banner-maintenance {
-    background: #171d3a;
-    color: #93a2f5;
-    border-color: #2c3672;
-  }
-
-  .sp-banner-info {
-    background: #102a2e;
-    color: #67d4d9;
-    border-color: #1e4b50;
-  }
-
-  .sp-subscribe-success {
-    color: #4fd18d;
-  }
-
-  .sp-subscribe-error {
-    color: #f08d85;
+/* Respect reduced-motion preferences (smooth scrolling/transitions off). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -586,16 +684,16 @@ body {
 .sp-root-cause {
   margin-top: 10px;
   padding: 9px 12px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 8px;
-  background: #f7f9fc;
+  background: var(--sp-subtle-bg);
 }
 
 .sp-root-cause p {
   margin: 4px 0 0;
   font-size: 0.86rem;
   line-height: 1.5;
-  color: #1f2937;
+  color: var(--sp-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -606,15 +704,15 @@ body {
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #5b6473;
+  color: var(--sp-muted);
 }
 
 .sp-postmortem {
   margin-top: 12px;
   padding: 0 12px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 9px;
-  background: #fbfcfe;
+  background: var(--sp-subtle-bg);
 }
 
 .sp-postmortem summary {
@@ -633,7 +731,7 @@ body {
 }
 
 .sp-postmortem[open] summary {
-  border-bottom: 1px solid #e9edf3;
+  border-bottom: 1px solid var(--sp-border);
   margin-bottom: 8px;
 }
 
@@ -641,7 +739,7 @@ body {
   padding: 0 0 10px;
   font-size: 0.86rem;
   line-height: 1.55;
-  color: #2a3345;
+  color: var(--sp-ink);
   overflow-wrap: anywhere;
 }
 
@@ -662,7 +760,7 @@ body {
 .sp-markdown h5 {
   margin: 12px 0 6px;
   line-height: 1.3;
-  color: #1a2233;
+  color: var(--sp-ink);
 }
 
 .sp-markdown h3 {
@@ -690,7 +788,8 @@ body {
 .sp-markdown code {
   padding: 1px 4px;
   border-radius: 4px;
-  background: #eef1f6;
+  background: var(--sp-subtle-bg);
+  color: var(--sp-ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.82em;
 }
@@ -711,7 +810,7 @@ body {
 }
 
 .sp-md-link {
-  color: var(--sp-accent, #157a43);
+  color: var(--sp-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -719,40 +818,11 @@ body {
 .sp-markdown hr {
   margin: 10px 0;
   border: none;
-  border-top: 1px solid #e3e8f0;
+  border-top: 1px solid var(--sp-border);
 }
 
 .sp-maint-notice {
-  border-left: 3px solid #6478f0;
-}
-
-
-/* ---- dark mode overrides for sections declared after the main dark block ---- */
-
-@media (prefers-color-scheme: dark) {
-  .sp-update {
-    color: #c3cbda;
-    border-left-color: #2c3648;
-  }
-
-  .sp-update-time,
-  .sp-update-author {
-    color: #9aa6ba;
-  }
-
-  .sp-group {
-    background: #141b27;
-    border-color: #2c3648;
-  }
-
-  .sp-group .sp-row {
-    background: #1b2230;
-  }
-
-  .sp-upcoming .sp-window {
-    background: #1b2230;
-    border-color: #2c3648;
-  }
+  border-left: 3px solid var(--sp-badge-maintenance);
 }
 
 /* ---- dedicated public postmortem page ---- */
@@ -769,10 +839,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 32px;
   padding: 6px 10px;
-  border: 1px solid var(--sp-accent, #157a43);
+  border: 1px solid var(--sp-link);
   border-radius: 7px;
-  color: var(--sp-accent, #157a43);
+  color: var(--sp-link);
   font-size: 0.8rem;
   font-weight: 600;
   text-decoration: none;
@@ -780,7 +851,7 @@ body {
 }
 
 .sp-postmortem-link:hover {
-  background: color-mix(in srgb, var(--sp-accent, #157a43) 10%, transparent);
+  background: color-mix(in srgb, var(--sp-link) 10%, transparent);
 }
 
 .sp-postmortem-page {
@@ -802,7 +873,8 @@ body {
   align-items: center;
   gap: 4px;
   align-self: flex-start;
-  color: var(--sp-accent, #157a43);
+  min-height: 32px;
+  color: var(--sp-link);
   font-size: 0.82rem;
   font-weight: 600;
   text-decoration: none;
@@ -814,9 +886,9 @@ body {
 
 .sp-postmortem-article {
   padding: 20px 22px;
-  border: 1px solid #e3e8f0;
+  border: 1px solid var(--sp-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--sp-card-bg);
 }
 
 .sp-article-title {
@@ -830,7 +902,7 @@ body {
   flex-wrap: wrap;
   gap: 4px 14px;
   margin-top: 10px;
-  color: #5b6473;
+  color: var(--sp-muted);
   font-size: 0.76rem;
 }
 
@@ -851,7 +923,7 @@ body {
 .sp-postmortem-footer {
   margin-top: 18px;
   padding-top: 12px;
-  border-top: 1px solid #e3e8f0;
+  border-top: 1px solid var(--sp-border);
 }
 
 @media (max-width: 480px) {
@@ -865,78 +937,19 @@ body {
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  .sp-postmortem-article {
-    background: #1b2230;
-    border-color: #2c3648;
-  }
-
-  .sp-article-meta {
-    color: #9aa6ba;
-  }
-
-  .sp-postmortem-footer {
-    border-top-color: #2c3648;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .sp-root-cause {
-    background: #151c29;
-    border-color: #2c3648;
-  }
-
-  .sp-root-cause p,
-  .sp-markdown {
-    color: #d5dce8;
-  }
-
-  .sp-meta-label {
-    color: #9aa6ba;
-  }
-
-  .sp-markdown h3,
-  .sp-markdown h4,
-  .sp-markdown h5 {
-    color: #f1f4fa;
-  }
-
-  .sp-markdown code {
-    background: #263143;
-    color: #e6eaf2;
-  }
-
-  .sp-markdown pre {
-    background: #0a0f18;
-  }
-
-  .sp-markdown hr {
-    border-top-color: #2c3648;
-  }
-
-  .sp-postmortem-link {
-    color: var(--sp-accent, #4fd18d);
-    border-color: var(--sp-accent, #4fd18d);
-  }
-
-  .sp-back-link {
-    color: var(--sp-accent, #4fd18d);
-  }
-}
-
 /* ---- per-page monitor description override + group/feed additions ---- */
 
 .sp-desc {
   margin: 6px 0 0;
   font-size: 0.85rem;
   line-height: 1.45;
-  color: #5b6473;
+  color: var(--sp-muted);
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
 
 .sp-badge.sp-partial {
-  background: #b45309;
+  background: #9a5b00;
 }
 
 .sp-footer {
@@ -947,7 +960,7 @@ body {
   gap: 8px;
   margin-top: 32px;
   font-size: 0.78rem;
-  color: #7a8496;
+  color: var(--sp-muted);
 }
 
 .sp-footer a {
@@ -958,21 +971,11 @@ body {
 }
 
 .sp-footer a:hover {
-  color: var(--sp-accent, #1db584);
+  color: var(--sp-link);
 }
 
 .sp-footer a:focus-visible {
-  outline: 2px solid var(--sp-accent, #1db584);
+  outline: 2px solid var(--sp-focus);
   outline-offset: 2px;
   border-radius: 3px;
-}
-
-@media (prefers-color-scheme: dark) {
-  .sp-desc {
-    color: #c3cbda;
-  }
-
-  .sp-footer {
-    color: #9aa3b2;
-  }
 }

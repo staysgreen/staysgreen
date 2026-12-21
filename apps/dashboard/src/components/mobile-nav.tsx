@@ -75,7 +75,7 @@ export function MobileNav({
             type="button"
             aria-label="Open menu"
             data-testid="mobile-nav-trigger"
-            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
+            className="inline-flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
           >
             <Menu className="size-4.5" />
           </button>
@@ -101,7 +101,7 @@ export function MobileNav({
                 <button
                   type="button"
                   aria-label="Close menu"
-                  className="ml-auto inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="ml-auto inline-flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
                 >
                   <X className="size-4.5" />
                 </button>
@@ -115,7 +115,7 @@ export function MobileNav({
                   setOpen(false);
                   openCommandPalette();
                 }}
-                className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 text-[13px] text-muted-foreground"
+                className="flex h-11 w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 text-[13px] text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
               >
                 <Search className="size-4 shrink-0" aria-hidden="true" />
                 Search monitors, pages…
@@ -127,7 +127,7 @@ export function MobileNav({
                 onSelect={() => setOpen(false)}
               />
 
-              <nav className="flex flex-col">
+              <nav aria-label="Primary" className="flex flex-col">
                 {LINKS.map((link) => {
                   const active = link.match(pathname);
                   const Icon = link.icon;
@@ -137,7 +137,7 @@ export function MobileNav({
                       href={link.href}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "flex items-center gap-3 rounded-lg px-2.5 py-2.5 text-[14px] transition-colors",
+                        "flex min-h-11 items-center gap-3 rounded-lg px-2.5 py-2.5 text-[14px] transition-colors",
                         active
                           ? "bg-muted font-medium text-foreground"
                           : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -152,12 +152,13 @@ export function MobileNav({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-              <ThemeToggle />
+              <ThemeToggle className="size-10" />
               <form action="/api/auth/logout" method="post" className="ml-auto">
                 <button
                   type="submit"
                   className={cn(
                     buttonVariants({ variant: "outline", size: "sm" }),
+                    "h-10",
                   )}
                 >
                   <LogOut className="size-3.5" />

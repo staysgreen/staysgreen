@@ -137,7 +137,7 @@ export function NewMcpToken({
   }
 
   return (
-    <form onSubmit={createToken} className="space-y-4">
+    <form onSubmit={createToken} className="space-y-4" aria-busy={busy || undefined}>
       <div>
         <Link
           href="/settings/mcp"
@@ -308,12 +308,20 @@ export function NewMcpToken({
             </div>
           )}
 
-          {error && <p className="text-[12px] text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-[12px] text-destructive">
+              {error}
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
             <Button asChild type="button" variant="ghost">
               <Link href="/settings/mcp">Cancel</Link>
             </Button>
-            <Button type="submit" disabled={busy || scopes.length === 0 || !name.trim()}>
+            <Button
+              type="submit"
+              disabled={busy || scopes.length === 0 || !name.trim()}
+              aria-busy={busy || undefined}
+            >
               {busy ? "Creating…" : "Create token"}
             </Button>
           </div>

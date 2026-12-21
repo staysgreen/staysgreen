@@ -57,11 +57,13 @@ export function SubscribeForm({ slug }: { slug: string }) {
     <div className="sp-subscribe">
       <h2 className="sp-section-title">Subscribe to updates</h2>
       <p className="sp-muted">Get an e-mail when this status page reports incidents or recoveries.</p>
-      <form className="sp-subscribe-form" onSubmit={onSubmit}>
+      <form className="sp-subscribe-form" onSubmit={onSubmit} noValidate={false}>
         <input
           className="sp-subscribe-input"
           type="email"
           name="email"
+          autoComplete="email"
+          inputMode="email"
           placeholder="you@example.com"
           required
           maxLength={255}
@@ -69,13 +71,20 @@ export function SubscribeForm({ slug }: { slug: string }) {
           onChange={(e) => setEmail(e.target.value)}
           disabled={state === "sending"}
           aria-label="E-mail address"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "sp-subscribe-error" : undefined}
         />
-        <button className="sp-subscribe-button" type="submit" disabled={state === "sending"}>
+        <button
+          className="sp-subscribe-button"
+          type="submit"
+          disabled={state === "sending"}
+          aria-busy={state === "sending" || undefined}
+        >
           {state === "sending" ? "Subscribing…" : "Subscribe"}
         </button>
       </form>
       {error ? (
-        <p className="sp-subscribe-error" role="alert">
+        <p id="sp-subscribe-error" className="sp-subscribe-error" role="alert">
           {error}
         </p>
       ) : null}

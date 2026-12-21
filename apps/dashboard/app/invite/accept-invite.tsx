@@ -8,9 +8,11 @@ import { Button } from "@staysgreen/ui";
 export default function AcceptInvite({ token }: { token: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function accept() {
     setBusy(true);
+    setError(null);
     const res = await fetch("/api/invites/accept", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -28,7 +30,9 @@ export default function AcceptInvite({ token }: { token: string }) {
           "Invitation not found (it may have been used or revoked already).",
         already_a_member: "You are already a member of this workspace.",
       };
-      toast.error(messages[body.error ?? ""] ?? "Could not accept the invitation.");
+      const message = messages[body.error ?? ""] ?? "Could not accept the invitation.";
+      setError(message);
+      toast.error(message);
       setBusy(false);
       return;
     }
@@ -43,8 +47,13 @@ export default function AcceptInvite({ token }: { token: string }) {
       <p className="mb-4 text-sm text-muted-foreground">
         Press the button below to accept the invitation.
       </p>
-      <Button onClick={accept} disabled={busy} className="w-full">
-        {busy ? "..." : "Accept invitation"}
+      {error && (
+        <p role="alert" className="mb-3 text-[12.5px] text-destructive">
+          {error}
+        </p>
+      )}
+      <Button onClick={accept} disabled={busy} aria-busy={busy || undefined} className="w-full">
+        {busy ? "Accepting…" : "Accept invitation"}
       </Button>
     </>
   );

@@ -129,7 +129,7 @@ export default function WindowDialog({
             of downtime.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="grid gap-4 py-2">
+        <form onSubmit={submit} className="grid gap-4 py-2" aria-busy={busy || undefined}>
           <div className="grid gap-2">
             <Label htmlFor="mw-name">Name</Label>
             <Input
@@ -207,12 +207,16 @@ export default function WindowDialog({
               </p>
             )}
           </div>
-          {error && <p className="text-sm text-down-text">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-down-text">
+              {error}
+            </p>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy} aria-busy={busy || undefined}>
               {busy ? "Saving…" : mode === "create" ? "Schedule window" : "Save changes"}
             </Button>
           </DialogFooter>

@@ -99,7 +99,7 @@ export function WorkspaceSwitcher({
           data-testid="active-workspace"
           aria-label={`Current workspace: ${active.name}`}
           title={`Current workspace: ${active.name}`}
-          className="hidden items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:inline-flex"
+          className="hidden items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 md:inline-flex"
         >
           <Building2 className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="max-w-[180px] truncate">{active.name}</span>
@@ -202,7 +202,7 @@ export function WorkspaceSwitcherList({
               );
             }}
             className={cn(
-              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors",
+              "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors",
               isActive
                 ? "bg-muted font-medium text-foreground"
                 : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",

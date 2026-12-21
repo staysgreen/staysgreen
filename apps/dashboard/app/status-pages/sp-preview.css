@@ -317,3 +317,59 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+
+/* ---- accessibility: visible keyboard focus + reduced motion ---- */
+.spt-editor-logo-add:focus-visible,
+.spt-editor-add:focus-visible,
+.spt-editor-group-add-form button:focus-visible,
+.spt-editor-logo-tool:focus-visible,
+.spt-editor-remove:focus-visible,
+.spt-editor-group-del:focus-visible,
+.spt-editor-group-title[role="button"]:focus-visible {
+  outline: 2px solid var(--spt-focus, #1a2233);
+  outline-offset: 2px;
+}
+
+.spt-editor-logo-zone:focus-within .spt-editor-logo-tools,
+.spt-editor-logo-tool:focus-visible,
+.spt-monitor:focus-within > .spt-editor-remove,
+.spt-editor-remove:focus-visible,
+.spt-group-root:focus-within .spt-editor-group-del,
+.spt-editor-group-del:focus-visible {
+  opacity: 1;
+}
+
+.spt-editor-group-input:focus-visible,
+.spt-editor-group-add-form input:focus-visible {
+  outline: 2px solid var(--spt-focus, #1a2233);
+  outline-offset: 2px;
+}
+
+.spt-editor-group-add-form .spt-editor-group-add-primary {
+  border-color: color-mix(in srgb, var(--spt-accent, #1db584) 55%, #000);
+  background: color-mix(in srgb, var(--spt-accent, #1db584) 55%, #000);
+  color: #ffffff;
+}
+
+.spt-editor-logo-add:hover,
+.spt-editor-add:hover {
+  color: color-mix(in srgb, var(--spt-accent, #1db584) 45%, #000);
+  border-color: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spt-editor-logo-tools,
+  .spt-editor-grip,
+  .spt-editor-group-grip,
+  .spt-editor-remove,
+  .spt-editor-group-del,
+  .spt-editor-add,
+  .spt-editor-logo-add,
+  .spt-editor-logo-tool {
+    transition: none;
+  }
+  .spt-embed {
+    transition: none !important;
+  }
+}

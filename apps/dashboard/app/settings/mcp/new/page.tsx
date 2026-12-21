@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import type { McpMeta } from "../mcp-types";
 import { NewMcpToken } from "./new-token";
+
+export const metadata: Metadata = {
+  title: "Create MCP token",
+};
 
 export const dynamic = "force-dynamic";
 

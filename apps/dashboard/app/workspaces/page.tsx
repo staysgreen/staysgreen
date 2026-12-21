@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { apiFetch, normalizeWorkspaces } from "@/lib/api";
@@ -6,6 +7,10 @@ import { WorkspacesPageSkeleton } from "@/components/skeletons";
 import { CreateWorkspace } from "./create-workspace";
 import { OpenSettingsButton } from "./open-settings-button";
 import { Card, CardContent } from "@staysgreen/ui";
+
+export const metadata: Metadata = {
+  title: "Workspaces",
+};
 
 export const dynamic = "force-dynamic";
 

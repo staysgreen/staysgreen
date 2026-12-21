@@ -9,7 +9,7 @@
 
 HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors · incidents · alerts · status pages
 
-[Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.json) · [Architecture](ARCHITECTURE.md)
+[Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.json) · [Architecture](ARCHITECTURE.md) · [Accessibility](docs/accessibility.md)
 
 </div>
 
@@ -127,7 +127,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors �
 - Security headers/CSP/HSTS, CSRF-guarded dashboard proxy routes
 - Worker heartbeat self-monitoring: dashboard stale-worker banner, System health page (workers, DB ping, check backlog) and one-shot owner/admin alerts on stale/recovery
 - Migrations applied automatically on API startup
-- Dark mode and responsive UI
+- Dark mode, responsive UI and WCAG 2.2 AA accessibility (axe-checked in E2E)
 
 ## Quick start (Docker)
 
@@ -228,6 +228,9 @@ output. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions,
 [AGENTS.md](AGENTS.md) for contributor conventions.
 
 ## Contributing
+
+See [docs/accessibility.md](docs/accessibility.md) for the accessibility audit
+scope, automated axe checks and known limitations.
 
 Bug reports, feature requests and pull requests are welcome. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) first — the first pull request requires a

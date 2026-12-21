@@ -87,10 +87,11 @@ export function DigestToggle({
           size="sm"
           disabled={busy}
           aria-pressed={enabled}
-          aria-label="Weekly digest"
+          aria-busy={busy || undefined}
           onClick={() => void toggle(!enabled)}
         >
-          {busy ? "..." : enabled ? "Turn off" : "Turn on"}
+          {busy ? "Saving…" : enabled ? "Turn off" : "Turn on"}
+          <span className="sr-only"> weekly digest</span>
         </Button>
       </div>
       {enabled && (

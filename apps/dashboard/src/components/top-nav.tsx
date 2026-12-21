@@ -26,13 +26,14 @@ export function TopNav() {
   ];
 
   return (
-    <nav className="hidden items-center gap-6 md:flex">
+    <nav aria-label="Primary" className="hidden items-center gap-6 md:flex">
       {links.map((link) => {
         const active = link.match(pathname);
         return (
           <Link
             key={link.href}
             href={link.href}
+            aria-current={active ? "page" : undefined}
             className={`whitespace-nowrap text-[13px] transition-colors hover:text-foreground ${
               active
                 ? "font-medium text-foreground"

@@ -13,6 +13,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Label,
   Select,
   SelectContent,
   SelectGroup,
@@ -49,8 +50,8 @@ const UPDATE_STATUS_LABELS: Record<UpdateStatus, string> = {
 
 const UPDATE_STATUS_CHIP: Record<UpdateStatus, string> = {
   investigating: "border-down/30 bg-down/10 text-down-text",
-  identified: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  monitoring: "border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400",
+  identified: "border-pending/30 bg-pending/10 text-pending-text",
+  monitoring: "border-maintenance/30 bg-maintenance/10 text-maintenance-text",
   resolved: "border-up/30 bg-up/10 text-up-text",
 };
 
@@ -294,7 +295,7 @@ export default function IncidentsTable({
       {incidents.length === 0 ? (
         <p className="p-4 text-sm text-muted-foreground">No incidents.</p>
       ) : (
-        <Table className="table-fixed">
+        <Table className="table-fixed" aria-label="Incidents">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-8 pl-4">
@@ -314,12 +315,12 @@ export default function IncidentsTable({
               const updates = updatesByIncident[i.id];
               return (
                 <Fragment key={i.id}>
-                  <TableRow aria-expanded={expanded}>
+                  <TableRow>
                     <TableCell className="py-2 pl-4">
                       <button
                         type="button"
                         aria-expanded={expanded}
-                        aria-controls={`incident-timeline-${i.id}`}
+                        aria-controls={expanded ? `incident-timeline-${i.id}` : undefined}
                         onClick={() => toggleTimeline(i)}
                         className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                       >
@@ -400,7 +401,16 @@ export default function IncidentsTable({
                             {i.notes}
                           </span>
                         )}
-                        <Button variant="ghost" size="sm" onClick={() => openNotes(i)}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openNotes(i)}
+                          aria-label={
+                            i.notes
+                              ? `Edit notes for ${new Date(i.startedAt).toLocaleString()} incident`
+                              : `Add notes for ${new Date(i.startedAt).toLocaleString()} incident`
+                          }
+                        >
                           {i.notes ? "Edit" : "Add"}
                         </Button>
                       </span>
@@ -418,7 +428,7 @@ export default function IncidentsTable({
                             Incident timeline
                           </p>
                           {timelineLoading && !updates ? (
-                            <p className="text-[12.5px] text-muted-foreground">Loading updates…</p>
+                            <p role="status" className="text-[12.5px] text-muted-foreground">Loading updates…</p>
                           ) : !updates || updates.length === 0 ? (
                             <p className="text-[12.5px] text-muted-foreground">No updates yet.</p>
                           ) : (
@@ -557,7 +567,7 @@ export default function IncidentsTable({
                               value={postStatus}
                               onValueChange={(v) => setPostStatus(v as UpdateStatus)}
                             >
-                              <SelectTrigger className="w-full shrink-0 sm:w-40">
+                              <SelectTrigger aria-label="Update status" className="w-full shrink-0 sm:w-40">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -572,8 +582,9 @@ export default function IncidentsTable({
                               value={postMessage}
                               maxLength={UPDATE_MAX}
                               rows={2}
+                              aria-label="Incident update message"
                               onChange={(e) => setPostMessage(e.target.value)}
-                              className="w-full flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-ring"
+                              className="w-full flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
                               placeholder="What's the current status? Share the details with your users…"
                             />
                             <Button type="submit" disabled={postBusy || postMessage.trim() === ""}>
@@ -605,14 +616,18 @@ export default function IncidentsTable({
               {notesFor?.message ?? "Operator notes — visible to the whole team and kept in the incident history."}
             </DialogDescription>
           </DialogHeader>
-          <textarea
-            value={notesDraft}
-            maxLength={NOTES_MAX}
-            onChange={(e) => setNotesDraft(e.target.value)}
-            rows={5}
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-ring"
-            placeholder="What did you find? What was done?"
-          />
+          <div className="grid gap-2">
+            <Label htmlFor="incident-notes">Notes</Label>
+            <textarea
+              id="incident-notes"
+              value={notesDraft}
+              maxLength={NOTES_MAX}
+              onChange={(e) => setNotesDraft(e.target.value)}
+              rows={5}
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              placeholder="What did you find? What was done?"
+            />
+          </div>
           {notesError && (
             <p role="alert" className="text-[12.5px] text-down-text">
               {notesError}
@@ -622,7 +637,7 @@ export default function IncidentsTable({
             <Button variant="outline" onClick={() => setNotesFor(null)} disabled={notesBusy}>
               Cancel
             </Button>
-            <Button onClick={saveNotes} disabled={notesBusy}>
+            <Button onClick={saveNotes} disabled={notesBusy} aria-busy={notesBusy || undefined}>
               {notesBusy ? "Saving…" : "Save"}
             </Button>
           </DialogFooter>

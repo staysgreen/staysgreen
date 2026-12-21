@@ -79,7 +79,7 @@ export function OAuthConsent({
         </CardHeader>
         <CardContent className="space-y-4">
           <div>
-            <p className="text-[15px] font-semibold">{info.client.name}</p>
+            <h1 className="text-[15px] font-semibold">Authorize {info.client.name}</h1>
             <p className="mt-1 text-[12px] text-muted-foreground">
               wants access to your StaysGreen workspace and will redirect back to:
             </p>
@@ -134,10 +134,14 @@ export function OAuthConsent({
             </p>
           </div>
 
-          {error && <p className="text-[12px] text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-[12px] text-destructive">
+              {error}
+            </p>
+          )}
 
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={busy} onClick={() => void decide("approve")}>
+          <div className="flex flex-wrap gap-2" aria-busy={busy || undefined}>
+            <Button type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void decide("approve")}>
               {busy ? "Working…" : "Allow access"}
             </Button>
             <Button

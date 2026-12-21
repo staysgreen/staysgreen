@@ -150,6 +150,7 @@ export default function StatusPageDesigner({
   );
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // ---- component groups (edit mode: created/renamed/deleted immediately) ----
   const [groups, setGroups] = useState<StatusPageGroup[]>(() => page?.groups ?? []);
@@ -465,6 +466,7 @@ export default function StatusPageDesigner({
       return;
     }
     setBusy(true);
+    setSaveError(null);
     try {
       const overrideList = overridePayload();
       if (mode === "create") {
@@ -475,7 +477,9 @@ export default function StatusPageDesigner({
         });
         if (!res.ok) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
-          toast.error(saveErrorMessage(body.error));
+          const message = saveErrorMessage(body.error);
+          setSaveError(message);
+          toast.error(message);
           return;
         }
         const created = (await res.json()) as StatusPage;
@@ -510,7 +514,9 @@ export default function StatusPageDesigner({
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        toast.error(saveErrorMessage(body.error));
+        const message = saveErrorMessage(body.error);
+        setSaveError(message);
+        toast.error(message);
         return;
       }
       const updated = (await res.json()) as StatusPage;
@@ -604,9 +610,10 @@ export default function StatusPageDesigner({
               onChange={(e) => setSlug(e.target.value)}
               placeholder="my-services"
               className="mt-1.5 font-mono text-[13px]"
+              aria-describedby="sp-slug-hint"
             />
-            <p className="mt-1.5 break-all font-mono text-[11.5px] text-muted-foreground">
-              {previewUrl}
+            <p id="sp-slug-hint" className="mt-1.5 break-all font-mono text-[11.5px] text-muted-foreground">
+              Public URL: {previewUrl}
             </p>
           </div>
         ) : (
@@ -644,6 +651,7 @@ export default function StatusPageDesigner({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search monitors…"
+          aria-label="Search monitors"
         />
         <div className="max-h-72 overflow-y-auto rounded-lg border border-border">
           {(() => {
@@ -750,6 +758,7 @@ export default function StatusPageDesigner({
           Accent
           <input
             type="color"
+            aria-label="Accent color"
             value={HEX.test(accentColor) ? accentColor : "#1db584"}
             onChange={(e) => setAccentColor(e.target.value)}
             className="h-7 w-10 cursor-pointer rounded border border-border bg-transparent p-0"
@@ -759,6 +768,7 @@ export default function StatusPageDesigner({
           Background
           <input
             type="color"
+            aria-label="Background color"
             value={HEX.test(backgroundColor) ? backgroundColor : "#ffffff"}
             onChange={(e) => setBackgroundColor(e.target.value)}
             className="h-7 w-10 cursor-pointer rounded border border-border bg-transparent p-0"
@@ -795,9 +805,10 @@ export default function StatusPageDesigner({
             rows={3}
             onChange={(e) => setAnnouncement(e.target.value)}
             placeholder="e.g. Scheduled network maintenance this weekend."
+            aria-describedby="sp-announcement-hint"
             className="mt-1.5 w-full rounded-md border border-input bg-transparent px-3 py-2 text-[13px] shadow-xs outline-none transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50"
           />
-          <p className="mt-1.5 text-[11.5px] text-muted-foreground">
+          <p id="sp-announcement-hint" className="mt-1.5 text-[11.5px] text-muted-foreground">
             Shown as an info banner on the public page. Plain text only.{" "}
             <span className="font-mono">
               {announcement.length}/{MAX_ANNOUNCEMENT}
@@ -992,7 +1003,7 @@ export default function StatusPageDesigner({
       />
 
       {/* Live preview — rendered first so the controls panel sits on the right */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/40 lg:basis-auto">
+      <section aria-label="Live preview" className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/40 lg:basis-auto">
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-3 sm:justify-between sm:px-4">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1 rounded-lg border border-border p-0.5">
@@ -1002,6 +1013,7 @@ export default function StatusPageDesigner({
                 size="icon-sm"
                 aria-label="Desktop preview"
                 title="Desktop preview"
+                aria-pressed={device === "desktop"}
                 onClick={() => setDevice("desktop")}
               >
                 <MonitorIcon className="size-3.5" />
@@ -1012,6 +1024,7 @@ export default function StatusPageDesigner({
                 size="icon-sm"
                 aria-label="Mobile preview"
                 title="Mobile preview"
+                aria-pressed={device === "mobile"}
                 onClick={() => setDevice("mobile")}
               >
                 <Smartphone className="size-3.5" />
@@ -1028,6 +1041,7 @@ export default function StatusPageDesigner({
                 size="icon-sm"
                 aria-label="Light preview"
                 title="Light preview"
+                aria-pressed={previewMode === "light"}
                 onClick={() => setPreviewMode("light")}
               >
                 <Sun className="size-3.5" />
@@ -1038,6 +1052,7 @@ export default function StatusPageDesigner({
                 size="icon-sm"
                 aria-label="Dark preview"
                 title="Dark preview"
+                aria-pressed={previewMode === "dark"}
                 onClick={() => setPreviewMode("dark")}
               >
                 <Moon className="size-3.5" />
@@ -1056,9 +1071,9 @@ export default function StatusPageDesigner({
                 rel="noreferrer"
                 aria-label="Open live page"
                 title="Open live page"
-                className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
-                <ExternalLink className="size-3" />
+                <ExternalLink className="size-3" aria-hidden="true" />
                 <span className="hidden sm:inline">Open live page</span>
               </a>
               <button
@@ -1071,10 +1086,10 @@ export default function StatusPageDesigner({
                   }
                 }}
                 title={`${publicUrlBase}/${page?.slug}/feed.xml`}
-                aria-label="Copy RSS feed URL"
-                className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+                aria-label="Copy RSS URL"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
-                <Rss className="size-3" />
+                <Rss className="size-3" aria-hidden="true" />
                 <span className="hidden sm:inline">Copy RSS URL</span>
               </button>
             </>
@@ -1138,20 +1153,20 @@ export default function StatusPageDesigner({
       </section>
 
       {/* Controls panel (right side) */}
-      <aside className="flex min-h-0 flex-1 flex-col border-t border-border bg-background lg:w-[340px] lg:flex-none lg:basis-auto lg:border-t-0 lg:border-l">
+      <aside aria-label="Page settings" className="flex min-h-0 flex-1 flex-col border-t border-border bg-background lg:w-[340px] lg:flex-none lg:basis-auto lg:border-t-0 lg:border-l">
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-5">
           <div className="mb-5 flex items-center justify-between gap-3">
             <Link
               href="/status-pages"
-              className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <ArrowLeft className="size-3" />
+              <ArrowLeft className="size-3" aria-hidden="true" />
               Status pages
             </Link>
             {mode === "edit" && page ? (
               <Link
                 href={`/status-pages/${page.id}/subscribers`}
-                className="text-[12.5px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+                className="inline-flex h-8 items-center text-[12.5px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
               >
                 Subscribers
               </Link>
@@ -1161,6 +1176,15 @@ export default function StatusPageDesigner({
           <h1 className="text-[17px] font-semibold leading-none">
             {mode === "create" ? "New status page" : (page?.name ?? "Design")}
           </h1>
+
+          {saveError && (
+            <p
+              role="alert"
+              className="mt-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+            >
+              {saveError}
+            </p>
+          )}
 
           <div className="mt-5 space-y-6">
             {generalSection}

@@ -8,6 +8,7 @@ import {
   Input,
   Label,
   Tabs,
+  TabsContent,
   TabsList,
   TabsTrigger,
 } from "@staysgreen/ui";
@@ -36,6 +37,7 @@ export default function AuthForm() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [oauth, setOauth] = useState<OAuthStatus | null>(null);
 
   // Surface errors the API redirects back with (?error=oauth_*), and probe
@@ -44,7 +46,12 @@ export default function AuthForm() {
   useEffect(() => {
     const errorCode = searchParams.get("error");
     if (errorCode?.startsWith("oauth_")) {
-      toast.error(OAUTH_ERRORS[errorCode] ?? OAUTH_ERRORS.oauth_failed);
+      const message =
+        OAUTH_ERRORS[errorCode] ??
+        OAUTH_ERRORS.oauth_failed ??
+        "GitHub sign-in failed. Please try again.";
+      setError(message);
+      toast.error(message);
     }
     let cancelled = false;
     fetch("/api/auth/oauth/github/status")
@@ -63,139 +70,201 @@ export default function AuthForm() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setBusy(true);
 
-    const res = await fetch(`/api/auth/${mode}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(
-        mode === "register" ? { email, password, name } : { email, password },
-      ),
-    });
+    try {
+      const res = await fetch(`/api/auth/${mode}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          mode === "register" ? { email, password, name } : { email, password },
+        ),
+      });
 
-    if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as {
-        error?: string;
-        retryAfterSeconds?: number;
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+          retryAfterSeconds?: number;
+        } | null;
+        const retryAfter = Number(res.headers.get("retry-after"));
+        const retrySeconds =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.ceil(retryAfter)
+            : typeof body?.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
+              ? Math.ceil(body.retryAfterSeconds)
+              : null;
+        const isRateLimited =
+          res.status === 429 ||
+          body?.error === "too_many_attempts" ||
+          body?.error === "rate_limited";
+        setError(
+          isRateLimited
+            ? retrySeconds
+              ? `Too many attempts. Please try again in ${Math.ceil(retrySeconds / 60)} minute${Math.ceil(retrySeconds / 60) === 1 ? "" : "s"}.`
+              : "Too many attempts. Please wait a moment and try again."
+            : body?.error === "email_taken"
+              ? "That e-mail address is already registered."
+              : body?.error === "invalid_credentials"
+                ? "Incorrect e-mail or password."
+                : "Something went wrong. Please try again.",
+        );
+        setBusy(false);
+        return;
+      }
+
+      const result = (await res.json().catch(() => null)) as {
+        requiresTwoFactor?: boolean;
       } | null;
-      const retryAfter = Number(res.headers.get("retry-after"));
-      const retrySeconds =
-        Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.ceil(retryAfter)
-          : typeof body?.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
-            ? Math.ceil(body.retryAfterSeconds)
-            : null;
-      const isRateLimited =
-        res.status === 429 ||
-        body?.error === "too_many_attempts" ||
-        body?.error === "rate_limited";
-      toast.error(
-        isRateLimited
-          ? retrySeconds
-            ? `Too many attempts. Please try again in ${Math.ceil(retrySeconds / 60)} minute${Math.ceil(retrySeconds / 60) === 1 ? "" : "s"}.`
-            : "Too many attempts. Please wait a moment and try again."
-          : body?.error === "email_taken"
-            ? "That e-mail address is already registered."
-            : body?.error === "invalid_credentials"
-              ? "Incorrect e-mail or password."
-              : "Something went wrong. Please try again.",
-      );
+      if (mode === "login" && result?.requiresTwoFactor) {
+        const safeNext =
+          nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+        router.push(
+          `/login/2fa${safeNext !== "/" ? `?next=${encodeURIComponent(safeNext)}` : ""}`,
+        );
+        return;
+      }
+
+      if (mode === "register") {
+        toast.success("Account created. Welcome!");
+      }
+
+      const safeNext =
+        nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+      router.replace(safeNext);
+      router.refresh();
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
       setBusy(false);
-      return;
     }
+  }
 
-    const result = (await res.json().catch(() => null)) as {
-      requiresTwoFactor?: boolean;
-    } | null;
-    if (mode === "login" && result?.requiresTwoFactor) {
-      const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
-      router.push(
-        `/login/2fa${safeNext !== "/" ? `?next=${encodeURIComponent(safeNext)}` : ""}`,
-      );
-      return;
-    }
+  function fields(target: "login" | "register") {
+    const registering = target === "register";
+    return (
+      <>
+        {error && (
+          <p
+            id="auth-error"
+            role="alert"
+            className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+          >
+            {error}
+          </p>
+        )}
 
-    if (mode === "register") {
-      toast.success("Account created. Welcome!");
-    }
+        {registering && (
+          <div className="mb-4">
+            <Label htmlFor="name" className="text-[13px]">
+              Name
+            </Label>
+            <Input
+              id="name"
+              name="name"
+              autoComplete="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Jane Doe"
+              className="mt-1.5"
+              aria-describedby={error ? "auth-error" : undefined}
+              aria-invalid={error ? true : undefined}
+            />
+          </div>
+        )}
 
-    const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
-    router.replace(safeNext);
-    router.refresh();
+        <div className="mb-4">
+          <Label htmlFor={`email-${target}`} className="text-[13px]">
+            E-mail
+          </Label>
+          <Input
+            id={`email-${target}`}
+            name="email"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="ada@example.com"
+            className="mt-1.5"
+            aria-describedby={error ? "auth-error" : undefined}
+            aria-invalid={error ? true : undefined}
+          />
+        </div>
+
+        <div className="mb-6">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor={`password-${target}`} className="text-[13px]">
+              Password
+            </Label>
+            {!registering && (
+              <Link
+                href="/forgot-password"
+                className="rounded-sm text-[12px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
+              >
+                Forgot password?
+              </Link>
+            )}
+          </div>
+          <Input
+            id={`password-${target}`}
+            name="password"
+            type="password"
+            autoComplete={registering ? "new-password" : "current-password"}
+            required
+            minLength={registering ? 8 : 1}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+            className="mt-1.5"
+            aria-describedby={
+              registering
+                ? error
+                  ? "auth-password-hint auth-error"
+                  : "auth-password-hint"
+                : error
+                  ? "auth-error"
+                  : undefined
+            }
+            aria-invalid={error ? true : undefined}
+          />
+          {registering && (
+            <p id="auth-password-hint" className="mt-1.5 text-[12px] text-muted-foreground">
+              Use at least 8 characters.
+            </p>
+          )}
+        </div>
+
+        <Button type="submit" disabled={busy} aria-busy={busy || undefined} className="w-full">
+          {busy
+            ? registering
+              ? "Creating account…"
+              : "Signing in…"
+            : registering
+              ? "Create account"
+              : "Log in"}
+        </Button>
+      </>
+    );
   }
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} noValidate={false}>
       <Tabs
         value={mode}
-        onValueChange={(v) => setMode(v as "login" | "register")}
-        className="mb-5"
+        onValueChange={(v) => {
+          setMode(v as "login" | "register");
+          setError(null);
+        }}
+        className="mb-0 gap-0"
       >
-        <TabsList className="grid w-full grid-cols-2">
+        <TabsList className="mb-5 grid w-full grid-cols-2" aria-label="Sign in or register">
           <TabsTrigger value="login">Log in</TabsTrigger>
           <TabsTrigger value="register">Register</TabsTrigger>
         </TabsList>
+        <TabsContent value="login">{fields("login")}</TabsContent>
+        <TabsContent value="register">{fields("register")}</TabsContent>
       </Tabs>
-
-      {mode === "register" && (
-        <div className="mb-4">
-          <Label htmlFor="name" className="text-[13px]">
-            Name
-          </Label>
-          <Input
-            id="name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Jane Doe"
-            className="mt-1.5"
-          />
-        </div>
-      )}
-
-      <div className="mb-4">
-        <Label htmlFor="email" className="text-[13px]">
-          E-mail
-        </Label>
-        <Input
-          id="email"
-          type="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="ada@example.com"
-          className="mt-1.5"
-        />
-      </div>
-
-      <div className="mb-6">
-        <div className="flex items-center justify-between gap-2">
-          <Label htmlFor="password" className="text-[13px]">
-            Password
-          </Label>
-          {mode === "login" && (
-            <Link
-              href="/forgot-password"
-              className="rounded-sm text-[12px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
-            >
-              Forgot password?
-            </Link>
-          )}
-        </div>
-        <Input
-          id="password"
-          type="password"
-          required
-          minLength={mode === "register" ? 8 : 1}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="••••••••"
-          className="mt-1.5"
-        />
-      </div>
-
-      <Button type="submit" disabled={busy} className="w-full">
-        {busy ? "..." : mode === "login" ? "Log in" : "Create account"}
-      </Button>
 
       {oauth?.enabled && oauth.authorizeUrl && (
         <div className="mt-4">

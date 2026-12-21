@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { apiFetch, type Workspace, type WorkspaceMember } from "@/lib/api";
 import { getAccountProfile } from "@/lib/account";
@@ -7,6 +8,10 @@ import { WorkspaceNameForm } from "./workspace-name-form";
 import { DigestToggle } from "./digest-toggle";
 import { RetentionForm } from "./retention-form";
 import { WorkspaceDangerZone } from "./workspace-danger-zone";
+
+export const metadata: Metadata = {
+  title: "General settings",
+};
 
 export const dynamic = "force-dynamic";
 

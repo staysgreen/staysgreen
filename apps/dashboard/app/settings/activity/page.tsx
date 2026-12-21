@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import {
   apiFetch,
@@ -6,6 +7,10 @@ import {
 } from "@/lib/api";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { Activity } from "./activity";
+
+export const metadata: Metadata = {
+  title: "Activity",
+};
 
 export const dynamic = "force-dynamic";
 

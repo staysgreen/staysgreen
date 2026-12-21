@@ -17,6 +17,7 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const mismatch = confirm.length > 0 && next !== confirm;
   const tooShort = next.length > 0 && next.length < 8;
@@ -30,6 +31,7 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
     e.preventDefault();
     if (!canSubmit) return;
     setBusy(true);
+    setError(null);
     const res = await fetch("/api/account/password", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -41,10 +43,11 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
     setBusy(false);
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: string } | null;
-      toast.error(
+      const message =
         (body?.error && ERROR_MESSAGES[body.error]) ??
-          "Could not update your password. Please try again.",
-      );
+        "Could not update your password. Please try again.";
+      setError(message);
+      toast.error(message);
       return;
     }
     setCurrent("");
@@ -55,7 +58,16 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4 rounded-lg border border-border p-4">
+    <form onSubmit={submit} className="flex flex-col gap-4 rounded-lg border border-border p-4" aria-busy={busy || undefined}>
+      {error && (
+        <p
+          id="password-form-error"
+          role="alert"
+          className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+        >
+          {error}
+        </p>
+      )}
       {hasPassword && (
         <div className="grid max-w-md gap-2">
           <Label htmlFor="current-password">Current password</Label>
@@ -66,6 +78,8 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
             required
             value={current}
             onChange={(e) => setCurrent(e.target.value)}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "password-form-error" : undefined}
           />
         </div>
       )}
@@ -80,9 +94,15 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
           maxLength={200}
           value={next}
           onChange={(e) => setNext(e.target.value)}
+          aria-describedby={tooShort ? "new-password-hint new-password-error" : "new-password-hint"}
+          aria-invalid={tooShort ? true : undefined}
         />
-        <p className="text-[12px] text-muted-foreground">At least 8 characters.</p>
-        {tooShort && <p className="text-[12px] text-down-text">Use at least 8 characters.</p>}
+        <p id="new-password-hint" className="text-[12px] text-muted-foreground">At least 8 characters.</p>
+        {tooShort && (
+          <p id="new-password-error" role="alert" className="text-[12px] text-down-text">
+            Use at least 8 characters.
+          </p>
+        )}
       </div>
       <div className="grid max-w-md gap-2">
         <Label htmlFor="confirm-password">Confirm new password</Label>
@@ -93,11 +113,17 @@ export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
           required
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
+          aria-invalid={mismatch ? true : undefined}
+          aria-describedby={mismatch ? "confirm-password-error" : undefined}
         />
-        {mismatch && <p className="text-[12px] text-down-text">Passwords do not match.</p>}
+        {mismatch && (
+          <p id="confirm-password-error" role="alert" className="text-[12px] text-down-text">
+            Passwords do not match.
+          </p>
+        )}
       </div>
       <div>
-        <Button type="submit" size="sm" disabled={!canSubmit}>
+        <Button type="submit" size="sm" disabled={!canSubmit} aria-busy={busy || undefined}>
           {busy ? "Saving…" : hasPassword ? "Change password" : "Set password"}
         </Button>
       </div>

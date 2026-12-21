@@ -25,6 +25,7 @@ export function InviteForm({
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("member");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -33,6 +34,7 @@ export function InviteForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setBusy(true);
     const res = await fetch(`/api/workspaces/${workspaceId}/invites`, {
       method: "POST",
@@ -41,11 +43,12 @@ export function InviteForm({
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
-      toast.error(
+      const message =
         body.error === "already_a_member"
           ? "This user is already a member of the workspace."
-          : "Could not send the invitation. Please try again.",
-      );
+          : "Could not send the invitation. Please try again.";
+      setError(message);
+      toast.error(message);
       setBusy(false);
       return;
     }
@@ -56,7 +59,15 @@ export function InviteForm({
   }
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} aria-busy={busy || undefined}>
+      {error && (
+        <p
+          role="alert"
+          className="mb-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+        >
+          {error}
+        </p>
+      )}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
         <Input
           ref={emailRef}
@@ -67,6 +78,7 @@ export function InviteForm({
           onChange={(e) => setEmail(e.target.value)}
           placeholder="teammate@example.com"
           aria-label="Invite e-mail"
+          aria-invalid={error ? true : undefined}
           className="sm:flex-[2] font-mono text-[13px]"
         />
         <Select value={role} onValueChange={setRole}>
@@ -82,8 +94,8 @@ export function InviteForm({
             <SelectItem value="viewer">Viewer</SelectItem>
           </SelectContent>
         </Select>
-        <Button type="submit" disabled={busy} className="sm:flex-none">
-          {busy ? "..." : "Invite"}
+        <Button type="submit" disabled={busy} aria-busy={busy || undefined} className="sm:flex-none">
+          {busy ? "Inviting…" : "Invite"}
         </Button>
       </div>
     </form>

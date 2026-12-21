@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import {
@@ -11,6 +12,10 @@ import {
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+
+export const metadata: Metadata = {
+  title: "Status pages",
+};
 
 /**
  * Root of the statuspage app.
@@ -30,9 +35,13 @@ export default async function StatusHome({
 
   if (!host || isPrimaryHost(host)) {
     return (
-      <main style={{ fontFamily: "sans-serif", padding: "3rem 1rem", textAlign: "center" }}>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        style={{ fontFamily: "sans-serif", padding: "3rem 1rem", textAlign: "center" }}
+      >
         <h1>Status Pages</h1>
-        <p style={{ color: "#666" }}>Public status pages are served at <code>/[slug]</code>.</p>
+        <p style={{ color: "#525e70" }}>Public status pages are served at <code>/[slug]</code>.</p>
       </main>
     );
   }

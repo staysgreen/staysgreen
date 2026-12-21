@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Badge } from "@staysgreen/ui";
 import { getAccountProfile } from "@/lib/account";
 import { AccountNav } from "./account-nav";
+
+export const metadata: Metadata = {
+  title: "Account",
+};
 
 export const dynamic = "force-dynamic";
 

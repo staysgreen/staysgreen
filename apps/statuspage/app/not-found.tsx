@@ -6,8 +6,8 @@ import "./status.css";
  */
 export default function NotFound() {
   return (
-    <main className="sp-container sp-not-found">
-      <img src="/brand/wordmark.svg" alt="staysgreen" className="sp-brand-logo" />
+    <main id="main-content" tabIndex={-1} className="sp-container sp-not-found">
+      <img src="/brand/wordmark.svg" alt="StaysGreen" className="sp-brand-logo" />
       <p className="sp-not-found-code">404</p>
       <h1 className="sp-title">Status page not found</h1>
       <p className="sp-muted">

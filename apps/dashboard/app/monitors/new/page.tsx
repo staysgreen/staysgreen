@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionToken } from "@/lib/session";
@@ -12,6 +13,10 @@ import {
   Card,
   CardContent,
 } from "@staysgreen/ui";
+
+export const metadata: Metadata = {
+  title: "New monitor",
+};
 
 export const dynamic = "force-dynamic";
 

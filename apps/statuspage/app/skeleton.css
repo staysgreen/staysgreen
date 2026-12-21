@@ -23,6 +23,19 @@
     transform: translateX(100%);
   }
 }
+@media (prefers-color-scheme: dark) {
+  .sp-skeleton {
+    background: #243044;
+  }
+  .sp-skeleton::after {
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgba(255, 255, 255, 0.08),
+      transparent
+    );
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .sp-skeleton::after {
     animation: none;

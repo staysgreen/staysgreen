@@ -842,6 +842,7 @@ staysgreen/
     ├── openapi.json            # OpenAPI 3.1 source, served at /openapi.json
     ├── self-hosting.md
     ├── performance.md
+    ├── accessibility.md
     └── screenshots/
 ```
 
@@ -905,7 +906,9 @@ not used by the apps.
   ports 39001+ instead of globally mocking the network.
 - **E2E:** Playwright (`apps/dashboard/e2e`) against a live stack via
   `E2E_DASHBOARD_URL` and `E2E_STATUSPAGE_URL`. Plain-HTTP local stacks need
-  `COOKIE_SECURE=false` or login breaks.
+  `COOKIE_SECURE=false` or login breaks. The suite includes an axe-core
+  accessibility audit (`accessibility.spec.ts`, light/dark/mobile + keyboard
+  dialogs) — see `docs/accessibility.md`.
 
 ## 7. License and contributions
 

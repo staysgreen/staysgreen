@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -17,6 +18,10 @@ import {
   TableRow,
 } from "@staysgreen/ui";
 import { Plus } from "lucide-react";
+
+export const metadata: Metadata = {
+  title: "Status pages",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -109,7 +114,7 @@ async function StatusPagesContent() {
       </div>
 
       <Card className="hidden py-0 sm:block">
-          <Table>
+          <Table aria-label="Status pages">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="pl-4">Name</TableHead>

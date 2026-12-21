@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { apiFetch, type Monitor } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import { DesignerSkeleton } from "@/components/skeletons";
 import StatusPageDesigner from "../designer";
+
+export const metadata: Metadata = {
+  title: "New status page",
+};
 
 export const dynamic = "force-dynamic";
 

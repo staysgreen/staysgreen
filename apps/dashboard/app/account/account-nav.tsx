@@ -20,7 +20,7 @@ export function AccountNav() {
     <nav
       aria-label="Account settings"
       data-testid="account-nav"
-      className="flex w-full max-w-full gap-1 overflow-x-auto pb-1 md:flex-col md:overflow-visible md:pb-0"
+      className="flex w-full min-w-0 max-w-full gap-1 overflow-x-auto pb-1 md:flex-col md:overflow-visible md:pb-0"
     >
       {ITEMS.map((item) => {
         const active = item.exact

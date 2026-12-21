@@ -32,7 +32,14 @@ function CopyableUrl({ id, label, description, value, testId, onCopy }: Copyable
           className="h-9 min-w-0 flex-1 font-mono text-[12px] sm:text-[12.5px]"
           title={value}
         />
-        <Button type="button" variant="outline" size="sm" onClick={onCopy} className="shrink-0">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCopy}
+          aria-label={`Copy ${label}`}
+          className="shrink-0"
+        >
           Copy
         </Button>
       </div>
@@ -121,6 +128,7 @@ export default function PushMonitorPanel({
             }
           >
             <span
+              aria-hidden="true"
               className={
                 running
                   ? "size-1.5 animate-pulse rounded-full bg-amber-500"

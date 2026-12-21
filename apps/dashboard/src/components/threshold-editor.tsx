@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { toast } from "sonner";
 import { Button, Input } from "@staysgreen/ui";
 
 /**
@@ -24,17 +25,25 @@ export default function ThresholdEditor({
   async function save() {
     if (!dirty) return;
     setBusy(true);
-    await fetch(`/api/monitors/${monitorId}`, {
+    const res = await fetch(`/api/monitors/${monitorId}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ failureThreshold: Math.min(10, Math.max(1, Math.round(parsed))) }),
     });
     setBusy(false);
+    if (!res.ok) {
+      toast.error("Could not update the failure threshold. Please try again.");
+      return;
+    }
     router.refresh();
   }
 
   return (
-    <span data-testid="threshold-editor" className="inline-flex items-center gap-2">
+    <span
+      data-testid="threshold-editor"
+      className="inline-flex items-center gap-2"
+      aria-busy={busy || undefined}
+    >
       <Input
         id="m-failure-threshold-edit"
         type="number"

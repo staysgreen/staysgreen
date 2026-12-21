@@ -42,7 +42,7 @@ describe("NotFound", () => {
   it("shows the staysgreen logo above the 404 message", () => {
     const html = renderToStaticMarkup(NotFound());
     expect(html).toContain('src="/brand/wordmark.svg"');
-    expect(html).toContain('alt="staysgreen"');
+    expect(html).toContain('alt="StaysGreen"');
     expect(html).toContain("Status page not found");
   });
 });

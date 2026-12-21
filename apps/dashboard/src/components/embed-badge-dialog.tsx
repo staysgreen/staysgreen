@@ -99,7 +99,12 @@ export function EmbedBadgeDialog({
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" data-testid="embed-badge-button">
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="embed-badge-button"
+          aria-label={`Embed badge for ${page.name}`}
+        >
           <ImageIcon data-icon="inline-start" />
           Badge
         </Button>
@@ -162,6 +167,7 @@ export function EmbedBadgeDialog({
             className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs"
             data-testid="embed-badge-url"
             title={badgeUrl}
+            tabIndex={0}
           >
             {badgeUrl}
           </code>
@@ -178,6 +184,7 @@ export function EmbedBadgeDialog({
               <code
                 className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md bg-muted px-2 py-1.5 font-mono text-xs"
                 data-testid="embed-badge-snippet"
+                tabIndex={0}
               >
                 {htmlSnippet}
               </code>
@@ -189,6 +196,7 @@ export function EmbedBadgeDialog({
               <code
                 className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md bg-muted px-2 py-1.5 font-mono text-xs"
                 data-testid="embed-badge-snippet"
+                tabIndex={0}
               >
                 {markdownSnippet}
               </code>

@@ -122,6 +122,7 @@ type MonitorStub = Pick<Monitor, "id" | "name" | "status">;
 function Kbd({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <kbd
+      aria-hidden="true"
       className={cn(
         "inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] border border-border bg-muted px-1 font-sans text-[10.5px] font-medium text-muted-foreground",
         className,
@@ -172,13 +173,13 @@ export function PaletteTrigger() {
     <button
       type="button"
       onClick={() => setPaletteOpen(true)}
-      aria-label="Open command menu"
       title="Search (⌘K)"
       data-testid="palette-trigger"
       className="inline-flex h-8 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-input hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 disabled:pointer-events-none disabled:opacity-50"
     >
       <Search className="size-3.5" aria-hidden="true" />
       <span className="hidden sm:inline">Search…</span>
+      <span className="sr-only sm:hidden">Open command menu</span>
       <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
     </button>
   );
@@ -402,6 +403,7 @@ export function CommandPalette({ authenticated }: { authenticated: boolean }) {
             aria-hidden="true"
           />
           <Command.Input
+            aria-label="Search commands"
             placeholder="Type a command or search…"
             className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />

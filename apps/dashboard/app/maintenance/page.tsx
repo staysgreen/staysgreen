@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { apiFetch, type MaintenanceWindow, type Monitor } from "@/lib/api";
@@ -16,6 +17,10 @@ import {
   TableRow,
 } from "@staysgreen/ui";
 import { MonitorTabs } from "@/components/monitor-tabs";
+
+export const metadata: Metadata = {
+  title: "Maintenance windows",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -157,7 +162,7 @@ export default async function MaintenancePage() {
       </div>
 
       <Card className="hidden py-0 sm:block">
-          <Table>
+          <Table aria-label="Maintenance windows">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-[110px] pl-4">State</TableHead>

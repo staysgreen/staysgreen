@@ -177,6 +177,7 @@ export function DomainList({
                   size="sm"
                   disabled={busyId === d.id}
                   onClick={() => verify(d.id)}
+                  aria-label={`Verify domain ${d.domain}`}
                 >
                   <RotateCw className="size-3" />
                   {busyId === d.id ? "..." : "Verify"}
@@ -188,6 +189,7 @@ export function DomainList({
                     variant="destructive"
                     size="sm"
                     disabled={busyId === d.id}
+                    aria-label={`Remove domain ${d.domain}`}
                   >
                     Remove
                   </Button>

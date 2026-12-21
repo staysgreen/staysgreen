@@ -231,7 +231,7 @@ export default function ChannelDialog({ mode, open, onOpenChange, channel, trigg
             here when they open and when they resolve.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="grid gap-4 py-2">
+        <form onSubmit={submit} className="grid gap-4 py-2" aria-busy={busy || undefined}>
           <div className="grid gap-2">
             <Label htmlFor="ch-name">Name</Label>
             <Input
@@ -241,6 +241,7 @@ export default function ChannelDialog({ mode, open, onOpenChange, channel, trigg
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Ops alerts"
+              aria-invalid={error ? true : undefined}
             />
           </div>
           <div className="grid gap-2">
@@ -619,9 +620,8 @@ export default function ChannelDialog({ mode, open, onOpenChange, channel, trigg
               events — e.g. a pager that fires on &quot;down&quot; but never on recovery.
             </p>
           </div>
-
           {error && (
-            <p role="alert" className="text-sm text-down-text">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -629,7 +629,7 @@ export default function ChannelDialog({ mode, open, onOpenChange, channel, trigg
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy} aria-busy={busy || undefined}>
               {busy ? "Saving…" : editing ? "Save changes" : "Create channel"}
             </Button>
           </DialogFooter>
@@ -670,23 +670,44 @@ export function ChannelActions({ channel }: { channel: NotificationChannel }) {
   }
 
   async function remove() {
-    await fetch(`/api/notification-channels/${channel.id}`, { method: "DELETE" });
+    const res = await fetch(`/api/notification-channels/${channel.id}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      toast.error(`Could not delete channel "${channel.name}". Please try again.`);
+      return;
+    }
     toast.success(`Channel "${channel.name}" deleted.`);
     router.refresh();
   }
 
   return (
     <>
-      <span className="inline-flex justify-end gap-1.5">
-        <Button variant="outline" size="sm" disabled={testing} onClick={() => void sendTest()}>
+      <span className="inline-flex justify-end gap-1.5" aria-busy={testing || undefined}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={testing}
+          onClick={() => void sendTest()}
+          aria-label={`Send test to ${channel.name}`}
+        >
           {testing ? "Sending…" : "Send test"}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setEditOpen(true)}
+          aria-label={`Edit channel ${channel.name}`}
+        >
           Edit
         </Button>
         <ConfirmAction
           trigger={
-            <Button variant="destructive" size="sm">
+            <Button
+              variant="destructive"
+              size="sm"
+              aria-label={`Delete channel ${channel.name}`}
+            >
               Delete
             </Button>
           }

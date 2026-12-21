@@ -66,9 +66,10 @@ export function ConfirmAction({
           <AlertDialogAction
             variant={destructive ? "destructive" : "default"}
             disabled={busy}
+            aria-busy={busy || undefined}
             onClick={() => void confirm()}
           >
-            {busy ? "..." : confirmLabel}
+            {busy ? "Working…" : confirmLabel}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
