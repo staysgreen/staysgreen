@@ -754,10 +754,32 @@ owner to admin in one transaction.
   the 90-day history bars stay availability-based (`ok/total`), since slow
   checks are successful availability checks. Public JSON includes incident
   `kind` and check `slow` flags.
-- RSS 2.0 feed of the 30 most recent incidents (open + resolved) and published
-  maintenance notices (start/end items) at `/{slug}/feed.xml`, `/feed.xml` on
-  custom-domain hosts, and `GET /v1/public/status-pages/:slug/feed` on the API.
-- Embeddable status badges (including `degraded`) and a public JSON summary.
+- Per-page component overrides: `status_page_monitors.display_name` and
+  `description` (validated on the status-page PATCH save, max 100/500 chars,
+  blank clears). Public JSON, HTML, history, incidents and feeds use the
+  override with fallback to `monitors.name`; the designer edits them under
+  **Monitor overrides**.
+- Group status is derived by a pure helper from member states (up, down,
+  degraded, paused, pending, maintenance, unknown) into operational /
+  degraded / partial outage / major outage / maintenance labels and badges;
+  maintenance silences members and down/degraded take precedence. The public
+  API projects the same `status` on each group.
+- RSS 2.0 and Atom 1.0 feeds at `/{slug}/feed.xml`, `/{slug}/atom.xml`
+  (custom-domain `/feed.xml` and `/atom.xml`; API
+  `GET /v1/public/status-pages/:slug/feed` and `/atom`). Feeds include the 30
+  most recent incidents (open + resolved, stable guid = incident id; including
+  root cause and public postmortem links but never postmortem bodies),
+  published maintenance notices (start/end items), active/upcoming maintenance
+  occurrences (upcoming follows the page's `showUpcomingMaintenance` toggle),
+  timeline updates as entries (also embedded in the incident description) and
+  the page announcement. Ordering is deterministic, guids/dates are stable,
+  XML is escaped, and responses carry explicit XML content types,
+  `Cache-Control: public, max-age=60` and `Access-Control-Allow-Origin: *`.
+  Maintenance projection uses pure helpers in
+  `packages/db/src/maintenance.ts` (`currentMaintenanceOccurrence`,
+  `listMaintenanceOccurrences`).
+- Embeddable status badges (including `degraded`, copy-ready badge + RSS/Atom
+  snippets) and a public JSON summary.
 
 ## 3. Repository layout
 

@@ -291,6 +291,13 @@ export interface StarterIncidentTemplate {
   message: string;
 }
 
+/** Optional per-page public label/description override for one monitor. */
+export interface StatusPageMonitorOverride {
+  monitorId: string;
+  displayName: string | null;
+  description: string | null;
+}
+
 export interface StatusPage {
   id: string;
   slug: string;
@@ -306,6 +313,8 @@ export interface StatusPage {
   autoAnnounceMaintenance?: boolean;
   createdAt: string;
   monitorIds: string[];
+  /** Per-monitor public display overrides (GET /:id, list, PATCH responses). */
+  monitorOverrides?: StatusPageMonitorOverride[];
   /** Component groups in display order (GET /:id, list, PATCH responses). */
   groups?: StatusPageGroup[];
 }

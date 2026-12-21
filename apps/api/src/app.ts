@@ -5,6 +5,7 @@ import type {
   Monitor,
   NotificationChannel,
   PublicMonitorStatus,
+  StatusPage,
   User,
   Workspace,
 } from "@staysgreen/db";
@@ -13,6 +14,7 @@ import {
   confirmationWindowMs,
   isRegionFresh,
   isWindowActive,
+  listMaintenanceOccurrences,
   parseAnalyticsRange,
   snoozedUntilFrom,
 } from "@staysgreen/db";
@@ -93,7 +95,21 @@ import {
 } from "./api-tokens";
 import { createApiTokenRoutes } from "./api-token-routes";
 import { loadOpenApiSpec } from "./openapi";
-import { FEED_LIMIT, buildStatusFeedRss } from "./rss";
+import {
+  ATOM_CONTENT_TYPE,
+  FEED_LIMIT,
+  RSS_CONTENT_TYPE,
+  buildStatusFeedAtom,
+  buildStatusFeedRss,
+  feedHeaders,
+  type FeedInput,
+} from "./rss";
+import {
+  applyMonitorNameOverrides,
+  buildMonitorOverrideMap,
+  deriveGroupStatus,
+  effectiveMonitorName,
+} from "./status-projection";
 import {
   aggregateBadgeStatus,
   averageUptime,
@@ -2620,6 +2636,11 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         pages.map(async (page) => ({
           ...page,
           monitorIds: await repos.listStatusPageMonitorIds(page.id),
+          monitorOverrides: (await repos.listStatusPageMonitors(page.id)).map((row) => ({
+            monitorId: row.monitorId,
+            displayName: row.displayName ?? null,
+            description: row.description ?? null,
+          })),
           groups: await repos.listStatusPageGroups(page.id),
         })),
       ),
@@ -2635,6 +2656,11 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     return c.json({
       ...page,
       monitorIds: await repos.listStatusPageMonitorIds(page.id),
+      monitorOverrides: (await repos.listStatusPageMonitors(page.id)).map((row) => ({
+        monitorId: row.monitorId,
+        displayName: row.displayName ?? null,
+        description: row.description ?? null,
+      })),
       groups: await repos.listStatusPageGroups(page.id),
     });
   });
@@ -2667,19 +2693,26 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const page = await repos.getStatusPageById(id);
     if (!page || page.workspaceId !== c.get("workspaceId")) return c.json({ error: "not_found" }, 404);
 
-    // Validate component-group assignments before any write: each monitor must
-    // be on the page after the monitorIds update (when present) and each
-    // groupId must be a group of this page (null = ungroup).
+    // Validate component-group assignments and monitor overrides before any
+    // write: each monitor must be on the page after the monitorIds update
+    // (when present) and each groupId must be a group of this page (null =
+    // ungroup).
     const assignments = body.data.assignments;
-    if (assignments) {
+    const monitorOverrides = body.data.monitorOverrides;
+    if (assignments || monitorOverrides) {
       const pageMonitorIds = body.data.monitorIds ?? (await repos.listStatusPageMonitorIds(id));
       const onPage = new Set(pageMonitorIds);
-      const groupIds = new Set((await repos.listStatusPageGroups(id)).map((g) => g.id));
-      if (assignments.some((a) => !onPage.has(a.monitorId))) {
-        return c.json({ error: "monitor_not_on_page" }, 400);
+      if (assignments) {
+        const groupIds = new Set((await repos.listStatusPageGroups(id)).map((g) => g.id));
+        if (assignments.some((a) => !onPage.has(a.monitorId))) {
+          return c.json({ error: "monitor_not_on_page" }, 400);
+        }
+        if (assignments.some((a) => a.groupId !== null && !groupIds.has(a.groupId))) {
+          return c.json({ error: "group_not_found" }, 400);
+        }
       }
-      if (assignments.some((a) => a.groupId !== null && !groupIds.has(a.groupId))) {
-        return c.json({ error: "group_not_found" }, 400);
+      if (monitorOverrides?.some((o) => !onPage.has(o.monitorId))) {
+        return c.json({ error: "monitor_not_on_page" }, 400);
       }
     }
 
@@ -2731,27 +2764,51 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       if (!(await repos.ownsMonitors(c.get("workspaceId"), body.data.monitorIds))) {
         return c.json({ error: "monitor_not_owned" }, 403);
       }
-      // Assignments ride the same save: join rows are (re)inserted with their
-      // component group and display position in one write.
-      await repos.setStatusPageMonitors(id, body.data.monitorIds, assignments);
+      // Assignments and overrides ride the same save: join rows are
+      // (re)inserted with their component group, display position and public
+      // overrides in one write.
+      if (monitorOverrides) {
+        await repos.setStatusPageMonitors(id, body.data.monitorIds, assignments, monitorOverrides);
+      } else if (assignments) {
+        await repos.setStatusPageMonitors(id, body.data.monitorIds, assignments);
+      } else {
+        await repos.setStatusPageMonitors(id, body.data.monitorIds);
+      }
     }
     if (assignments && !body.data.monitorIds) {
       await repos.assignStatusPageMonitors(id, assignments);
+    }
+    if (monitorOverrides && !body.data.monitorIds) {
+      await repos.updateStatusPageMonitorOverrides(id, monitorOverrides);
     }
     if (orderPlan) {
       await repos.setStatusPageItemPositions(id, orderPlan.monitorPositions, orderPlan.groupPositions);
     }
 
-    const { monitorIds: _monitorIds, assignments: _assignments, order: _order, ...branding } = body.data;
+    const {
+      monitorIds: _monitorIds,
+      monitorOverrides: _monitorOverrides,
+      assignments: _assignments,
+      order: _order,
+      ...branding
+    } = body.data;
     const updated = await repos.updateStatusPage(id, c.get("workspaceId"), branding);
     if (!updated) return c.json({ error: "not_found" }, 404);
+    const changes = Object.keys(branding);
+    if (body.data.monitorIds) changes.push("monitorIds");
+    if (body.data.monitorOverrides) changes.push("monitorOverrides");
     await audit(c, repos, "status_page.updated", { type: "status_page", id }, {
       name: updated.name,
-      changes: body.data.monitorIds ? [...Object.keys(branding), "monitorIds"] : Object.keys(branding),
+      changes,
     });
     return c.json({
       ...updated,
       monitorIds: await repos.listStatusPageMonitorIds(id),
+      monitorOverrides: (await repos.listStatusPageMonitors(id)).map((row) => ({
+        monitorId: row.monitorId,
+        displayName: row.displayName ?? null,
+        description: row.description ?? null,
+      })),
       groups: await repos.listStatusPageGroups(id),
     });
   });
@@ -3017,6 +3074,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
     const rows = await repos.listStatusPageMonitors(page.id);
     const monitorIds = rows.map((r) => r.monitorId);
+    const monitorOverrides = buildMonitorOverrideMap(rows);
     const monitorsStatus = await Promise.all(monitorIds.map((id) => publicStatus(id)));
     // upcoming maintenance occurrences (weekly templates projected forward);
     // empty when the workspace toggle is off
@@ -3024,6 +3082,9 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       ? await repos.listUpcomingMaintenance(page.workspaceId, monitorIds)
       : [];
     const groups = await repos.listStatusPageGroups(page.id);
+    const statusById = new Map(
+      monitorsStatus.map((m) => [m.id, { status: m.status, isInMaintenance: m.isInMaintenance }]),
+    );
 
     return c.json({
       slug: page.slug,
@@ -3041,17 +3102,27 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         ...m,
         groupId: rows[i]?.groupId ?? null,
         position: rows[i]?.position ?? i,
+        displayName: monitorOverrides.get(m.id)?.displayName ?? null,
+        description: monitorOverrides.get(m.id)?.description ?? null,
       })),
       // component groups in display order; members in page order. Positions
       // share one sequence with the monitors so the two can interleave.
-      groups: groups.map((g) => ({
-        id: g.id,
-        name: g.name,
-        position: g.position,
-        monitorIds: rows
+      groups: groups.map((g) => {
+        const memberIds = rows
           .map((r, i) => (r.groupId === g.id ? monitorIds[i] : null))
-          .filter((mid): mid is string => mid !== null),
-      })),
+          .filter((mid): mid is string => mid !== null);
+        return {
+          id: g.id,
+          name: g.name,
+          position: g.position,
+          monitorIds: memberIds,
+          status: deriveGroupStatus(
+            memberIds
+              .map((mid) => statusById.get(mid))
+              .filter((s): s is { status: string; isInMaintenance: boolean } => Boolean(s)),
+          ),
+        };
+      }),
     });
   });
 
@@ -3071,7 +3142,11 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const page = await repos.getStatusPageBySlug(slug);
     if (!page) return c.json({ error: "not_found" }, 404);
 
-    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
+    const [monitorIds, rows] = await Promise.all([
+      repos.listStatusPageMonitorIds(page.id),
+      repos.listStatusPageMonitors(page.id),
+    ]);
+    const monitorOverrides = buildMonitorOverrideMap(rows);
     const [monitors, incidentPage, maintenance] = await Promise.all([
       Promise.all(
         monitorIds.map(async (id) => {
@@ -3081,7 +3156,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           const ok = withData.reduce((sum, d) => sum + d.ok, 0);
           return {
             id,
-            name,
+            name: effectiveMonitorName(id, name, monitorOverrides),
             daily,
             uptime90d: total > 0 ? Math.round((ok / total) * 1000) / 10 : null,
           };
@@ -3099,7 +3174,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       monitors,
       maintenance,
       incidents: {
-        items: incidentPage.incidents,
+        items: applyMonitorNameOverrides(incidentPage.incidents, monitorOverrides),
         page: pageParam,
         pageSize: HISTORY_PAGE_SIZE,
         hasMore: incidentPage.hasMore,
@@ -3136,8 +3211,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   /**
-   * Public RSS 2.0 feed: the 30 most recent incidents (open + resolved) of a
-   * status page. Authless. 404 (JSON) for unknown slugs.
+   * Public RSS 2.0 feed: the 30 most recent incidents (open + resolved)
+   * alongside published maintenance notices, their timeline updates, the page
+   * announcement and active/upcoming maintenance windows. Authless. 404
+   * (JSON) for unknown slugs.
    */
   app.get("/v1/public/status-pages/:slug/feed", async (c) => {
     const slug = c.req.param("slug");
@@ -3146,23 +3223,28 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const page = await repos.getStatusPageBySlug(slug);
     if (!page) return c.json({ error: "not_found" }, 404);
 
-    const monitorIds = await repos.listStatusPageMonitorIds(page.id);
-    const [{ incidents }, maintenance] = await Promise.all([
-      repos.listPublicIncidents(monitorIds, FEED_LIMIT, 0),
-      (page.autoAnnounceMaintenance ?? true)
-        ? repos.listPublicMaintenanceNotices(page.workspaceId, monitorIds, FEED_LIMIT)
-        : Promise.resolve([]),
-    ]);
-
-    const xml = buildStatusFeedRss({
-      pageName: page.name,
-      slug: page.slug,
-      publicUrlBase: deps.statuspagePublicUrl ?? null,
-      incidents,
-      maintenance,
-    });
+    const input = await loadPublicFeedInput(repos, page, deps.statuspagePublicUrl ?? null);
+    const xml = buildStatusFeedRss(input);
     return new Response(xml, {
-      headers: { "content-type": "application/rss+xml; charset=utf-8" },
+      headers: feedHeaders(RSS_CONTENT_TYPE),
+    });
+  });
+
+  /**
+   * Public Atom 1.0 feed: same enriched entries as the RSS feed with stable
+   * URN ids and RFC 3339 dates. Authless. 404 (JSON) for unknown slugs.
+   */
+  app.get("/v1/public/status-pages/:slug/atom", async (c) => {
+    const slug = c.req.param("slug");
+    if (!slug) return c.json({ error: "invalid_slug" }, 400);
+
+    const page = await repos.getStatusPageBySlug(slug);
+    if (!page) return c.json({ error: "not_found" }, 404);
+
+    const input = await loadPublicFeedInput(repos, page, deps.statuspagePublicUrl ?? null);
+    const xml = buildStatusFeedAtom(input);
+    return new Response(xml, {
+      headers: feedHeaders(ATOM_CONTENT_TYPE),
     });
   });
 
@@ -3338,6 +3420,47 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   return app;
+}
+
+/**
+ * Loads and projects everything a public syndication feed needs: effective
+ * monitor names (per-page overrides applied), the last 30 incidents with
+ * timeline updates, active/upcoming maintenance (upcoming follows the page's
+ * showUpcomingMaintenance toggle) and the page announcement.
+ */
+async function loadPublicFeedInput(
+  repos: Repos,
+  page: StatusPage,
+  publicUrlBase: string | null,
+): Promise<FeedInput> {
+  const [monitorIds, rows, windows] = await Promise.all([
+    repos.listStatusPageMonitorIds(page.id),
+    repos.listStatusPageMonitors(page.id),
+    repos.listMaintenanceWindows(page.workspaceId),
+  ]);
+  const overrides = buildMonitorOverrideMap(rows);
+  const [{ incidents }, maintenance] = await Promise.all([
+    repos.listPublicIncidents(monitorIds, FEED_LIMIT, 0),
+    (page.autoAnnounceMaintenance ?? true)
+      ? repos.listPublicMaintenanceNotices(page.workspaceId, monitorIds, FEED_LIMIT)
+      : Promise.resolve([]),
+  ]);
+  const now = new Date();
+  return {
+    pageName: page.name,
+    slug: page.slug,
+    publicUrlBase,
+    incidents: applyMonitorNameOverrides(incidents, overrides),
+    maintenance,
+    occurrences: listMaintenanceOccurrences(windows, monitorIds, now, {
+      includeUpcoming: page.showUpcomingMaintenance === true,
+      upcomingLimit: 5,
+      activeLimit: 10,
+    }),
+    announcement: page.announcement ?? null,
+    announcementAt: page.createdAt ? page.createdAt.toISOString() : null,
+    now,
+  };
 }
 
 async function generateUniqueSlug(repos: Repos, name: string): Promise<string> {

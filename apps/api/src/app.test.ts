@@ -213,6 +213,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     setStatusPageItemPositions: vi.fn().mockResolvedValue(undefined),
     listStatusPageMonitors: vi.fn().mockResolvedValue([]),
     assignStatusPageMonitors: vi.fn().mockResolvedValue(undefined),
+    updateStatusPageMonitorOverrides: vi.fn().mockResolvedValue(undefined),
     listStatusPageMonitorIds: vi.fn().mockResolvedValue([]),
     listStatusPageGroups: vi.fn().mockResolvedValue([]),
     insertStatusPageGroup: vi
@@ -3775,8 +3776,8 @@ describe("status page component groups", () => {
       listStatusPageMonitors: vi
         .fn()
         .mockResolvedValue([
-          { monitorId: MONITOR_ID, groupId: GROUP_ID, position: 0 },
-          { monitorId: OTHER_ID, groupId: null, position: 1 },
+          { monitorId: MONITOR_ID, groupId: GROUP_ID, position: 0, displayName: "Public API", description: "Partner REST API" },
+          { monitorId: OTHER_ID, groupId: null, position: 1, displayName: null, description: null },
         ]),
       listStatusPageGroups: vi
         .fn()
@@ -3789,7 +3790,7 @@ describe("status page component groups", () => {
       publicStatus: async (monitorId) => ({
         id: monitorId,
         name: "site",
-        status: "up",
+        status: monitorId === MONITOR_ID ? "up" : "down",
         isInMaintenance: false,
         uptime24h: 99,
         lastCheckedAt: new Date().toISOString(),
@@ -3799,13 +3800,273 @@ describe("status page component groups", () => {
     const res = await app.request("/v1/public/status-pages/status");
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      monitors: Array<{ id: string; groupId: string | null; position: number }>;
-      groups: Array<{ id: string; name: string; monitorIds: string[]; position: number }>;
+      monitors: Array<{ id: string; groupId: string | null; position: number; displayName: string | null; description: string | null }>;
+      groups: Array<{ id: string; name: string; monitorIds: string[]; position: number; status: string }>;
     };
     expect(body.monitors.map((m) => m.groupId)).toEqual([GROUP_ID, null]);
     expect(body.monitors.map((m) => m.position)).toEqual([0, 1]);
-    expect(body.groups[0]).toEqual({ id: GROUP_ID, name: "Infra", monitorIds: [MONITOR_ID], position: 0 });
-    expect(body.groups[1]).toEqual({ id: GROUP2_ID, name: "Apps", monitorIds: [], position: 1 });
+    expect(body.monitors.map((m) => m.displayName)).toEqual(["Public API", null]);
+    expect(body.monitors.map((m) => m.description)).toEqual(["Partner REST API", null]);
+    expect(body.groups[0]).toEqual({
+      id: GROUP_ID,
+      name: "Infra",
+      monitorIds: [MONITOR_ID],
+      position: 0,
+      status: "operational",
+    });
+    expect(body.groups[1]).toEqual({
+      id: GROUP2_ID,
+      name: "Apps",
+      monitorIds: [],
+      position: 1,
+      status: "operational",
+    });
+  });
+
+  it("applies monitorOverrides on page save/update and validates membership", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID, OTHER_ID]),
+      updateStatusPage: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitors: vi
+        .fn()
+        .mockResolvedValue([
+          { monitorId: MONITOR_ID, groupId: null, position: 0, displayName: "Public API", description: "Customer API" },
+          { monitorId: OTHER_ID, groupId: null, position: 1, displayName: null, description: null },
+        ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorIds: [MONITOR_ID, OTHER_ID],
+      monitorOverrides: [
+        { monitorId: MONITOR_ID, displayName: "  Public API  ", description: "Customer API" },
+        { monitorId: OTHER_ID, displayName: "   ", description: null },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(repos.setStatusPageMonitors).toHaveBeenCalledWith(
+      PAGE_ID,
+      [MONITOR_ID, OTHER_ID],
+      undefined,
+      [
+        { monitorId: MONITOR_ID, displayName: "Public API", description: "Customer API" },
+        { monitorId: OTHER_ID, displayName: null, description: null },
+      ],
+    );
+    const body = (await res.json()) as {
+      monitorOverrides: Array<{ monitorId: string; displayName: string | null; description: string | null }>;
+    };
+    expect(body.monitorOverrides[0]).toEqual({
+      monitorId: MONITOR_ID,
+      displayName: "Public API",
+      description: "Customer API",
+    });
+  });
+
+  it("updates overrides without monitorIds via the update path", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      updateStatusPage: vi.fn().mockResolvedValue(pageFixture()),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorOverrides: [{ monitorId: MONITOR_ID, description: "Core database" }],
+    });
+    expect(res.status).toBe(200);
+    expect(repos.setStatusPageMonitors).not.toHaveBeenCalled();
+    expect(repos.updateStatusPageMonitorOverrides).toHaveBeenCalledWith(PAGE_ID, [
+      { monitorId: MONITOR_ID, description: "Core database" },
+    ]);
+  });
+
+  it("rejects malformed/duplicate/off-page monitorOverrides (400)", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+
+    const tooLong = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorOverrides: [{ monitorId: MONITOR_ID, displayName: "x".repeat(101) }],
+    });
+    expect(tooLong.status).toBe(400);
+    const duplicate = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorOverrides: [
+        { monitorId: MONITOR_ID, displayName: "A" },
+        { monitorId: MONITOR_ID, displayName: "B" },
+      ],
+    });
+    expect(duplicate.status).toBe(400);
+    const offPage = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorOverrides: [{ monitorId: OTHER_ID, displayName: "Other" }],
+    });
+    expect(offPage.status).toBe(400);
+    expect(((await offPage.json()) as { error: string }).error).toBe("monitor_not_on_page");
+    expect(repos.updateStatusPageMonitorOverrides).not.toHaveBeenCalled();
+    expect(repos.setStatusPageMonitors).not.toHaveBeenCalled();
+  });
+
+  it("includes monitorOverrides on GET /v1/status-pages/:id", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listStatusPageMonitors: vi.fn().mockResolvedValue([
+        { monitorId: MONITOR_ID, groupId: null, position: 0, displayName: "Public API", description: "Desc" },
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/status-pages/${PAGE_ID}`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      monitorOverrides: Array<{ monitorId: string; displayName: string | null; description: string | null }>;
+    };
+    expect(body.monitorOverrides).toEqual([
+      { monitorId: MONITOR_ID, displayName: "Public API", description: "Desc" },
+    ]);
+  });
+
+  it("uses monitor overrides consistently in public history and feed", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue({
+        ...pageFixture(),
+        announcement: "Planned works <soon>",
+        showUpcomingMaintenance: true,
+      }),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listStatusPageMonitors: vi.fn().mockResolvedValue([
+        { monitorId: MONITOR_ID, groupId: null, position: 0, displayName: "Public API", description: "Customer API" },
+      ]),
+      getMonitorDailyUptime: vi.fn().mockResolvedValue({
+        name: "site",
+        daily: [{ date: "2026-03-01T00:00:00.000Z", total: 10, ok: 10, uptime: 100 }],
+      }),
+      listPublicIncidents: vi.fn().mockResolvedValue({
+        incidents: [
+          {
+            id: "i1",
+            monitorId: MONITOR_ID,
+            monitorName: "site",
+            message: "down",
+            startedAt: "2026-03-01T08:00:00.000Z",
+            resolvedAt: "2026-03-01T09:30:00.000Z",
+            updates: [
+              { id: "u1", status: "investigating", message: "Looking", createdAt: "2026-03-01T08:05:00.000Z", authorName: "A" },
+            ],
+          },
+        ],
+        hasMore: false,
+      }),
+      listMaintenanceWindows: vi.fn().mockResolvedValue([
+        {
+          id: "w1",
+          workspaceId: WS_ID,
+          name: "DB upgrade <nightly>",
+          startsAt: new Date(Date.now() + 86_400_000),
+          endsAt: new Date(Date.now() + 90_000_000),
+          recurrence: "none",
+          monitorIds: null,
+          createdAt: new Date("2026-02-01T00:00:00.000Z"),
+        },
+      ]),
+    });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      statuspagePublicUrl: "https://status.example.com",
+    });
+
+    const historyRes = await app.request("/v1/public/status-pages/status/history");
+    expect(historyRes.status).toBe(200);
+    const history = (await historyRes.json()) as {
+      monitors: Array<{ name: string }>;
+      incidents: { items: Array<{ monitorName: string }> };
+    };
+    expect(history.monitors[0]!.name).toBe("Public API");
+    expect(history.incidents.items[0]!.monitorName).toBe("Public API");
+
+    const feedRes = await app.request("/v1/public/status-pages/status/feed");
+    expect(feedRes.status).toBe(200);
+    expect(feedRes.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(feedRes.headers.get("access-control-allow-origin")).toBe("*");
+    const xml = await feedRes.text();
+    expect(xml).toContain('<rss version="2.0">');
+    expect(xml).toContain("<title>Public API: monitoring resumed</title>");
+    expect(xml).toContain("Planned works &lt;soon&gt;");
+    expect(xml).toContain("Scheduled maintenance: DB upgrade &lt;nightly&gt;");
+    expect(xml).toContain("incident-update");
+    expect(xml).toContain('<guid isPermaLink="false">i1</guid>');
+
+    const atomRes = await app.request("/v1/public/status-pages/status/atom");
+    expect(atomRes.status).toBe(200);
+    expect(atomRes.headers.get("content-type")).toBe("application/atom+xml; charset=utf-8");
+    expect(atomRes.headers.get("cache-control")).toBe("public, max-age=60");
+    const atom = await atomRes.text();
+    expect(atom).toContain('<feed xmlns="http://www.w3.org/2005/Atom">');
+    expect(atom).toContain("Public API");
+    expect(atom).toContain("Scheduled maintenance: DB upgrade &lt;nightly&gt;");
+    expect(atom).toContain("application/atom+xml");
+  });
+
+  it("404s (JSON) for unknown slugs on the Atom feed", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request("/v1/public/status-pages/nope/atom");
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toBe("not_found");
+  });
+
+  it("feed includes active maintenance always but gates upcoming on the page toggle", async () => {
+    const now = Date.now();
+    const windows = [
+      {
+        id: "w-active",
+        workspaceId: WS_ID,
+        name: "Active upgrade",
+        startsAt: new Date(now - 3_600_000),
+        endsAt: new Date(now + 3_600_000),
+        recurrence: "none",
+        monitorIds: null,
+        createdAt: new Date(now - 86_400_000),
+      },
+      {
+        id: "w-future",
+        workspaceId: WS_ID,
+        name: "Future upgrade",
+        startsAt: new Date(now + 86_400_000),
+        endsAt: new Date(now + 90_000_000),
+        recurrence: "none",
+        monitorIds: null,
+        createdAt: new Date(now - 86_400_000),
+      },
+    ];
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue({
+        ...pageFixture(),
+        showUpcomingMaintenance: false,
+      }),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listMaintenanceWindows: vi.fn().mockResolvedValue(windows),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const xml = await (await app.request("/v1/public/status-pages/status/feed")).text();
+    expect(xml).toContain("Maintenance in progress: Active upgrade");
+    expect(xml).not.toContain("Future upgrade");
+
+    const reposShown = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue({
+        ...pageFixture(),
+        showUpcomingMaintenance: true,
+      }),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listMaintenanceWindows: vi.fn().mockResolvedValue(windows),
+    });
+    const appShown = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: reposShown });
+    const xmlShown = await (await appShown.request("/v1/public/status-pages/status/feed")).text();
+    expect(xmlShown).toContain("Maintenance in progress: Active upgrade");
+    expect(xmlShown).toContain("Scheduled maintenance: Future upgrade");
   });
 });
 

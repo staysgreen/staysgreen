@@ -1554,35 +1554,77 @@ export function createRepositories(db: Database["db"]) {
       statusPageId: string,
       monitorIds: string[],
       assignments?: Array<{ monitorId: string; groupId: string | null }>,
+      overrides?: Array<{ monitorId: string; displayName?: string | null; description?: string | null }>,
     ): Promise<void> {
       await db.delete(statusPageMonitors).where(eq(statusPageMonitors.statusPageId, statusPageId));
       if (monitorIds.length > 0) {
         const groupByMonitor = new Map((assignments ?? []).map((a) => [a.monitorId, a.groupId]));
+        const overrideByMonitor = new Map((overrides ?? []).map((o) => [o.monitorId, o]));
         await db.insert(statusPageMonitors).values(
-          monitorIds.map((monitorId, position) => ({
-            statusPageId,
-            monitorId,
-            position,
-            groupId: groupByMonitor.get(monitorId) ?? null,
-          })),
+          monitorIds.map((monitorId, position) => {
+            const override = overrideByMonitor.get(monitorId);
+            return {
+              statusPageId,
+              monitorId,
+              position,
+              groupId: groupByMonitor.get(monitorId) ?? null,
+              displayName: override?.displayName ?? null,
+              description: override?.description ?? null,
+            };
+          }),
         );
       }
     },
 
-    /** Monitor ids in public display order, with their (optional) group. */
+    /** Monitor ids in public display order, with group + optional public overrides. */
     async listStatusPageMonitors(
       statusPageId: string,
-    ): Promise<Array<{ monitorId: string; groupId: string | null; position: number }>> {
+    ): Promise<
+      Array<{
+        monitorId: string;
+        groupId: string | null;
+        position: number;
+        displayName: string | null;
+        description: string | null;
+      }>
+    > {
       const rows = await db
         .select({
           monitorId: statusPageMonitors.monitorId,
           groupId: statusPageMonitors.groupId,
           position: statusPageMonitors.position,
+          displayName: statusPageMonitors.displayName,
+          description: statusPageMonitors.description,
         })
         .from(statusPageMonitors)
         .where(eq(statusPageMonitors.statusPageId, statusPageId))
         .orderBy(asc(statusPageMonitors.position));
       return rows;
+    },
+
+    /**
+     * Patches per-monitor display overrides without rewriting the join rows.
+     * Omitted fields stay untouched; null/blank clears an override.
+     */
+    async updateStatusPageMonitorOverrides(
+      statusPageId: string,
+      overrides: Array<{ monitorId: string; displayName?: string | null; description?: string | null }>,
+    ): Promise<void> {
+      for (const override of overrides) {
+        const patch: { displayName?: string | null; description?: string | null } = {};
+        if ("displayName" in override) patch.displayName = override.displayName ?? null;
+        if ("description" in override) patch.description = override.description ?? null;
+        if (Object.keys(patch).length === 0) continue;
+        await db
+          .update(statusPageMonitors)
+          .set(patch)
+          .where(
+            and(
+              eq(statusPageMonitors.statusPageId, statusPageId),
+              eq(statusPageMonitors.monitorId, override.monitorId),
+            ),
+          );
+      }
     },
 
     /**

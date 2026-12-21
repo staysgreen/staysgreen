@@ -132,6 +132,83 @@ export function nextMaintenanceOccurrence(
   return nowSec < startSec ? { startsAt: window.startsAt, endsAt: window.endsAt } : null;
 }
 
+/** One active or upcoming maintenance occurrence as projected for feeds. */
+export interface FeedMaintenanceOccurrence {
+  windowId: string;
+  name: string;
+  /** ISO timestamps of the concrete occurrence (weekly templates projected). */
+  startsAt: string;
+  endsAt: string;
+  recurrence: "none" | "weekly";
+  status: "active" | "upcoming";
+}
+
+export interface MaintenanceOccurrenceOptions {
+  /** Include the next future occurrence of each window (default true). */
+  includeUpcoming?: boolean;
+  upcomingLimit?: number;
+  activeLimit?: number;
+}
+
+/**
+ * Pure: projects active and upcoming maintenance occurrences relevant to a
+ * status page's monitors (same scoping as isWindowActive: NULL/empty
+ * monitorIds = whole workspace, else any overlap with the page). Active
+ * windows always appear; upcoming occurrences can be hidden with
+ * `includeUpcoming: false` (the public page's toggle). Deterministic order:
+ * active first (by start), then upcoming (by start, then name/id).
+ */
+export function listMaintenanceOccurrences(
+  windows: MaintenanceWindow[],
+  monitorIds: string[],
+  now: Date = new Date(),
+  options: MaintenanceOccurrenceOptions = {},
+): FeedMaintenanceOccurrence[] {
+  if (monitorIds.length === 0) return [];
+  const includeUpcoming = options.includeUpcoming ?? true;
+  const upcomingLimit = options.upcomingLimit ?? 5;
+  const activeLimit = options.activeLimit ?? 10;
+  const active: FeedMaintenanceOccurrence[] = [];
+  const upcoming: FeedMaintenanceOccurrence[] = [];
+
+  for (const w of windows) {
+    const scoped = w.monitorIds != null && w.monitorIds.length > 0;
+    if (scoped && !w.monitorIds?.some((id) => monitorIds.includes(id))) continue;
+    const current = currentMaintenanceOccurrence(w, now);
+    if (current) {
+      active.push({
+        windowId: w.id,
+        name: w.name,
+        startsAt: current.startsAt.toISOString(),
+        endsAt: current.endsAt.toISOString(),
+        recurrence: w.recurrence,
+        status: "active",
+      });
+    }
+    if (includeUpcoming) {
+      const next = nextMaintenanceOccurrence(w, now);
+      if (next) {
+        upcoming.push({
+          windowId: w.id,
+          name: w.name,
+          startsAt: next.startsAt.toISOString(),
+          endsAt: next.endsAt.toISOString(),
+          recurrence: w.recurrence,
+          status: "upcoming",
+        });
+      }
+    }
+  }
+
+  const byOccurrence = (a: FeedMaintenanceOccurrence, b: FeedMaintenanceOccurrence) =>
+    a.startsAt.localeCompare(b.startsAt) ||
+    a.name.localeCompare(b.name) ||
+    a.windowId.localeCompare(b.windowId);
+  active.sort(byOccurrence);
+  upcoming.sort(byOccurrence);
+  return [...active.slice(0, activeLimit), ...upcoming.slice(0, upcomingLimit)];
+}
+
 /**
  * Upcoming (not yet started) maintenance occurrences relevant to a status
  * page's monitors: one-off windows that start in the future plus the next

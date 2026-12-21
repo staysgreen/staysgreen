@@ -9,7 +9,12 @@ export const revalidate = 0;
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   return {
-    alternates: { types: { "application/rss+xml": [{ url: feedUrlFor(slug), title: "Status updates" }] } },
+    alternates: {
+      types: {
+        "application/rss+xml": [{ url: feedUrlFor(slug, "rss"), title: "Status updates (RSS)" }],
+        "application/atom+xml": [{ url: feedUrlFor(slug, "atom"), title: "Status updates (Atom)" }],
+      },
+    },
   };
 }
 

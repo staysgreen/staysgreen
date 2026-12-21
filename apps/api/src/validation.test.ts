@@ -10,6 +10,7 @@ import {
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
   updateNotificationChannelSchema,
+  updateStatusPageSchema,
 } from "./validation";
 
 describe("registerSchema", () => {
@@ -1528,5 +1529,50 @@ describe("minFailedRegions validation", () => {
     expect(createMonitorSchema.safeParse({ name: "cron", type: "push", minFailedRegions: 2 }).success).toBe(false);
     expect(updateMonitorSchema.safeParse({ minFailedRegions: 3 }).success).toBe(true);
     expect(updateMonitorSchema.safeParse({ minFailedRegions: 0 }).success).toBe(false);
+  });
+});
+
+describe("updateStatusPageSchema monitorOverrides", () => {
+  const MONITOR_ID = "33333333-3333-3333-3333-333333333333";
+
+  it("trims overrides and converts blanks/null to null", () => {
+    const parsed = updateStatusPageSchema.parse({
+      monitorOverrides: [
+        { monitorId: MONITOR_ID, displayName: "  Public API  ", description: " Core API " },
+        { monitorId: "44444444-4444-4444-4444-444444444444", displayName: "   ", description: null },
+      ],
+    });
+    expect(parsed.monitorOverrides).toEqual([
+      { monitorId: MONITOR_ID, displayName: "Public API", description: "Core API" },
+      { monitorId: "44444444-4444-4444-4444-444444444444", displayName: null, description: null },
+    ]);
+  });
+
+  it("keeps omitted fields undefined so partial updates do not clear them", () => {
+    const parsed = updateStatusPageSchema.parse({
+      monitorOverrides: [{ monitorId: MONITOR_ID, displayName: "Name" }],
+    });
+    expect(parsed.monitorOverrides?.[0]?.description).toBeUndefined();
+  });
+
+  it("rejects over-limit text and duplicate monitor ids", () => {
+    expect(
+      updateStatusPageSchema.safeParse({
+        monitorOverrides: [{ monitorId: MONITOR_ID, displayName: "x".repeat(101) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      updateStatusPageSchema.safeParse({
+        monitorOverrides: [{ monitorId: MONITOR_ID, description: "x".repeat(501) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      updateStatusPageSchema.safeParse({
+        monitorOverrides: [
+          { monitorId: MONITOR_ID, displayName: "A" },
+          { monitorId: MONITOR_ID, displayName: "B" },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });

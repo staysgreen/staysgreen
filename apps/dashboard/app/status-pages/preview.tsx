@@ -3,6 +3,12 @@
 import { Fragment, useRef, useState } from "react";
 import { GripVertical, ImagePlus, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { CSSProperties } from "react";
+import {
+  deriveGroupStatus,
+  groupStatusClass,
+  groupStatusLabel,
+  type GroupStatus,
+} from "./helpers";
 import "./sp-preview.css";
 
 export interface PublicCheck {
@@ -15,10 +21,16 @@ export interface PublicMonitor {
   id: string;
   name: string;
   status: string;
+  /** Optional public display name override (blank/null falls back to name). */
+  displayName?: string | null;
+  /** Optional short public description override. */
+  description?: string | null;
   /** Component group this monitor renders under (null/absent = ungrouped). */
   groupId?: string | null;
   /** Position in the page's shared group/monitor ordering. */
   position?: number;
+  /** True while an active maintenance window silences this monitor. */
+  isInMaintenance?: boolean;
   uptime24h: number | null;
   lastCheckedAt: string | null;
   recentChecks: PublicCheck[];
@@ -61,7 +73,13 @@ export interface PreviewWindow {
 export interface PreviewMonitor {
   id: string;
   name: string;
+  /** Optional public display-name override being edited in the designer. */
+  displayName?: string | null;
+  /** Optional public description override being edited in the designer. */
+  description?: string | null;
   status: string;
+  /** True while an active maintenance window silences this monitor. */
+  isInMaintenance?: boolean;
   /** Component group assignment (null/absent = ungrouped). */
   groupId?: string | null;
   /** Real uptime text when public data exists, else null → "no data yet" */
@@ -88,16 +106,13 @@ function synthesizedChecks(id: string, status: string): Array<{ ok: boolean; slo
   return checks;
 }
 
-function statusBadge(status: string) {
+function statusBadge(status: string, isInMaintenance?: boolean) {
+  if (isInMaintenance || status === "maintenance") {
+    return <span className="sp-badge sp-maintenance">maintenance</span>;
+  }
   const cls =
-    status === "up"
-      ? "ok"
-      : status === "degraded"
-        ? "degraded"
-        : status === "down"
-          ? "down"
-          : "other";
-  return <span className={`sp-badge sp-${cls}`}>{status}</span>;
+    status === "up" ? "ok" : status === "down" ? "down" : status === "degraded" ? "degraded" : "other";
+  return <span className={`sp-badge sp-${cls}`}>{status || "unknown"}</span>;
 }
 
 /**
@@ -114,20 +129,15 @@ function formatUtcWindow(startsAt: string, endsAt: string): string {
   return `${stamp(startsAt)} → ${end} UTC`;
 }
 
-/**
- * Per-group mini-status, mirroring the public page's deriveGroupStatus
- * (maintenance data isn't available in the designer, so badges only).
- */
-function groupMiniStatus(members: PreviewMonitor[]): "operational" | "degraded" | "down" {
-  if (members.some((m) => m.status === "down")) return "down";
-  if (members.every((m) => m.status === "up")) return "operational";
-  return "degraded";
+/** Effective display name + description for a preview row. */
+function previewMonitorName(m: PreviewMonitor): string {
+  const override = m.displayName?.trim();
+  return override ? override : m.name;
 }
 
-function groupStatusBadgeClass(status: "operational" | "degraded" | "down"): string {
-  if (status === "down") return "sp-down";
-  if (status === "degraded") return "sp-degraded";
-  return "sp-ok";
+function previewMonitorDescription(m: PreviewMonitor): string | null {
+  const description = m.description?.trim();
+  return description ? description : null;
 }
 
 /**
@@ -204,9 +214,23 @@ export default function SpPreview({
   /** Drop `dragId` at a top-level slot, before `beforeId` (null = the end). */
   onPlaceTopLevel?: (dragId: string, beforeId: string | null) => void;
 }) {
-  const allOk = monitors.every((m) => m.status === "up");
-  const anyDown = monitors.some((m) => m.status === "down");
-  const anyDegraded = monitors.some((m) => m.status === "degraded");
+  const pageStatus = deriveGroupStatus(monitors);
+  const bannerText =
+    pageStatus === "partial_outage" || pageStatus === "major_outage"
+      ? "Some systems are experiencing issues"
+      : pageStatus === "degraded"
+        ? "Some systems are experiencing degraded performance"
+        : pageStatus === "maintenance"
+          ? "Maintenance in progress — checks are running but no incidents will be raised"
+          : "All systems operational";
+  const bannerClass =
+    pageStatus === "partial_outage" || pageStatus === "major_outage"
+      ? "sp-banner-down"
+      : pageStatus === "degraded"
+        ? "sp-banner-degraded"
+        : pageStatus === "maintenance"
+          ? "sp-banner-maintenance"
+          : "sp-banner-ok";
   const rowDragId = useRef<string | null>(null);
   const groupDragId = useRef<string | null>(null);
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -277,6 +301,8 @@ export default function SpPreview({
   /** One monitor row — identical markup for grouped and ungrouped rows. */
   const renderRow = (m: PreviewMonitor) => {
     const checks = m.checks ?? synthesizedChecks(m.id, m.status);
+    const displayName = previewMonitorName(m);
+    const description = previewMonitorDescription(m);
     return (
       <li
         key={m.id}
@@ -337,12 +363,13 @@ export default function SpPreview({
           </span>
         ) : null}
         <div className="sp-row-top">
-          <span className="sp-name">{m.name}</span>
-          {statusBadge(m.status)}
+          <span className="sp-name">{displayName}</span>
+          {statusBadge(m.status, m.isInMaintenance)}
           <span className="sp-uptime">
             {m.uptime ?? "no data yet"}
           </span>
         </div>
+        {description ? <p className="sp-desc">{description}</p> : null}
         <div className="sp-bars">
           {checks.length === 0 ? (
             <div className="sp-bar sp-none" />
@@ -360,7 +387,7 @@ export default function SpPreview({
           <button
             type="button"
             className="sp-remove"
-            aria-label={`Remove ${m.name}`}
+            aria-label={`Remove ${displayName}`}
             title="Remove from page"
             onClick={() => onRemove(m.id)}
           >
@@ -374,7 +401,7 @@ export default function SpPreview({
   /** One group section (header + member rows). */
   const renderGroup = (g: PreviewGroup) => {
     const members = membersByGroup.get(g.id) ?? [];
-    const gStatus = groupMiniStatus(members);
+    const gStatus: GroupStatus = deriveGroupStatus(members);
     return (
       <li
         key={g.id}
@@ -470,8 +497,11 @@ export default function SpPreview({
               {g.name}
             </span>
           )}
-          <span className={`sp-badge ${groupStatusBadgeClass(gStatus)}`}>
-            {gStatus}
+          <span
+            className={`sp-badge ${groupStatusClass(gStatus)}`}
+            data-status={gStatus}
+          >
+            {groupStatusLabel(gStatus)}
           </span>
           {canManageGroups && onRemoveGroup ? (
             <button
@@ -599,19 +629,7 @@ export default function SpPreview({
           )}
         </div>
 
-        <div
-          className={`sp-banner ${
-            anyDown ? "sp-banner-down" : anyDegraded ? "sp-banner-degraded" : allOk ? "sp-banner-ok" : "sp-banner-down"
-          }`}
-        >
-          {allOk
-            ? "All systems operational"
-            : anyDown
-              ? "Some systems are experiencing issues"
-              : anyDegraded
-                ? "Some systems are experiencing degraded performance"
-                : "Some systems are experiencing issues"}
-        </div>
+        <div className={`sp-banner ${bannerClass}`}>{bannerText}</div>
 
         {/* announcement banner — plain text, mirrors the published page */}
         {announcement?.trim() ? (

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   isWindowActive,
+  listMaintenanceOccurrences,
   listUpcomingMaintenance,
   nextMaintenanceOccurrence,
 } from "./maintenance";
@@ -370,5 +371,89 @@ describe("listPublicMaintenanceNotices", () => {
         status: "active",
       },
     ]);
+  });
+});
+
+describe("listMaintenanceOccurrences", () => {
+  const NOW = new Date("2026-06-01T02:30:00Z");
+
+  it("includes active and upcoming occurrences scoped to the page monitors", () => {
+    const active = makeWindow({ name: "Active work" }); // 02:00-03:00 on NOW
+    const upcoming = makeWindow({
+      id: "77777777-7777-7777-7777-777777777777",
+      name: "Next work",
+      startsAt: new Date("2026-06-10T02:00:00Z"),
+      endsAt: new Date("2026-06-10T03:00:00Z"),
+    });
+    const other = makeWindow({
+      id: "66666666-6666-6666-6666-666666666666",
+      name: "Unrelated",
+      monitorIds: [OTHER_MONITOR],
+      startsAt: new Date("2026-06-11T02:00:00Z"),
+    });
+    const result = listMaintenanceOccurrences([active, upcoming, other], [WS_MONITOR], NOW);
+    expect(result).toEqual([
+      {
+        windowId: "55555555-5555-5555-5555-555555555555",
+        name: "Active work",
+        startsAt: "2026-06-01T02:00:00.000Z",
+        endsAt: "2026-06-01T03:00:00.000Z",
+        recurrence: "none",
+        status: "active",
+      },
+      {
+        windowId: "77777777-7777-7777-7777-777777777777",
+        name: "Next work",
+        startsAt: "2026-06-10T02:00:00.000Z",
+        endsAt: "2026-06-10T03:00:00.000Z",
+        recurrence: "none",
+        status: "upcoming",
+      },
+    ]);
+  });
+
+  it("includes both active and next-cycle occurrences for weekly windows", () => {
+    const weekly = makeWindow({
+      startsAt: new Date("2026-06-02T02:00:00Z"),
+      endsAt: new Date("2026-06-02T03:00:00Z"),
+      recurrence: "weekly",
+    });
+    const result = listMaintenanceOccurrences(
+      [weekly],
+      [WS_MONITOR],
+      new Date("2026-06-09T02:30:00Z"),
+    );
+    expect(result.map((r) => [r.status, r.startsAt])).toEqual([
+      ["active", "2026-06-09T02:00:00.000Z"],
+      ["upcoming", "2026-06-16T02:00:00.000Z"],
+    ]);
+  });
+
+  it("can omit upcoming windows (public page toggle off) while keeping active ones", () => {
+    const active = makeWindow({ name: "Active" });
+    const future = makeWindow({
+      id: "77777777-7777-7777-7777-777777777777",
+      name: "Future",
+      startsAt: new Date("2026-06-10T02:00:00Z"),
+      endsAt: new Date("2026-06-10T03:00:00Z"),
+    });
+    const result = listMaintenanceOccurrences([active, future], [WS_MONITOR], NOW, {
+      includeUpcoming: false,
+    });
+    expect(result.map((r) => r.name)).toEqual(["Active"]);
+  });
+
+  it("returns [] without monitors and applies limits deterministically", () => {
+    expect(listMaintenanceOccurrences([makeWindow()], [], NOW)).toEqual([]);
+    const windows = Array.from({ length: 4 }, (_, i) =>
+      makeWindow({
+        id: `00000000-0000-0000-0000-00000000100${i}`,
+        name: `W${i}`,
+        startsAt: new Date(`2026-06-${10 + i}T02:00:00Z`),
+        endsAt: new Date(`2026-06-${10 + i}T03:00:00Z`),
+      }),
+    );
+    const limited = listMaintenanceOccurrences(windows, [WS_MONITOR], NOW, { upcomingLimit: 2 });
+    expect(limited.map((r) => r.name)).toEqual(["W0", "W1"]);
   });
 });

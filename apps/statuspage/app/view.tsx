@@ -2,7 +2,12 @@ import { notFound } from "next/navigation";
 import type { CSSProperties, ReactNode } from "react";
 import { SubscribeForm } from "./subscribe-form";
 import "./status.css";
-import { groupStatusClass, layoutGroups } from "./groups";
+import {
+  deriveGroupStatus,
+  groupStatusClass,
+  groupStatusLabel,
+  layoutGroups,
+} from "./groups";
 import { isPrimaryHost as matchesPrimaryHost, normalizeHost } from "./host";
 import { forwardedClientHeaders } from "./server-ip";
 
@@ -36,6 +41,10 @@ export interface PublicMonitor {
   id: string;
   name: string;
   status: string;
+  /** Optional public display name override; blank/missing falls back to name. */
+  displayName?: string | null;
+  /** Optional short public description shown under the component name. */
+  description?: string | null;
   /** Component group this monitor renders under (null/absent = ungrouped). */
   groupId?: string | null;
   /** Position in the page's shared group/monitor ordering. */
@@ -45,6 +54,22 @@ export interface PublicMonitor {
   uptime24h: number | null;
   lastCheckedAt: string | null;
   recentChecks: PublicCheck[];
+}
+
+/** Public component name: trimmed override when set, otherwise monitor.name. */
+export function effectiveMonitorName(
+  monitor: Pick<PublicMonitor, "name" | "displayName">,
+): string {
+  const override = monitor.displayName?.trim();
+  return override ? override : monitor.name;
+}
+
+/** Public component description: trimmed override, null when empty. */
+export function effectiveMonitorDescription(
+  monitor: Pick<PublicMonitor, "description">,
+): string | null {
+  const description = monitor.description?.trim();
+  return description ? description : null;
 }
 
 /** Component group as served by the public endpoint (display order). */
@@ -175,7 +200,7 @@ export interface PublicPostmortem {
 
 function statusBadge(status: string, isInMaintenance?: boolean) {
   // scheduled silence wins over a failing status on the public page
-  if (isInMaintenance) {
+  if (isInMaintenance || status === "maintenance") {
     return <span className="sp-badge sp-maintenance">maintenance</span>;
   }
   const cls =
@@ -186,7 +211,7 @@ function statusBadge(status: string, isInMaintenance?: boolean) {
         : status === "down"
           ? "down"
           : "other";
-  return <span className={`sp-badge sp-${cls}`}>{status}</span>;
+  return <span className={`sp-badge sp-${cls}`}>{status || "unknown"}</span>;
 }
 
 /** Compact human duration: "2d 3h", "45m", "12s". */
@@ -283,18 +308,33 @@ export async function StatusPageView({
   basePath?: string;
 }) {
   const linkBase = basePath ?? `/${encodeURIComponent(page.slug)}`;
-  const isDown = (m: PublicMonitor) => m.status === "down" && !m.isInMaintenance;
-  const isDegraded = (m: PublicMonitor) => m.status === "degraded" && !m.isInMaintenance;
-  const anyDown = page.monitors.some(isDown);
-  const anyDegraded = page.monitors.some(isDegraded);
-  const anyMaintenance = page.monitors.some((m) => m.isInMaintenance);
-  const allOk = page.monitors.every((m) => m.status === "up");
+  const pageStatus = deriveGroupStatus(page.monitors);
+  const allOk = pageStatus === "operational";
+  const bannerClass =
+    pageStatus === "partial_outage" || pageStatus === "major_outage"
+      ? "sp-banner-down"
+      : pageStatus === "degraded"
+        ? "sp-banner-degraded"
+        : pageStatus === "maintenance"
+          ? "sp-banner-maintenance"
+          : "sp-banner-ok";
+  const bannerText =
+    pageStatus === "partial_outage" || pageStatus === "major_outage"
+      ? "Some systems are experiencing issues"
+      : pageStatus === "degraded"
+        ? "Some systems are experiencing degraded performance"
+        : pageStatus === "maintenance"
+          ? "Maintenance in progress — checks are running but no incidents will be raised"
+          : "All systems operational";
 
   // history monitors by id (page.monitors is the display order)
   const historyById = new Map((history?.monitors ?? []).map((m) => [m.id, m]));
   const historyMonitors = page.monitors
     .map((m) => historyById.get(m.id))
     .filter((m): m is HistoryMonitor => Boolean(m));
+  const displayNameByMonitorId = new Map(
+    page.monitors.map((m) => [m.id, effectiveMonitorName(m)]),
+  );
 
   // component groups (display order) + ungrouped monitors (page order)
   const layout = layoutGroups(page);
@@ -302,15 +342,17 @@ export async function StatusPageView({
   /** One monitor row — identical markup for grouped and ungrouped rows. */
   function monitorRow(m: PublicMonitor): ReactNode {
     const hist = historyById.get(m.id);
+    const description = effectiveMonitorDescription(m);
     return (
       <>
         <div className="sp-row-top">
-          <span className="sp-name">{m.name}</span>
+          <span className="sp-name">{effectiveMonitorName(m)}</span>
           {statusBadge(m.status, m.isInMaintenance)}
           <span className="sp-uptime">
             {m.uptime24h !== null ? `${m.uptime24h}% uptime (24h)` : "no data yet"}
           </span>
         </div>
+        {description ? <p className="sp-desc">{description}</p> : null}
         <div className="sp-bars">
           {m.recentChecks.length === 0 ? (
             <div className="sp-bar sp-none" />
@@ -390,24 +432,8 @@ export async function StatusPageView({
         <h1 className="sp-title">{page.name}</h1>
       </div>
 
-      <div
-        className={`sp-banner ${
-          anyDown
-            ? "sp-banner-down"
-            : anyDegraded
-              ? "sp-banner-degraded"
-              : anyMaintenance
-                ? "sp-banner-maintenance"
-                : "sp-banner-ok"
-        }`}
-      >
-        {anyDown
-          ? "Some systems are experiencing issues"
-          : anyDegraded
-            ? "Some systems are experiencing degraded performance"
-            : anyMaintenance
-              ? "Maintenance in progress — checks are running but no incidents will be raised"
-              : "All systems operational"}
+      <div className={`sp-banner ${bannerClass}`}>
+        {bannerText}
         {allOk && overall90d !== null ? (
           <span className="sp-banner-sub">90-day uptime {overall90d}%</span>
         ) : null}
@@ -422,10 +448,15 @@ export async function StatusPageView({
         <ul className="sp-list">
           {layout.items.map((item) =>
             item.type === "group" ? (
-              <li key={item.id} className="sp-group">
+              <li key={item.id} className="sp-group" data-status={item.status}>
                 <div className="sp-group-head">
                   <span className="sp-group-name">{item.name}</span>
-                  <span className={`sp-badge ${groupStatusClass(item.status)}`}>{item.status}</span>
+                  <span
+                    className={`sp-badge ${groupStatusClass(item.status)}`}
+                    data-status={item.status}
+                  >
+                    {groupStatusLabel(item.status)}
+                  </span>
                 </div>
                 <ul className="sp-group-list">
                   {item.monitors.map((m) => (
@@ -475,7 +506,9 @@ export async function StatusPageView({
               return (
                 <li key={inc.id} className="sp-incident">
                   <div className="sp-row-top">
-                    <span className="sp-name">{inc.monitorName}</span>
+                    <span className="sp-name">
+                      {displayNameByMonitorId.get(inc.monitorId) ?? inc.monitorName}
+                    </span>
                     {inc.kind === "performance" ? (
                       <span className="sp-badge sp-degraded">performance</span>
                     ) : null}
@@ -561,6 +594,12 @@ export async function StatusPageView({
       </section>
 
       <SubscribeForm slug={page.slug} />
+
+      <footer className="sp-footer">
+        <a href={`${linkBase}/feed.xml`}>RSS feed</a>
+        <span aria-hidden="true">·</span>
+        <a href={`${linkBase}/atom.xml`}>Atom feed</a>
+      </footer>
     </main>
   );
 }
@@ -617,19 +656,37 @@ export async function resolveHostToSlug(host: string | null): Promise<string | n
   return body.slug ?? null;
 }
 
+export type FeedFormat = "rss" | "atom";
+
 /**
- * Feed URL for <link rel="alternate"> discovery: absolute when
- * STATUSPAGE_PUBLIC_URL is configured, else relative (same origin).
+ * Feed URL for <link rel="alternate"> discovery and page footer links:
+ * absolute when STATUSPAGE_PUBLIC_URL is configured, else relative.
  */
-export function feedUrlFor(slug: string): string {
+export function feedUrlFor(slug: string, format: FeedFormat = "rss"): string {
   const base = process.env.STATUSPAGE_PUBLIC_URL?.replace(/\/+$/, "");
-  return base ? `${base}/${encodeURIComponent(slug)}/feed.xml` : `/${encodeURIComponent(slug)}/feed.xml`;
+  const file = format === "atom" ? "atom.xml" : "feed.xml";
+  return base
+    ? `${base}/${encodeURIComponent(slug)}/${file}`
+    : `/${encodeURIComponent(slug)}/${file}`;
 }
 
 /** Root feed URL (custom-domain hosts): absolute with base, else relative. */
-export function rootFeedUrl(): string {
+export function rootFeedUrl(format: FeedFormat = "rss"): string {
   const base = process.env.STATUSPAGE_PUBLIC_URL?.replace(/\/+$/, "");
-  return base ? `${base}/feed.xml` : "/feed.xml";
+  const file = format === "atom" ? "atom.xml" : "feed.xml";
+  return base ? `${base}/${file}` : `/${file}`;
+}
+
+async function fetchPublicFeed(slug: string, endpoint: "feed" | "atom"): Promise<string | null> {
+  const res = await fetch(
+    `${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/${endpoint}`,
+    {
+      cache: "no-store",
+      headers: await forwardedClientHeaders(),
+    },
+  );
+  if (!res.ok) return null;
+  return await res.text();
 }
 
 /**
@@ -637,12 +694,12 @@ export function rootFeedUrl(): string {
  * page/feed is unavailable (unknown slug or API down).
  */
 export async function fetchPublicFeedRss(slug: string): Promise<string | null> {
-  const res = await fetch(`${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/feed`, {
-    cache: "no-store",
-    headers: await forwardedClientHeaders(),
-  });
-  if (!res.ok) return null;
-  return await res.text();
+  return fetchPublicFeed(slug, "feed");
+}
+
+/** Proxies the API's Atom 1.0 feed for a status page. */
+export async function fetchPublicFeedAtom(slug: string): Promise<string | null> {
+  return fetchPublicFeed(slug, "atom");
 }
 
 /**

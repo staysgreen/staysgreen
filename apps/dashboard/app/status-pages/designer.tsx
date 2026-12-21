@@ -8,6 +8,7 @@ import {
   Check,
   ExternalLink,
   Monitor as MonitorIcon,
+  RotateCcw,
   Rss,
   Smartphone,
 } from "lucide-react";
@@ -16,6 +17,17 @@ import type { Monitor, StatusPage, StatusPageDomain, StatusPageGroup } from "@/l
 import type { PublicPage, PreviewMonitor, PreviewWindow } from "./preview";
 import SpPreview from "./preview";
 import { CreateDomain, DomainList } from "./domain-list";
+import {
+  MAX_DESCRIPTION,
+  MAX_DISPLAY_NAME,
+  emptyOverrideDraft,
+  hasOverride,
+  normalizeOverrideDraft,
+  toOverrideDraft,
+  validateOverrideDraft,
+  type MonitorOverrideDraft,
+  type ValidationErrors,
+} from "./helpers";
 import {
   Button,
   Checkbox,
@@ -97,6 +109,10 @@ export default function StatusPageDesigner({
   const [autoAnnounceMaintenance, setAutoAnnounceMaintenance] = useState(
     page?.autoAnnounceMaintenance ?? true,
   );
+  // monitorId → editable public display name / description override
+  const [overrides, setOverrides] = useState<Record<string, MonitorOverrideDraft>>(() =>
+    buildInitialOverrideDrafts(page, publicPage),
+  );
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
@@ -138,6 +154,7 @@ export default function StatusPageDesigner({
     announcement: page?.announcement ?? "",
     showUpcomingMaintenance: page?.showUpcomingMaintenance ?? false,
     autoAnnounceMaintenance: page?.autoAnnounceMaintenance ?? true,
+    overrides: buildInitialOverrideDrafts(page, publicPage),
     assignments: Object.fromEntries(
       (publicPage?.monitors ?? []).map((m) => [m.id, m.groupId ?? null]),
     ) as Record<string, string | null>,
@@ -151,6 +168,23 @@ export default function StatusPageDesigner({
   const orderChanged =
     order.length !== initial.current.order.length ||
     order.some((id, i) => id !== initial.current.order[i]);
+  const overridesChanged = [...new Set([...selected, ...Object.keys(initial.current.overrides)])].some(
+    (id) => {
+      if (!selected.includes(id)) return false;
+      const current = normalizeOverrideDraft(overrides[id] ?? emptyOverrideDraft());
+      const saved = normalizeOverrideDraft(initial.current.overrides[id] ?? emptyOverrideDraft());
+      return current.displayName !== saved.displayName || current.description !== saved.description;
+    },
+  );
+  const overrideErrors = useMemo(() => {
+    const errors: Record<string, ValidationErrors> = {};
+    for (const id of selected) {
+      const errs = validateOverrideDraft(overrides[id] ?? emptyOverrideDraft());
+      if (Object.keys(errs).length > 0) errors[id] = errs;
+    }
+    return errors;
+  }, [selected, overrides]);
+  const hasOverrideErrors = Object.keys(overrideErrors).length > 0;
   const dirty =
     name !== initial.current.name ||
     accentColor !== initial.current.accent ||
@@ -158,6 +192,7 @@ export default function StatusPageDesigner({
     announcement !== initial.current.announcement ||
     showUpcomingMaintenance !== initial.current.showUpcomingMaintenance ||
     autoAnnounceMaintenance !== initial.current.autoAnnounceMaintenance ||
+    overridesChanged ||
     assignmentsChanged ||
     orderChanged ||
     selected.length !== initial.current.selected.length ||
@@ -179,12 +214,18 @@ export default function StatusPageDesigner({
         const m = monitorsById.get(id);
         if (!m) return [];
         const pub = publicById.get(id);
+        const draft = overrides[id] ?? emptyOverrideDraft();
+        const displayName = draft.displayName.trim() || null;
+        const description = draft.description.trim() || null;
         if (pub) {
           return [
             {
               id: m.id,
               name: m.name,
+              displayName,
+              description,
               status: pub.status,
+              isInMaintenance: pub.isInMaintenance,
               groupId: assignments[id] ?? null,
               uptime:
                 pub.uptime24h !== null ? `${pub.uptime24h}% uptime (24h)` : null,
@@ -193,10 +234,20 @@ export default function StatusPageDesigner({
           ];
         }
         return [
-          { id: m.id, name: m.name, status: m.status, groupId: assignments[id] ?? null, uptime: null, checks: null },
+          {
+            id: m.id,
+            name: m.name,
+            displayName,
+            description,
+            status: m.status,
+            isInMaintenance: m.isInMaintenance,
+            groupId: assignments[id] ?? null,
+            uptime: null,
+            checks: null,
+          },
         ];
       }),
-    [selected, monitorsById, publicById, assignments],
+    [selected, monitorsById, publicById, assignments, overrides],
   );
 
   // upcoming windows for the preview: real data when the API has any,
@@ -240,6 +291,32 @@ export default function StatusPageDesigner({
         return next;
       });
     }
+  }
+
+  function setMonitorOverride(id: string, patch: Partial<MonitorOverrideDraft>) {
+    setOverrides((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] ?? emptyOverrideDraft()), ...patch },
+    }));
+  }
+
+  function resetMonitorOverride(id: string) {
+    setOverrides((prev) => ({ ...prev, [id]: emptyOverrideDraft() }));
+  }
+
+  /** API payload for the current selection: always sends every selected monitor (null clears). */
+  function overridePayload() {
+    return selected.map((monitorId) => ({
+      monitorId,
+      ...normalizeOverrideDraft(overrides[monitorId] ?? emptyOverrideDraft()),
+    }));
+  }
+
+  /** Snapshot for dirty detection after a successful save. */
+  function snapshotOverrides() {
+    return Object.fromEntries(
+      selected.map((id) => [id, toOverrideDraft(normalizeOverrideDraft(overrides[id] ?? emptyOverrideDraft()))]),
+    );
   }
 
   // ---- component groups (edit mode) ----
@@ -362,8 +439,13 @@ export default function StatusPageDesigner({
 
   // ---- actions ----
   async function save() {
+    if (hasOverrideErrors) {
+      toast.error("Fix the highlighted monitor override fields before saving.");
+      return;
+    }
     setBusy(true);
     try {
+      const overrideList = overridePayload();
       if (mode === "create") {
         const res = await fetch("/api/status-pages", {
           method: "POST",
@@ -380,14 +462,16 @@ export default function StatusPageDesigner({
           return;
         }
         const created = (await res.json()) as StatusPage;
-        // branding + announcement settings are PATCH-only on the API — apply
-        // right after create when anything is set
+        // Branding, announcement, auto-maintenance and overrides are PATCH-only
+        // on the API — apply right after create when anything is set.
+        const hasOverrides = overrideList.some((o) => o.displayName || o.description);
         if (
           accentColor ||
           backgroundColor ||
           announcement.trim() ||
           showUpcomingMaintenance ||
-          !autoAnnounceMaintenance
+          !autoAnnounceMaintenance ||
+          hasOverrides
         ) {
           await fetch(`/api/status-pages/${created.id}`, {
             method: "PATCH",
@@ -398,6 +482,7 @@ export default function StatusPageDesigner({
               announcement: announcement.trim() || null,
               showUpcomingMaintenance,
               autoAnnounceMaintenance,
+              ...(hasOverrides ? { monitorOverrides: overrideList } : {}),
             }),
           });
         }
@@ -417,6 +502,7 @@ export default function StatusPageDesigner({
             monitorId,
             groupId: assignments[monitorId] ?? null,
           })),
+          monitorOverrides: overrideList,
           // flattened display order: each group followed by its members
           order: flattenedOrder(order, selected, groups, assignments),
           accentColor: accentColor || null,
@@ -440,6 +526,7 @@ export default function StatusPageDesigner({
         announcement: updated.announcement ?? "",
         showUpcomingMaintenance: updated.showUpcomingMaintenance ?? false,
         autoAnnounceMaintenance: updated.autoAnnounceMaintenance ?? true,
+        overrides: snapshotOverrides(),
         assignments: Object.fromEntries(
           selected.map((monitorId) => [monitorId, assignments[monitorId] ?? null]),
         ) as Record<string, string | null>,
@@ -703,6 +790,126 @@ export default function StatusPageDesigner({
     </section>
   );
 
+  const overridesSection = (
+    <section>
+      <MicroLabel className="block">Monitor overrides</MicroLabel>
+      <p className="mt-2 text-[12.5px] text-muted-foreground">
+        Customize how each component appears on the public page. Leave a field empty to use
+        the monitor&apos;s own name and no description.
+      </p>
+      {selected.length === 0 ? (
+        <p
+          className="mt-3 rounded-lg border border-dashed border-border px-3 py-4 text-center text-[12.5px] text-muted-foreground"
+          data-testid="monitor-overrides-empty"
+        >
+          No monitors attached yet. Add monitors to set a public display name or description.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {selected.map((id) => {
+            const monitor = monitorsById.get(id);
+            if (!monitor) return null;
+            const draft = overrides[id] ?? emptyOverrideDraft();
+            const errors = overrideErrors[id] ?? {};
+            const custom = hasOverride(draft);
+            return (
+              <div
+                key={id}
+                className="rounded-lg border border-border px-3 py-3"
+                data-testid={`monitor-override-${id}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-[13px] font-medium">{monitor.name}</p>
+                    <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                      {custom ? "Custom public appearance" : "Using monitor defaults"}
+                    </p>
+                  </div>
+                  {custom ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => resetMonitorOverride(id)}
+                      disabled={busy}
+                      aria-label={`Reset overrides for ${monitor.name}`}
+                    >
+                      <RotateCcw className="size-3" />
+                      Reset
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="mt-3 space-y-2.5">
+                  <div>
+                    <Label htmlFor={`sp-override-name-${id}`} className="text-[12.5px]">
+                      Display name <span className="text-muted-foreground">(optional)</span>
+                    </Label>
+                    <Input
+                      id={`sp-override-name-${id}`}
+                      value={draft.displayName}
+                      onChange={(e) => setMonitorOverride(id, { displayName: e.target.value })}
+                      placeholder={monitor.name}
+                      aria-invalid={Boolean(errors.displayName)}
+                      aria-describedby={errors.displayName ? `sp-override-name-err-${id}` : undefined}
+                      className="mt-1.5 text-[13px]"
+                    />
+                    {errors.displayName ? (
+                      <p
+                        id={`sp-override-name-err-${id}`}
+                        className="mt-1 text-[11.5px] text-destructive"
+                        role="alert"
+                      >
+                        {errors.displayName}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Shown instead of &ldquo;{monitor.name}&rdquo;.{" "}
+                        <span className="font-mono">
+                          {draft.displayName.trim().length}/{MAX_DISPLAY_NAME}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <Label htmlFor={`sp-override-desc-${id}`} className="text-[12.5px]">
+                      Description <span className="text-muted-foreground">(optional)</span>
+                    </Label>
+                    <textarea
+                      id={`sp-override-desc-${id}`}
+                      value={draft.description}
+                      onChange={(e) => setMonitorOverride(id, { description: e.target.value })}
+                      rows={2}
+                      placeholder="e.g. Public website and checkout"
+                      aria-invalid={Boolean(errors.description)}
+                      aria-describedby={errors.description ? `sp-override-desc-err-${id}` : undefined}
+                      className="mt-1.5 w-full rounded-md border border-input bg-transparent px-3 py-2 text-[13px] shadow-xs outline-none transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50"
+                    />
+                    {errors.description ? (
+                      <p
+                        id={`sp-override-desc-err-${id}`}
+                        className="mt-1 text-[11.5px] text-destructive"
+                        role="alert"
+                      >
+                        {errors.description}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Short note shown under the component name.{" "}
+                        <span className="font-mono">
+                          {draft.description.trim().length}/{MAX_DESCRIPTION}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
   const domainsSection =
     mode === "edit" && page ? (
       <section>
@@ -789,11 +996,11 @@ export default function StatusPageDesigner({
                   }
                 }}
                 title={`${publicUrlBase}/${page?.slug}/feed.xml`}
-                aria-label="Copy feed URL"
+                aria-label="Copy RSS feed URL"
                 className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
               >
                 <Rss className="size-3" />
-                <span className="hidden sm:inline">Copy feed URL</span>
+                <span className="hidden sm:inline">Copy RSS URL</span>
               </button>
             </>
           ) : (
@@ -882,6 +1089,8 @@ export default function StatusPageDesigner({
             {brandingSection}
             <Separator />
             {announcementSection}
+            <Separator />
+            {overridesSection}
             {domainsSection ? (
               <>
                 <Separator />
@@ -909,7 +1118,11 @@ export default function StatusPageDesigner({
             <Button variant="ghost" size="sm" asChild>
               <Link href="/status-pages">Cancel</Link>
             </Button>
-            <Button size="sm" disabled={busy || !name.trim()} onClick={() => void save()}>
+            <Button
+              size="sm"
+              disabled={busy || !name.trim() || hasOverrideErrors}
+              onClick={() => void save()}
+            >
               {busy ? "Saving…" : mode === "create" ? "Create page" : "Save changes"}
             </Button>
           </span>
@@ -917,6 +1130,27 @@ export default function StatusPageDesigner({
       </aside>
     </div>
   );
+}
+
+/** Initial editable override drafts from the dashboard + public payloads. */
+function buildInitialOverrideDrafts(
+  page: StatusPage | undefined,
+  publicPage: PublicPage | null | undefined,
+): Record<string, MonitorOverrideDraft> {
+  const drafts: Record<string, MonitorOverrideDraft> = {};
+  for (const monitor of publicPage?.monitors ?? []) {
+    drafts[monitor.id] = toOverrideDraft({
+      displayName: monitor.displayName ?? null,
+      description: monitor.description ?? null,
+    });
+  }
+  for (const override of page?.monitorOverrides ?? []) {
+    drafts[override.monitorId] = toOverrideDraft(override);
+  }
+  for (const id of page?.monitorIds ?? []) {
+    if (!(id in drafts)) drafts[id] = emptyOverrideDraft();
+  }
+  return drafts;
 }
 
 /** Move `dragId` to the slot `overId` currently occupies (no-op when absent). */

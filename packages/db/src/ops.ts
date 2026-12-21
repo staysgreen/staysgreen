@@ -1130,6 +1130,8 @@ export interface DailyUptimeBucket {
 }
 
 export interface PublicIncidentUpdate {
+  /** Timeline entry id (optional for backwards compatibility with older payloads). */
+  id?: string;
   status: IncidentUpdateStatus;
   message: string;
   /** ISO (UTC), oldest→newest within the incident. */
@@ -1422,7 +1424,13 @@ export async function listPublicIncidents(
   const updatesByIncident = new Map<string, PublicIncidentUpdate[]>();
   for (const u of updates) {
     const list = updatesByIncident.get(u.incidentId) ?? [];
-    list.push({ status: u.status, message: u.message, createdAt: u.createdAt, authorName: u.authorName });
+    list.push({
+      id: u.id,
+      status: u.status,
+      message: u.message,
+      createdAt: u.createdAt,
+      authorName: u.authorName,
+    });
     updatesByIncident.set(u.incidentId, list);
   }
   return {
@@ -1455,7 +1463,11 @@ export async function setStatusPageMonitors(
 
 export async function listStatusPageMonitors(db: Db, statusPageId: string) {
   return db
-    .select({ monitor: monitors })
+    .select({
+      monitor: monitors,
+      displayName: statusPageMonitors.displayName,
+      description: statusPageMonitors.description,
+    })
     .from(statusPageMonitors)
     .innerJoin(monitors, eq(statusPageMonitors.monitorId, monitors.id))
     .where(eq(statusPageMonitors.statusPageId, statusPageId))

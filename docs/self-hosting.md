@@ -226,6 +226,35 @@ limiter bucket as login/register/OAuth. All 429 responses include
 Only DNS-verified domains are served. The API resolves custom hosts via
 `GET /v1/public/domains/:host`.
 
+### Status-page content, feeds and embeds
+
+The dashboard status-page designer includes **Monitor overrides** to set an
+optional public display name and short description per attached component.
+Blank fields fall back to the monitor's own name; overrides are used on the
+public page, incident history and syndication feeds. Component groups show an
+accessible aggregate status label (operational, degraded, partial outage,
+major outage or maintenance) derived from their member monitors.
+
+Every status page exposes both RSS 2.0 and Atom 1.0 feeds:
+
+| Location | RSS 2.0 | Atom 1.0 |
+|---|---|---|
+| Primary status host | `/{slug}/feed.xml` | `/{slug}/atom.xml` |
+| Custom domain | `/feed.xml` | `/atom.xml` |
+| API (JSON host) | `GET /v1/public/status-pages/:slug/feed` | `GET /v1/public/status-pages/:slug/atom` |
+
+Feeds contain the 30 most recent incidents with stable guids, incident
+timeline updates (both as entries and in the incident description), the page
+announcement and active/upcoming maintenance windows. Upcoming maintenance is
+included only when **Show upcoming maintenance** is enabled for the page;
+active maintenance is always included. Responses use the standard XML content
+types, `Cache-Control: public, max-age=60` and
+`Access-Control-Allow-Origin: *`, so feed readers and embedded widgets can
+fetch them without authentication. Set `STATUSPAGE_PUBLIC_URL` so feed
+self-links and guids resolve to absolute URLs; the page also advertises both
+feeds via `<link rel="alternate">` metadata and the dashboard's **Embed badge
+& feeds** dialog provides copy-ready RSS/Atom URLs.
+
 ## 5. E-mail (recommended)
 
 Without SMTP, everything still works except outbound e-mail: invites, weekly

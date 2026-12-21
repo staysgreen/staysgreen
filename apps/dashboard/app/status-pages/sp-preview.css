@@ -182,6 +182,12 @@
   border: 1px solid #f5d08a;
 }
 
+.sp-banner-maintenance {
+  background: #eef2ff;
+  color: #3b4fc0;
+  border: 1px solid #ccd6f6;
+}
+
 /* Announcement banner (distinct info style — teal, normal weight). */
 .sp-banner-info {
   background: #eefbfd;
@@ -238,6 +244,18 @@
 .sp-name {
   font-weight: 600;
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* optional per-page monitor description override */
+.sp-desc {
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #5b6473;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .sp-badge {
@@ -259,6 +277,14 @@
 
 .sp-badge.sp-other {
   background: #94a3b8;
+}
+
+.sp-badge.sp-maintenance {
+  background: #6478f0;
+}
+
+.sp-badge.sp-partial {
+  background: #b45309;
 }
 
 .sp-uptime {
