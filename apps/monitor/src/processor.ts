@@ -1,5 +1,8 @@
 import type pino from "pino";
 import {
+  AUTO_RESOLVE_PERFORMANCE_SUPERSEDED_MESSAGE,
+  AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
+  AUTO_RESOLVE_UPDATE_MESSAGE,
   insertUserEventsForWorkspace,
   listMonitorNotificationChannels,
   openIncident,
@@ -12,7 +15,7 @@ import {
   type Db,
   type Monitor,
 } from "@staysgreen/db";
-import { decideWithThreshold } from "./incident";
+import { decideWithThreshold, isSlowCheck } from "./incident";
 import { type EmailSender } from "./notify-email";
 import { notifySlack } from "./notify-slack";
 import { notifyDiscord } from "./notify-discord";
@@ -52,7 +55,12 @@ export interface ProcessDeps {
    * transition itself — retries of the same check in an already-open state
    * never re-send. Failures are warned, never thrown.
    */
-  subscriberNotifier?: ((monitor: Monitor, event: "opened" | "resolved", outcomeError: string | null) => Promise<void>) | null;
+  subscriberNotifier?: ((
+    monitor: Monitor,
+    event: "opened" | "resolved",
+    outcomeError: string | null,
+    kind?: "availability" | "performance",
+  ) => Promise<void>) | null;
   logger?: pino.Logger;
 }
 
@@ -83,8 +91,9 @@ export async function processCheck(
   const slack = deps.slackNotifier ?? notifySlack;
   const telegram = deps.telegramNotifier ?? null;
   const outcome = await execute(monitor);
+  const slow = isSlowCheck(outcome.ok, outcome.responseTimeMs, monitor.responseTimeThresholdMs);
 
-  await recordCheck(db, monitor.id, outcome);
+  await recordCheck(db, monitor.id, { ...outcome, slow });
 
   if (deps.maintenanceLookup && (await deps.maintenanceLookup(monitor))) {
     // scheduled silence: checks are recorded, but no state transitions happen
@@ -103,29 +112,69 @@ export async function processCheck(
   }
 
   const decision = decideWithThreshold(
-    { status: monitor.status, consecutiveFailures: monitor.consecutiveFailures },
+    {
+      status: monitor.status,
+      consecutiveFailures: monitor.consecutiveFailures,
+      consecutiveSlow: monitor.consecutiveSlow ?? 0,
+    },
     outcome.ok,
     monitor.failureThreshold,
+    outcome.responseTimeMs,
+    monitor.responseTimeThresholdMs,
+    monitor.responseTimeThresholdConsecutive,
   );
-  if (decision.status !== monitor.status || decision.consecutiveFailures !== monitor.consecutiveFailures) {
+  if (
+    decision.status !== monitor.status ||
+    decision.consecutiveFailures !== monitor.consecutiveFailures ||
+    decision.consecutiveSlow !== (monitor.consecutiveSlow ?? 0)
+  ) {
     await setMonitorCheckState(db, monitor.id, {
       status: decision.status,
       consecutiveFailures: decision.consecutiveFailures,
+      consecutiveSlow: decision.consecutiveSlow,
     });
   }
 
-  const action = decision.incident;
-  if (action === "open") {
-    await openIncident(db, monitor.id, outcome.error ?? null);
-  } else if (action === "close") {
-    await resolveOpenIncidents(db, monitor.id);
-  }
+  const link = deps.dashboardUrl ? `${deps.dashboardUrl}/monitors/${monitor.id}` : undefined;
+  const info = { id: monitor.id, name: monitor.name, target: monitor.target, type: monitor.type };
+  const performanceMessage =
+    `Response time ${outcome.responseTimeMs ?? "?"} ms exceeded the ` +
+    `${monitor.responseTimeThresholdMs ?? "configured"} ms threshold`;
 
-  if (action === "open" || action === "close") {
+  for (const directive of decision.incidents) {
+    const { action, kind } = directive;
     const event = action === "open" ? "opened" : "resolved";
-    const link = deps.dashboardUrl ? `${deps.dashboardUrl}/monitors/${monitor.id}` : undefined;
-    const info = { id: monitor.id, name: monitor.name, target: monitor.target, type: monitor.type };
-    const notifyOutcome = { responseTimeMs: outcome.responseTimeMs, error: outcome.error ?? null };
+    const perfSuperseded = kind === "performance" && action === "close" && decision.status === "down";
+    const incidentMessage =
+      kind === "performance" && action === "open"
+        ? performanceMessage
+        : kind === "availability" && action === "open"
+          ? (outcome.error ?? null)
+          : null;
+
+    if (action === "open") {
+      await openIncident(db, monitor.id, incidentMessage, kind);
+    } else {
+      await resolveOpenIncidents(db, monitor.id, {
+        kind,
+        message:
+          kind === "performance"
+            ? perfSuperseded
+              ? AUTO_RESOLVE_PERFORMANCE_SUPERSEDED_MESSAGE
+              : AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE
+            : AUTO_RESOLVE_UPDATE_MESSAGE,
+      });
+    }
+
+    // A performance incident superseded by an availability outage is resolved
+    // quietly; the availability-open directive in the same decision notifies
+    // channels with the actual DOWN condition.
+    if (perfSuperseded) continue;
+
+    const notifyOutcome =
+      kind === "performance"
+        ? { responseTimeMs: outcome.responseTimeMs, error: incidentMessage, kind: "performance" as const }
+        : { responseTimeMs: outcome.responseTimeMs, error: action === "open" ? (outcome.error ?? null) : null };
 
     // Each channel is independent (timeout + single retry internally) and
     // runs concurrently; a failure never breaks the check loop.
@@ -150,7 +199,10 @@ export async function processCheck(
     }
 
     if (monitor.notifyEmail && email) {
-      const sent = await email(monitor.notifyEmail, info, event, outcome.error ?? null);
+      const sent =
+        kind === "performance"
+          ? await email(monitor.notifyEmail, info, event, incidentMessage, kind)
+          : await email(monitor.notifyEmail, info, event, outcome.error ?? null);
       if (!sent) {
         deps.logger?.warn({ monitorId: monitor.id, to: monitor.notifyEmail }, "notification e-mail could not be sent");
       }
@@ -171,7 +223,11 @@ export async function processCheck(
     // notifier call per transition, never re-sent by retries.
     if (deps.subscriberNotifier) {
       try {
-        await deps.subscriberNotifier(monitor, event, outcome.error ?? null);
+        if (kind === "performance") {
+          await deps.subscriberNotifier(monitor, event, action === "open" ? incidentMessage : null, kind);
+        } else {
+          await deps.subscriberNotifier(monitor, event, action === "open" ? (outcome.error ?? null) : null);
+        }
       } catch (error) {
         deps.logger?.warn(
           { monitorId: monitor.id, event, error: error instanceof Error ? error.message : String(error) },
@@ -184,11 +240,19 @@ export async function processCheck(
     // nobody is excluded), capped at USER_EVENT_RECIPIENT_CAP by the op.
     // Fire-and-forget by the same contract as the channels above.
     try {
+      const title =
+        kind === "performance"
+          ? action === "open"
+            ? `${monitor.name} is degraded`
+            : `${monitor.name} is back to normal`
+          : action === "open"
+            ? `${monitor.name} is down`
+            : `${monitor.name} is back up`;
       await insertUserEventsForWorkspace(db, {
         workspaceId: monitor.workspaceId,
         type: action === "open" ? "incident.opened" : "incident.resolved",
-        title: action === "open" ? `${monitor.name} is down` : `${monitor.name} is back up`,
-        body: action === "open" ? (outcome.error ?? null) : null,
+        title,
+        body: action === "open" ? incidentMessage : null,
         link: `/monitors/${monitor.id}`,
       });
     } catch (err) {
@@ -286,7 +350,10 @@ export async function dispatchChannel(
     );
     return false;
   }
-  const sent = await deps.emailNotifier(channel.emailTo, info, event, outcome.error);
+  const sent =
+    outcome.kind === "performance"
+      ? await deps.emailNotifier(channel.emailTo, info, event, outcome.error, outcome.kind)
+      : await deps.emailNotifier(channel.emailTo, info, event, outcome.error);
   if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "email channel notification could not be delivered");
   return sent;
 }

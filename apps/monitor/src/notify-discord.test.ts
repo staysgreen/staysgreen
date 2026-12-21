@@ -37,6 +37,25 @@ describe("incidentDiscordPayload", () => {
     const embed = (payload.embeds as Array<{ url?: string }>)[0]!;
     expect(embed.url).toBeUndefined();
   });
+
+  it("renders performance incidents with amber and DEGRADED wording", () => {
+    const payload = incidentDiscordPayload(monitor, "opened", {
+      responseTimeMs: 1200,
+      error: "slow",
+      kind: "performance",
+    });
+    const embed = (payload.embeds as Array<{ title: string; color: number }>)[0]!;
+    expect(embed.title).toContain("DEGRADED");
+    expect(embed.color).toBe(0xd97706);
+    expect(JSON.stringify(payload)).toContain("1200 ms");
+
+    const resolved = incidentDiscordPayload(monitor, "resolved", {
+      responseTimeMs: 90,
+      error: null,
+      kind: "performance",
+    });
+    expect(resolved.content).toContain("back to normal");
+  });
 });
 
 describe("testDiscordPayload", () => {

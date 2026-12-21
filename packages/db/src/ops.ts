@@ -18,6 +18,12 @@ import type { IncidentUpdate, Monitor, NewCheck } from "./schema";
 export interface CheckOutcome {
   ok: boolean;
   responseTimeMs: number | null;
+  /**
+   * True when the check succeeded but exceeded the monitor's configured
+   * response-time threshold. Slow checks remain availability-OK; persisted on
+   * the check row for UI clarity and the degraded state machine.
+   */
+  slow?: boolean;
   error?: string | null;
   /**
    * Warning/info message for successful checks (e.g. "certificate expires in
@@ -239,6 +245,10 @@ export async function claimDueMonitors(db: Db, limit = 50): Promise<Monitor[]> {
     status: r.status as Monitor["status"],
     failureThreshold: Number(r.failure_threshold ?? 1),
     consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    responseTimeThresholdMs:
+      r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
+    responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
+    consecutiveSlow: Number(r.consecutive_slow ?? 0),
     notifyEmail: (r.notify_email as string | null) ?? null,
     slackWebhookUrl: (r.slack_webhook_url as string | null) ?? null,
     telegramChatId: (r.telegram_chat_id as string | null) ?? null,
@@ -324,6 +334,10 @@ export async function claimLatePushMonitors(db: Db, limit = 50): Promise<Monitor
     status: r.status as Monitor["status"],
     failureThreshold: Number(r.failure_threshold ?? 1),
     consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    responseTimeThresholdMs:
+      r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
+    responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
+    consecutiveSlow: Number(r.consecutive_slow ?? 0),
     notifyEmail: (r.notify_email as string | null) ?? null,
     slackWebhookUrl: (r.slack_webhook_url as string | null) ?? null,
     telegramChatId: (r.telegram_chat_id as string | null) ?? null,
@@ -367,6 +381,7 @@ export async function recordCheck(db: Db, monitorId: string, outcome: CheckOutco
     monitorId,
     ok: outcome.ok,
     responseTimeMs: outcome.responseTimeMs,
+    slow: outcome.slow ?? false,
     message: outcome.message ?? null,
   };
   await db.insert(checks).values(row);
@@ -409,13 +424,19 @@ export async function setMonitorCheckState(
   patch: {
     status: (typeof monitors.$inferSelect)["status"];
     consecutiveFailures: number;
+    consecutiveSlow?: number;
   },
 ): Promise<void> {
   await db.update(monitors).set(patch).where(eq(monitors.id, monitorId));
 }
 
-export async function openIncident(db: Db, monitorId: string, message: string | null): Promise<void> {
-  await db.insert(incidents).values({ monitorId, message });
+export async function openIncident(
+  db: Db,
+  monitorId: string,
+  message: string | null,
+  kind: (typeof incidents.$inferSelect)["kind"] = "availability",
+): Promise<void> {
+  await db.insert(incidents).values({ monitorId, kind, message });
 }
 
 /**
@@ -425,6 +446,21 @@ export async function openIncident(db: Db, monitorId: string, message: string | 
  */
 export const AUTO_RESOLVE_UPDATE_MESSAGE =
   "The monitor is up again — incident resolved automatically by the monitoring system.";
+
+/** Synthetic update when a performance (degraded) incident recovers to normal. */
+export const AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE =
+  "Response times are back to normal — incident resolved automatically by the monitoring system.";
+
+/** Synthetic update when a performance incident is resolved because the monitor went down. */
+export const AUTO_RESOLVE_PERFORMANCE_SUPERSEDED_MESSAGE =
+  "The monitor is now down — performance incident resolved automatically by the monitoring system.";
+
+export interface ResolveOpenIncidentsOptions {
+  /** Only resolve open incidents of this kind (default: all kinds). */
+  kind?: (typeof incidents.$inferSelect)["kind"];
+  /** Synthetic timeline update appended when a timeline exists (default AUTO_RESOLVE_UPDATE_MESSAGE). */
+  message?: string;
+}
 
 /**
  * Resolves every open incident of a monitor. Only resolvedAt is set on
@@ -437,11 +473,17 @@ export const AUTO_RESOLVE_UPDATE_MESSAGE =
  * null) unless its latest update is already an operator-posted "resolved".
  * Incidents without updates don't get noise added.
  */
-export async function resolveOpenIncidents(db: Db, monitorId: string): Promise<void> {
+export async function resolveOpenIncidents(
+  db: Db,
+  monitorId: string,
+  options: ResolveOpenIncidentsOptions = {},
+): Promise<void> {
+  const conditions = [eq(incidents.monitorId, monitorId), isNull(incidents.resolvedAt)];
+  if (options.kind) conditions.push(eq(incidents.kind, options.kind));
   const open = await db
     .select({ id: incidents.id })
     .from(incidents)
-    .where(and(eq(incidents.monitorId, monitorId), isNull(incidents.resolvedAt)));
+    .where(and(...conditions));
 
   for (const incident of open) {
     const last = await db
@@ -456,14 +498,14 @@ export async function resolveOpenIncidents(db: Db, monitorId: string): Promise<v
       incidentId: incident.id,
       userId: null,
       status: "resolved",
-      message: AUTO_RESOLVE_UPDATE_MESSAGE,
+      message: options.message ?? AUTO_RESOLVE_UPDATE_MESSAGE,
     });
   }
 
   await db
     .update(incidents)
     .set({ resolvedAt: new Date() })
-    .where(and(eq(incidents.monitorId, monitorId), isNull(incidents.resolvedAt)));
+    .where(and(...conditions));
 }
 
 // ---- incident timeline updates ----
@@ -615,6 +657,7 @@ export interface PublicIncident {
   id: string;
   monitorId: string;
   monitorName: string;
+  kind: (typeof incidents.$inferSelect)["kind"];
   message: string | null;
   /** ISO (UTC). */
   startedAt: string;
@@ -736,6 +779,7 @@ export async function listPublicIncidents(
       id: incidents.id,
       monitorId: incidents.monitorId,
       monitorName: monitors.name,
+      kind: incidents.kind,
       message: incidents.message,
       startedAt: incidents.startedAt,
       resolvedAt: incidents.resolvedAt,
@@ -768,6 +812,7 @@ export async function listPublicIncidents(
       id: r.id,
       monitorId: r.monitorId,
       monitorName: r.monitorName,
+      kind: r.kind,
       message: r.message,
       startedAt: r.startedAt.toISOString(),
       resolvedAt: r.resolvedAt?.toISOString() ?? null,
@@ -814,7 +859,7 @@ export interface PublicMonitorStatus {
   isInMaintenance: boolean;
   uptime24h: number | null;
   lastCheckedAt: string | null;
-  recentChecks: { ok: boolean; checkedAt: string }[];
+  recentChecks: { ok: boolean; slow: boolean; checkedAt: string }[];
 }
 
 /** Public status for one monitor: 24h uptime % + last 30 checks for the bar strip. */
@@ -945,7 +990,7 @@ export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise
   const maintenance = await isMonitorInMaintenance(db, { id: monitor.id, workspaceId: monitor.workspaceId });
 
   const recent = await db
-    .select({ ok: checks.ok, checkedAt: checks.checkedAt })
+    .select({ ok: checks.ok, slow: checks.slow, checkedAt: checks.checkedAt })
     .from(checks)
     .where(eq(checks.monitorId, monitorId))
     .orderBy(desc(checks.checkedAt))
@@ -983,7 +1028,7 @@ export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise
     isInMaintenance: maintenance,
     uptime24h: total > 0 ? Math.round((okCount / total) * 100) : null,
     lastCheckedAt: recent[0]?.checkedAt?.toISOString() ?? null,
-    recentChecks: recent.map((r) => ({ ok: r.ok, checkedAt: r.checkedAt.toISOString() })),
+    recentChecks: recent.map((r) => ({ ok: r.ok, slow: r.slow ?? false, checkedAt: r.checkedAt.toISOString() })),
   };
 }
 

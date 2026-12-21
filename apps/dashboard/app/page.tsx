@@ -35,6 +35,7 @@ async function MonitorsContent() {
   const canWrite = me?.role !== "viewer";
 
   const up = monitors.filter((m) => m.status === "up").length;
+  const degraded = monitors.filter((m) => m.status === "degraded").length;
   const down = monitors.filter((m) => m.status === "down").length;
   const paused = monitors.filter((m) => m.status === "paused").length;
 
@@ -50,6 +51,12 @@ async function MonitorsContent() {
               <>
                 {" "}
                 · <span className="text-up-text">{up} up</span>
+                {degraded > 0 && (
+                  <>
+                    {" "}
+                    · <span className="text-degraded-text">{degraded} degraded</span>
+                  </>
+                )}
                 {down > 0 && (
                   <>
                     {" "}

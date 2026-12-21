@@ -31,6 +31,11 @@ export interface MonitorInfo {
 export interface NotifyOutcome {
   responseTimeMs: number | null;
   error: string | null;
+  /**
+   * Incident kind; omitted for availability incidents (backwards-compatible
+   * payloads). "performance" is set for degraded/response-time incidents.
+   */
+  kind?: "availability" | "performance";
 }
 
 /** Default retry delay between the first failed attempt and the retry. */

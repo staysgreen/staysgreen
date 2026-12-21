@@ -374,6 +374,8 @@ export function createRepositories(db: Database["db"]) {
           intervalSeconds: body.intervalSeconds,
           timeoutSeconds: body.timeoutSeconds,
           failureThreshold: body.failureThreshold,
+          responseTimeThresholdMs: body.responseTimeThresholdMs ?? null,
+          responseTimeThresholdConsecutive: body.responseTimeThresholdConsecutive ?? 3,
           notifyEmail: body.notifyEmail ?? null,
           slackWebhookUrl: body.slackWebhookUrl ?? null,
           telegramChatId: body.telegramChatId ?? null,

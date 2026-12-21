@@ -76,6 +76,51 @@ describe("createMonitorSchema", () => {
     ).toBe(false);
   });
 
+  it("defaults response-time degradation fields (disabled, 3 consecutive)", () => {
+    const parsed = createMonitorSchema.parse({ name: "x", type: "http", target: "https://a.b" });
+    expect(parsed.responseTimeThresholdMs).toBeUndefined();
+    expect(parsed.responseTimeThresholdConsecutive).toBe(3);
+  });
+
+  it("bounds responseTimeThresholdMs to 50..60000 and allows null (disabled)", () => {
+    const base = { name: "x", type: "http", target: "https://a.b" };
+    expect(createMonitorSchema.parse({ ...base, responseTimeThresholdMs: 50 }).responseTimeThresholdMs).toBe(50);
+    expect(createMonitorSchema.parse({ ...base, responseTimeThresholdMs: 60000 }).responseTimeThresholdMs).toBe(60000);
+    expect(createMonitorSchema.parse({ ...base, responseTimeThresholdMs: null }).responseTimeThresholdMs).toBeNull();
+    for (const bad of [0, 49, 60001, -5, 100.5, "500"]) {
+      expect(createMonitorSchema.safeParse({ ...base, responseTimeThresholdMs: bad }).success, String(bad)).toBe(false);
+    }
+  });
+
+  it("bounds responseTimeThresholdConsecutive to 1..10", () => {
+    const base = { name: "x", type: "http", target: "https://a.b" };
+    expect(createMonitorSchema.parse({ ...base, responseTimeThresholdConsecutive: 1 }).responseTimeThresholdConsecutive).toBe(1);
+    expect(createMonitorSchema.parse({ ...base, responseTimeThresholdConsecutive: 10 }).responseTimeThresholdConsecutive).toBe(10);
+    for (const bad of [0, 11, -1, 2.5, "3"]) {
+      expect(createMonitorSchema.safeParse({ ...base, responseTimeThresholdConsecutive: bad }).success, String(bad)).toBe(false);
+    }
+  });
+
+  it("accepts response-time settings on any monitor type (checks without responseTimeMs ignore them)", () => {
+    expect(
+      createMonitorSchema.safeParse({
+        name: "cron",
+        type: "push",
+        responseTimeThresholdMs: 500,
+        responseTimeThresholdConsecutive: 2,
+      }).success,
+    ).toBe(true);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "db",
+        type: "tcp",
+        target: "db.internal",
+        port: 5432,
+        responseTimeThresholdMs: 200,
+      }).success,
+    ).toBe(true);
+  });
+
   it("accepts an ssl monitor with a hostname and no port", () => {
     const parsed = createMonitorSchema.parse({
       name: "cert",
@@ -251,6 +296,22 @@ describe("updateMonitorSchema", () => {
   it("bounds failureThreshold to 1..10", () => {
     expect(updateMonitorSchema.safeParse({ failureThreshold: 0 }).success).toBe(false);
     expect(updateMonitorSchema.safeParse({ failureThreshold: 11 }).success).toBe(false);
+  });
+
+  it("accepts and bounds response-time degradation patches", () => {
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdMs: 1500 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdMs: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdMs: 49 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdMs: 60001 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdConsecutive: 1 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdConsecutive: 10 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdConsecutive: 0 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ responseTimeThresholdConsecutive: 11 }).success).toBe(false);
+  });
+
+  it("accepts degraded in status patches", () => {
+    expect(updateMonitorSchema.safeParse({ status: "degraded" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ status: "bogus" }).success).toBe(false);
   });
 
   it("accepts keyword field patches (nullable)", () => {

@@ -31,6 +31,9 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     status: "up",
     failureThreshold: 1,
     consecutiveFailures: 0,
+    responseTimeThresholdMs: null,
+    responseTimeThresholdConsecutive: 3,
+    consecutiveSlow: 0,
     notifyEmail: null,
     slackWebhookUrl: null,
     telegramChatId: null,
@@ -93,7 +96,7 @@ describe("processCheck — threshold 1 (legacy behavior)", () => {
     const { db, set, insert } = makeDb();
     await processCheck({ db }, makeMonitor({ status: "up" }), async () => fail());
 
-    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
   });
 
@@ -273,7 +276,7 @@ describe("processCheck — consecutive failure threshold", () => {
     );
 
     expect(outcome.ok).toBe(false);
-    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 1 });
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 1, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(1); // check row only — no incident row
     expect(slackNotifier).not.toHaveBeenCalled();
   });
@@ -291,7 +294,7 @@ describe("processCheck — consecutive failure threshold", () => {
       async () => fail("timeout"),
     );
 
-    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 3 });
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 3, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
     expect(slackNotifier).toHaveBeenCalledTimes(1);
     expect(slackNotifier.mock.calls[0]![2]).toBe("opened");
@@ -307,7 +310,7 @@ describe("processCheck — consecutive failure threshold", () => {
       failingMonitor({ status: "up", consecutiveFailures: 0, notifyEmail: "ops@example.com" }),
       async () => fail(),
     );
-    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 1 });
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 1, consecutiveSlow: 0 });
 
     // ...then succeed: counter resets, nothing opened, nothing notified
     await processCheck(
@@ -316,7 +319,7 @@ describe("processCheck — consecutive failure threshold", () => {
       async () => ok,
     );
 
-    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(2); // two check rows, zero incident rows
     expect(emailNotifier).not.toHaveBeenCalled();
   });
@@ -334,7 +337,7 @@ describe("processCheck — consecutive failure threshold", () => {
       async () => fail(),
     );
 
-    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 4 });
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 4, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(1); // check row only
     expect(slackNotifier).not.toHaveBeenCalled();
   });
@@ -343,11 +346,11 @@ describe("processCheck — consecutive failure threshold", () => {
     const { db, set, insert } = makeDb();
     await processCheck(
       { db },
-      failingMonitor({ status: "down", consecutiveFailures: 5 }),
+      failingMonitor({ status: "down", consecutiveFailures: 5, consecutiveSlow: 0 }),
       async () => ok,
     );
 
-    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(1); // check row only
   });
 
@@ -360,7 +363,7 @@ describe("processCheck — consecutive failure threshold", () => {
       async () => fail(),
     );
 
-    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 2 });
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 2, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(2);
   });
 });
@@ -808,7 +811,7 @@ describe("processCheck — push (heartbeat) expiry", () => {
 
     // first overdue evaluation: down + incident + notification
     await processCheck({ db, slackNotifier }, monitor, async () => late(180, 120));
-    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1 });
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
     expect(slackNotifier).toHaveBeenCalledTimes(1);
 
@@ -833,7 +836,7 @@ describe("processCheck — push (heartbeat) expiry", () => {
       async () => late(300, 120),
     );
 
-    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 2 }); // still up below threshold
+    expect(set).toHaveBeenLastCalledWith({ status: "up", consecutiveFailures: 2, consecutiveSlow: 0 }); // still up below threshold
     expect(insert).toHaveBeenCalledTimes(2); // check rows only
 
     await processCheck(
@@ -841,7 +844,7 @@ describe("processCheck — push (heartbeat) expiry", () => {
       makeMonitor({ ...monitor, consecutiveFailures: 2 }),
       async () => late(420, 120),
     );
-    expect(set).toHaveBeenLastCalledWith({ status: "down", consecutiveFailures: 3 });
+    expect(set).toHaveBeenLastCalledWith({ status: "down", consecutiveFailures: 3, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(4); // 3 check rows + incident row
   });
 
@@ -860,7 +863,7 @@ describe("processCheck — push (heartbeat) expiry", () => {
     // the ping endpoint only records; the worker's recovery claim evaluates ok
     await processCheck({ db, slackNotifier, emailNotifier }, monitor, async () => fresh);
 
-    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
     expect(insert).toHaveBeenCalledTimes(1); // ok check row only — no new incident
     expect(slackNotifier).toHaveBeenCalledTimes(1);
     expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
@@ -873,7 +876,7 @@ describe("processCheck — push (heartbeat) expiry", () => {
 
     await processCheck({ db }, monitor, async () => fresh);
 
-    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0 });
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
   });
 });
 
@@ -980,5 +983,192 @@ describe("dispatchChannel — webhook and discord channel types", () => {
     expect(slackNotifier).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("processCheck — response-time degraded state", () => {
+  const success = (responseTimeMs: number) => async () => ({ ok: true, responseTimeMs, error: null });
+  const degradedMonitor = (overrides: Partial<Monitor> = {}) =>
+    makeMonitor({
+      status: "up",
+      responseTimeThresholdMs: 500,
+      responseTimeThresholdConsecutive: 3,
+      consecutiveSlow: 0,
+      slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      ...overrides,
+    });
+
+  it("records slow checks as availability-OK with slow=true", async () => {
+    const { db, set, insert, values } = makeDb();
+    await processCheck(
+      { db },
+      degradedMonitor({ consecutiveSlow: 1 }),
+      success(900),
+    );
+
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: true, responseTimeMs: 900, slow: true }),
+    );
+    expect(set).toHaveBeenCalledWith({
+      status: "up",
+      consecutiveFailures: 0,
+      consecutiveSlow: 2,
+    });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only — still up below threshold
+  });
+
+  it("flips up → degraded on the Nth consecutive slow check and opens one performance incident", async () => {
+    const { db, set, insert, values } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+    const monitor = degradedMonitor({ consecutiveSlow: 2 });
+
+    await processCheck(
+      { db, slackNotifier, subscriberNotifier },
+      monitor,
+      success(900),
+    );
+
+    expect(set).toHaveBeenCalledWith({
+      status: "degraded",
+      consecutiveFailures: 0,
+      consecutiveSlow: 3,
+    });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + performance incident row
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "performance" }),
+    );
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("900 ms exceeded the 500 ms threshold"),
+      }),
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![2]).toBe("opened");
+    expect(slackNotifier.mock.calls[0]![3]).toMatchObject({
+      responseTimeMs: 900,
+      kind: "performance",
+    });
+    expect(subscriberNotifier).toHaveBeenCalledWith(
+      monitor,
+      "opened",
+      expect.stringContaining("900 ms exceeded the 500 ms threshold"),
+      "performance",
+    );
+  });
+
+  it("does not open duplicate performance incidents on further slow checks", async () => {
+    const { db, set, insert } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, slackNotifier },
+      degradedMonitor({ status: "degraded", consecutiveSlow: 3 }),
+      success(1200),
+    );
+
+    expect(set).toHaveBeenCalledWith({
+      status: "degraded",
+      consecutiveFailures: 0,
+      consecutiveSlow: 4,
+    });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only
+    expect(slackNotifier).not.toHaveBeenCalled();
+  });
+
+  it("flips degraded → up on a fast success, resolves the performance incident and notifies recovery", async () => {
+    const { db, set, insert } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+
+    await processCheck(
+      { db, slackNotifier, subscriberNotifier },
+      degradedMonitor({ status: "degraded", consecutiveSlow: 3 }),
+      success(100),
+    );
+
+    expect(set).toHaveBeenCalledWith({
+      status: "up",
+      consecutiveFailures: 0,
+      consecutiveSlow: 0,
+    });
+    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date) });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only — resolution updates, no new incident
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
+    expect(slackNotifier.mock.calls[0]![3]).toMatchObject({
+      responseTimeMs: 100,
+      kind: "performance",
+    });
+    expect(subscriberNotifier).toHaveBeenCalledWith(
+      expect.objectContaining({ id: monitorId() }),
+      "resolved",
+      null,
+      "performance",
+    );
+  });
+
+  it("escalates degraded → down: resolves performance, opens availability and notifies only the outage", async () => {
+    const { db, set, insert, values } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const monitor = degradedMonitor({
+      status: "degraded",
+      failureThreshold: 2,
+      consecutiveFailures: 1,
+      consecutiveSlow: 3,
+    });
+
+    await processCheck({ db, slackNotifier }, monitor, async () => fail("HTTP 500"));
+
+    expect(set).toHaveBeenCalledWith({
+      status: "down",
+      consecutiveFailures: 2,
+      consecutiveSlow: 0,
+    });
+    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date) });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + availability incident row
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "availability", message: "HTTP 500" }),
+    );
+    expect(values).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "performance" }));
+    expect(slackNotifier).toHaveBeenCalledTimes(1); // no misleading "back to normal" notice
+    expect(slackNotifier.mock.calls[0]![2]).toBe("opened");
+    expect(slackNotifier.mock.calls[0]![3]).toEqual({ responseTimeMs: null, error: "HTTP 500" });
+  });
+
+  it("keeps degraded and resets the slow streak for failures below the failure threshold", async () => {
+    const { db, set, insert } = makeDb();
+    await processCheck(
+      { db },
+      degradedMonitor({
+        status: "degraded",
+        failureThreshold: 3,
+        consecutiveFailures: 0,
+        consecutiveSlow: 3,
+      }),
+      async () => fail("HTTP 502"),
+    );
+
+    expect(set).toHaveBeenCalledWith({
+      status: "degraded",
+      consecutiveFailures: 1,
+      consecutiveSlow: 0,
+    });
+    expect(insert).toHaveBeenCalledTimes(1); // check row only
+  });
+
+  it("ignores the response-time threshold when the check reports no response time", async () => {
+    const { db, set, insert } = makeDb();
+    await processCheck(
+      { db },
+      degradedMonitor({ type: "push", target: "push", consecutiveSlow: 2 }),
+      async () => ({ ok: true, responseTimeMs: null, error: null }),
+    );
+    // the stale slow streak resets, but the monitor never becomes degraded
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+});
+
+function monitorId(): string {
+  return "11111111-1111-1111-1111-111111111111";
+}
 // The in-app fan-out op is imported directly from @staysgreen/db; spy on
 // it so tests can assert the event payload instead of raw SQL.

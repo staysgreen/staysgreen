@@ -43,6 +43,8 @@
   /* Semantic status — used only for meaning */
   --status-up: #30a46c;
   --status-up-text: #218358;
+  --status-degraded: #ca8a04;
+  --status-degraded-text: #854d0e;
   --status-down: #e5484d;
   --status-down-text: #ce2c31;
   --status-paused: #999999;
@@ -102,6 +104,8 @@
 
   --status-up: #3cb179;
   --status-up-text: #4cc38a;
+  --status-degraded: #eab308;
+  --status-degraded-text: #facc15;
   --status-down: #e5484d;
   --status-down-text: #ec5d5e;
   --status-paused: #666666;
@@ -191,6 +195,8 @@
   /* semantic status */
   --color-up: var(--status-up);
   --color-up-text: var(--status-up-text);
+  --color-degraded: var(--status-degraded);
+  --color-degraded-text: var(--status-degraded-text);
   --color-down: var(--status-down);
   --color-down-text: var(--status-down-text);
   --color-paused: var(--status-paused);

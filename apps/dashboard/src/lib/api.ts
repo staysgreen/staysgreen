@@ -14,7 +14,13 @@ export interface Monitor {
   failureThreshold: number;
   /** Consecutive failed checks so far (reset by any successful check). */
   consecutiveFailures: number;
-  status: "up" | "down" | "paused" | "pending";
+  /** Response time (ms) above which a successful check counts as slow; null = disabled. */
+  responseTimeThresholdMs: number | null;
+  /** Consecutive slow checks required before the monitor flips to "degraded" (1–10). */
+  responseTimeThresholdConsecutive: number;
+  /** Consecutive slow-but-successful checks so far (persisted by the worker). */
+  consecutiveSlow: number;
+  status: "up" | "degraded" | "down" | "paused" | "pending";
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
   /** Legacy flat fields still supported during the channels transition. */
@@ -86,12 +92,16 @@ export interface Check {
   id: string;
   ok: boolean;
   responseTimeMs: number | null;
+  /** True when the check succeeded but exceeded the monitor's slow threshold. */
+  slow?: boolean;
   message: string | null;
   checkedAt: string;
 }
 
 export interface Incident {
   id: string;
+  /** "performance" = degraded response-time incident; "availability" = down. */
+  kind?: "availability" | "performance";
   message: string | null;
   startedAt: string;
   resolvedAt: string | null;

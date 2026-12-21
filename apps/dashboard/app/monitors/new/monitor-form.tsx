@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   Button,
   Checkbox,
@@ -45,6 +46,12 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   );
   const [failureThreshold, setFailureThreshold] = useState(
     monitor?.failureThreshold?.toString() ?? "1",
+  );
+  const [responseTimeThresholdMs, setResponseTimeThresholdMs] = useState(
+    monitor?.responseTimeThresholdMs?.toString() ?? "",
+  );
+  const [responseTimeThresholdConsecutive, setResponseTimeThresholdConsecutive] = useState(
+    monitor?.responseTimeThresholdConsecutive?.toString() ?? "3",
   );
   const [notifyEmail, setNotifyEmail] = useState(monitor?.notifyEmail ?? "");
   const [keyword, setKeyword] = useState(monitor?.keyword ?? "");
@@ -129,6 +136,16 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     e.preventDefault();
     setBusy(true);
 
+    const parsedThresholdMs = Number(responseTimeThresholdMs);
+    const responseTimeThresholdMsValue =
+      responseTimeThresholdMs.trim() !== "" && Number.isFinite(parsedThresholdMs)
+        ? Math.min(60_000, Math.max(50, Math.round(parsedThresholdMs)))
+        : null;
+    const responseTimeThresholdConsecutiveValue = Math.min(
+      10,
+      Math.max(1, Math.round(Number(responseTimeThresholdConsecutive) || 3)),
+    );
+
     const payload: Record<string, unknown> = editing
       ? {
           name,
@@ -143,6 +160,8 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           intervalSeconds: Number(interval),
           timeoutSeconds: Number(timeout_),
           failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
+          responseTimeThresholdMs: responseTimeThresholdMsValue,
+          responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveValue,
           // channel selection: present = replace (empty array clears)
           notificationChannelIds: channelIds,
           // legacy per-monitor fields: only sent when their input is rendered
@@ -185,6 +204,8 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           intervalSeconds: Number(interval),
           timeoutSeconds: Number(timeout_),
           failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
+          responseTimeThresholdMs: responseTimeThresholdMsValue,
+          responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveValue,
           notificationChannelIds: channelIds,
           keyword: type === "http" && keyword ? keyword : null,
           ...(type === "http" && keyword ? { invertKeyword } : {}),
@@ -433,15 +454,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-4">
           <button
             type="button"
-            className="flex items-center gap-1.5 text-sm font-medium text-neutral-300 hover:text-white"
+            className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen(!advancedOpen)}
           >
-            <span className="inline-block w-3 text-center">{advancedOpen ? "▾" : "▸"}</span>
+            <span className="inline-flex size-3.5 items-center justify-center" aria-hidden="true">
+              {advancedOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+            </span>
             Advanced HTTP options
           </button>
           {advancedOpen && (
-            <div className="mt-3 space-y-3 rounded-md border border-neutral-800 p-3">
+            <div className="mt-3 space-y-3 rounded-md border border-border p-3">
               <div>
                 <Label htmlFor="m-http-method">Method</Label>
                 <Select value={httpMethod} onValueChange={setHttpMethod}>
@@ -526,10 +549,10 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                   value={httpBody}
                   maxLength={8192}
                   disabled={httpMethod === "GET" || httpMethod === "HEAD"}
-                  className="mt-1.5 w-full rounded-md border border-neutral-800 bg-transparent p-2 font-mono text-[13px] text-neutral-200 outline-none focus:border-neutral-600 disabled:opacity-50"
+                  className="mt-1.5 w-full rounded-md border border-input bg-background p-2 font-mono text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                   onChange={(e) => setHttpBody(e.target.value)}
                 />
-                <p className="mt-1 text-xs text-neutral-500">
+                <p className="mt-1 text-xs text-muted-foreground">
                   Not allowed for GET/HEAD. Content-Type defaults to
                   application/json when the body parses as JSON, else
                   text/plain; charset=utf-8 — set a Content-Type header to
@@ -547,7 +570,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                   className="mt-1.5 w-56"
                   onChange={(e) => setHttpExpectedStatus(e.target.value)}
                 />
-                <p className="mt-1 text-xs text-neutral-500">
+                <p className="mt-1 text-xs text-muted-foreground">
                   Comma-separated: a code (200), a class (2xx), an inclusive
                   range (200-299) or a mix (204,301). Empty = 2xx.
                 </p>
@@ -638,6 +661,66 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         </p>
       </div>
 
+      <fieldset className="mb-4 rounded-md border border-border px-3 pt-2 pb-3">
+        <legend className="px-1 text-[13px] font-medium">Response time degradation</legend>
+        <p id="m-response-time-help" className="mb-3 text-[11.5px] text-muted-foreground">
+          Optional. Mark the monitor degraded — and open a performance incident
+          — when successful checks stay slower than the threshold for several
+          consecutive checks. Slow checks still count as available for uptime.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="m-response-threshold-ms" className="text-[13px]">
+              Slow threshold (ms)
+            </Label>
+            <Input
+              id="m-response-threshold-ms"
+              data-testid="response-time-threshold-input"
+              type="number"
+              min={50}
+              max={60000}
+              step={1}
+              inputMode="numeric"
+              value={responseTimeThresholdMs}
+              onChange={(e) => setResponseTimeThresholdMs(e.target.value)}
+              placeholder="Disabled (e.g. 1500)"
+              aria-describedby="m-response-threshold-ms-help"
+              className="mt-1.5 font-mono text-[13px]"
+            />
+            <p id="m-response-threshold-ms-help" className="mt-1 text-[11.5px] text-muted-foreground">
+              Leave empty to disable. Allowed range 50–60,000 ms.
+            </p>
+          </div>
+          <div>
+            <Label htmlFor="m-response-threshold-consecutive" className="text-[13px]">
+              Consecutive slow checks
+            </Label>
+            <Input
+              id="m-response-threshold-consecutive"
+              data-testid="response-time-consecutive-input"
+              type="number"
+              min={1}
+              max={10}
+              step={1}
+              inputMode="numeric"
+              value={responseTimeThresholdConsecutive}
+              onChange={(e) => setResponseTimeThresholdConsecutive(e.target.value)}
+              aria-describedby="m-response-threshold-consecutive-help"
+              className="mt-1.5 w-24 font-mono text-[13px]"
+            />
+            <p id="m-response-threshold-consecutive-help" className="mt-1 text-[11.5px] text-muted-foreground">
+              1–10 checks (default 3). A fast success restores the monitor to up.
+            </p>
+          </div>
+        </div>
+        {type === "push" && (
+          <p className="mt-2.5 text-[11.5px] text-muted-foreground">
+            Heartbeat monitors do not measure response time, so this setting is
+            ignored for them.
+          </p>
+        )}
+      </fieldset>
+
       <p className="mb-4 text-[13px] font-medium">Notifications</p>
       <p className="-mt-2 mb-4 text-[12px] text-muted-foreground">
         Sent when an incident opens and when it resolves. Manage destinations in{" "}
@@ -658,7 +741,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
               data-testid="channel-select-trigger"
             >
               <span className="truncate">{channelTriggerLabel()}</span>
-              <span className="text-muted-foreground">▾</span>
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-64" align="start">

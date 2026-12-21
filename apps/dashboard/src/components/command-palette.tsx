@@ -288,7 +288,7 @@ export function CommandPalette({ authenticated }: { authenticated: boolean }) {
     // and no API surface change. Failure here just hides the Actions group.
     const h1 = document.querySelector("h1");
     const row = h1?.parentElement;
-    const labels = ["up", "down", "paused", "pending", "maintenance"];
+    const labels = ["up", "degraded", "down", "paused", "pending", "maintenance"];
     const badge = row
       ? [...row.querySelectorAll("span")].find(
           (s) =>

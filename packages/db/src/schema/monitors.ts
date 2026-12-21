@@ -28,6 +28,9 @@ export const monitorType = pgEnum("monitor_type", [
 ]);
 export const monitorStatus = pgEnum("monitor_status", [
   "up",
+  // reachable target whose responses are consistently slower than the
+  // monitor's responseTimeThresholdMs (availability is still OK)
+  "degraded",
   "down",
   "paused",
   "pending",
@@ -55,6 +58,14 @@ export const monitors = pgTable(
     // consecutive failed checks so far; persisted on the monitor row so worker
     // restarts (and multiple workers) don't lose the count
     consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    // response-time degradation: slow-but-successful check threshold in ms;
+    // null = disabled. Only checks that report responseTimeMs participate.
+    responseTimeThresholdMs: integer("response_time_threshold_ms"),
+    // consecutive slow checks required before flipping to "degraded" (1–10)
+    responseTimeThresholdConsecutive: integer("response_time_threshold_consecutive").notNull().default(3),
+    // consecutive slow-but-successful checks so far; persisted like
+    // consecutiveFailures so worker restarts do not lose the streak
+    consecutiveSlow: integer("consecutive_slow").notNull().default(0),
     notifyEmail: text("notify_email"), // optional: incident open/close e-mail recipient
     slackWebhookUrl: text("slack_webhook_url"), // optional: Slack incoming-webhook notifications
     telegramChatId: text("telegram_chat_id"), // optional: Telegram chat id (token comes from env)

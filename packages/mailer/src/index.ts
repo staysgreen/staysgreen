@@ -113,12 +113,21 @@ export function subscriberIncidentEmailMessage(input: {
   event: "opened" | "resolved";
   error: string | null;
   unsubscribeUrl: string | null;
+  kind?: "availability" | "performance";
 }): { subject: string; text: string; html: string } {
   const opened = input.event === "opened";
-  const state = opened ? "DOWN" : "UP";
-  const headline = opened ? "is down" : "is back up";
+  const performance = input.kind === "performance";
+  const state = performance ? (opened ? "DEGRADED" : "RECOVERED") : opened ? "DOWN" : "UP";
+  const headline = performance
+    ? opened
+      ? "is experiencing degraded performance"
+      : "is back to normal"
+    : opened
+      ? "is down"
+      : "is back up";
   const subject = `[${state}] ${input.monitorName} — ${input.pageName} status page`;
-  const errorLine = opened && input.error ? `\nError: ${input.error}\n` : "";
+  const errorLabel = performance ? "Issue" : "Error";
+  const errorLine = opened && input.error ? `\n${errorLabel}: ${input.error}\n` : "";
   const text =
     `${input.monitorName} on the "${input.pageName}" status page ${headline}.\n` +
     errorLine +
@@ -128,7 +137,9 @@ export function subscriberIncidentEmailMessage(input: {
   const html =
     `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
     `<p><strong>${escapeHtml(input.monitorName)}</strong> on the <strong>${escapeHtml(input.pageName)}</strong> status page ${headline}.</p>` +
-    (opened && input.error ? `<p style="color:#a52a1d">Error: ${escapeHtml(input.error)}</p>` : "") +
+    (opened && input.error
+      ? `<p style="color:${performance ? "#92400e" : "#a52a1d"}">${errorLabel}: ${escapeHtml(input.error)}</p>`
+      : "") +
     (input.pageUrl ? `<p><a href="${escapeHtml(input.pageUrl)}">View live status</a></p>` : "") +
     (input.unsubscribeUrl
       ? `<p style="color:#5b6473"><a href="${escapeHtml(input.unsubscribeUrl)}">Unsubscribe</a> from these updates.</p>`

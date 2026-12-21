@@ -59,10 +59,12 @@ export function normalizeAccentColor(value: string | null | undefined): string |
 
 /**
  * Aggregates monitor states into the four badge statuses, mirroring the
- * public banner logic (down beats maintenance; paused/pending monitors count
- * as operational): any down → "down" when every monitor is down, else
- * "degraded"; any maintenance window → "maintenance"; else "operational"
- * (also for an empty monitor list).
+ * public banner logic (paused/pending monitors count as operational):
+ * - any down → "down" when every monitor is down, else "degraded";
+ * - else any explicitly degraded monitor → "degraded";
+ * - else any maintenance window → "maintenance";
+ * - else "operational" (also for an empty monitor list).
+ * Monitors inside a maintenance window are silenced (ignored for down/degraded).
  */
 export function aggregateBadgeStatus(
   monitors: ReadonlyArray<{ status: string; isInMaintenance: boolean | null | undefined }>,
@@ -70,6 +72,9 @@ export function aggregateBadgeStatus(
   const downs = monitors.filter((m) => m.status === "down" && !m.isInMaintenance);
   if (downs.length > 0) {
     return downs.length === monitors.length ? "down" : "degraded";
+  }
+  if (monitors.some((m) => m.status === "degraded" && !m.isInMaintenance)) {
+    return "degraded";
   }
   if (monitors.some((m) => m.isInMaintenance)) return "maintenance";
   return "operational";

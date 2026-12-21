@@ -11,6 +11,9 @@ export const checks = pgTable(
       .references(() => monitors.id, { onDelete: "cascade" }),
     ok: boolean("ok").notNull(),
     responseTimeMs: smallint("response_time_ms"),
+    // true when the check succeeded but exceeded the monitor's configured
+    // responseTimeThresholdMs. Slow checks still count as availability OK.
+    slow: boolean("slow").notNull().default(false),
     // warning/info message for OK checks (e.g. "certificate expires in 12 days").
     // null for plain checks — the column stays small in practice.
     message: text("message"),

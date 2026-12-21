@@ -7,6 +7,7 @@ import "./sp-preview.css";
 
 export interface PublicCheck {
   ok: boolean;
+  slow?: boolean;
   checkedAt: string;
 }
 
@@ -65,8 +66,8 @@ export interface PreviewMonitor {
   groupId?: string | null;
   /** Real uptime text when public data exists, else null → "no data yet" */
   uptime: string | null;
-  /** Real check flags when public data exists, else null → synthesized bars */
-  checks: boolean[] | null;
+  /** Real checks when public data exists, else null → synthesized bars */
+  checks: Array<{ ok: boolean; slow?: boolean }> | null;
 }
 
 export interface PreviewGroup {
@@ -75,20 +76,27 @@ export interface PreviewGroup {
 }
 
 /** Deterministic placeholder bars for monitors without real check data. */
-function synthesizedChecks(id: string, status: string): boolean[] {
+function synthesizedChecks(id: string, status: string): Array<{ ok: boolean; slow?: boolean }> {
   if (status === "pending" || status === "paused") return [];
   let h = 0;
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const checks: boolean[] = [];
+  const checks: Array<{ ok: boolean; slow?: boolean }> = [];
   for (let i = 0; i < 30; i++) {
     h = (h * 1103515245 + 12345) >>> 0;
-    checks.push((h >>> 16) % 100 > 3);
+    checks.push({ ok: (h >>> 16) % 100 > 3 });
   }
   return checks;
 }
 
 function statusBadge(status: string) {
-  const cls = status === "up" ? "ok" : status === "down" ? "down" : "other";
+  const cls =
+    status === "up"
+      ? "ok"
+      : status === "degraded"
+        ? "degraded"
+        : status === "down"
+          ? "down"
+          : "other";
   return <span className={`sp-badge sp-${cls}`}>{status}</span>;
 }
 
@@ -197,6 +205,8 @@ export default function SpPreview({
   onPlaceTopLevel?: (dragId: string, beforeId: string | null) => void;
 }) {
   const allOk = monitors.every((m) => m.status === "up");
+  const anyDown = monitors.some((m) => m.status === "down");
+  const anyDegraded = monitors.some((m) => m.status === "degraded");
   const rowDragId = useRef<string | null>(null);
   const groupDragId = useRef<string | null>(null);
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -337,10 +347,10 @@ export default function SpPreview({
           {checks.length === 0 ? (
             <div className="sp-bar sp-none" />
           ) : (
-            checks.map((ok, i) => (
+            checks.map((c, i) => (
               <div
                 key={i}
-                className={`sp-bar ${ok ? "sp-ok" : "sp-fail"}`}
+                className={`sp-bar ${!c.ok ? "sp-fail" : c.slow ? "sp-degraded" : "sp-ok"}`}
               />
             ))
           )}
@@ -589,10 +599,18 @@ export default function SpPreview({
           )}
         </div>
 
-        <div className={`sp-banner ${allOk ? "sp-banner-ok" : "sp-banner-down"}`}>
+        <div
+          className={`sp-banner ${
+            anyDown ? "sp-banner-down" : anyDegraded ? "sp-banner-degraded" : allOk ? "sp-banner-ok" : "sp-banner-down"
+          }`}
+        >
           {allOk
             ? "All systems operational"
-            : "Some systems are experiencing issues"}
+            : anyDown
+              ? "Some systems are experiencing issues"
+              : anyDegraded
+                ? "Some systems are experiencing degraded performance"
+                : "Some systems are experiencing issues"}
         </div>
 
         {/* announcement banner — plain text, mirrors the published page */}

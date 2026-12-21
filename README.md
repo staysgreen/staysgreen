@@ -37,12 +37,15 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Push / heartbeat monitors (dead-man's switch) for cron jobs and background
   workers
 - Per-monitor intervals, timeouts, failure thresholds and grace periods
+- Response-time degradation alerts: slow-but-successful checks flip a monitor
+  to `degraded` (performance incident) after a configurable threshold and
+  consecutive count
 - Import / export, bulk actions, search, filters and a command palette
 
 **Incidents and alerting**
 
-- Automatic incident detection, timeline updates, acknowledgement notes and
-  resolution
+- Automatic availability and performance (degraded) incident detection,
+  timeline updates, acknowledgement notes and resolution
 - Maintenance windows that suppress alerts while work is in progress
 - E-mail, Slack, Telegram, Discord and generic webhook channels
 - Per-channel delivery preference (`all`, `down_only`, `recovery_only`)
@@ -57,7 +60,8 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Logo and colour branding
 - RSS feeds for incident updates
 - E-mail subscriptions with double opt-in and one-click unsubscribe
-- Embeddable status badges
+- Degraded-state banner, row/group badges and amber slow-check bars
+- Embeddable status badges (operational, degraded, down, maintenance)
 
 **Teams and operations**
 
