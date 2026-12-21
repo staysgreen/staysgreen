@@ -32,6 +32,12 @@ import {
   notificationChannelConfigShape,
   validateNotificationChannelConfig,
 } from "./validation";
+import {
+  STATUS_PAGE_THEME_IDS,
+  STATUS_PAGE_THEME_MODES,
+  normalizeStatusPageTheme,
+  normalizeStatusPageThemeMode,
+} from "@staysgreen/status-page-themes/registry";
 import { CHANNEL_SECRET_FIELDS } from "./channel-secrets";
 
 export const WORKSPACE_CONFIG_VERSION = 1;
@@ -156,6 +162,8 @@ export interface ExportedWorkspaceStatusPage {
   announcement: string | null;
   showUpcomingMaintenance: boolean;
   autoAnnounceMaintenance: boolean;
+  theme: (typeof STATUS_PAGE_THEME_IDS)[number];
+  themeMode: (typeof STATUS_PAGE_THEME_MODES)[number];
   groups: Array<{ key: string; name: string; position: number }>;
   monitors: Array<{ monitorKey: string; groupKey: string | null; position: number }>;
 }
@@ -267,6 +275,9 @@ const statusPageConfigSchema = z
     showUpcomingMaintenance: z.boolean(),
     // Default true keeps older v1 documents (without the field) importable.
     autoAnnounceMaintenance: z.boolean().default(true),
+    // Defaults keep older v1 documents (without themes) importable.
+    theme: z.enum(STATUS_PAGE_THEME_IDS).default("classic"),
+    themeMode: z.enum(STATUS_PAGE_THEME_MODES).default("system"),
     groups: z.array(statusPageGroupConfigSchema).max(WORKSPACE_CONFIG_LIMITS.statusPageGroups),
     monitors: z.array(statusPageMonitorConfigSchema).max(WORKSPACE_CONFIG_LIMITS.statusPageMonitors),
   })
@@ -684,6 +695,8 @@ export function buildWorkspaceConfig(
       announcement: page.announcement ?? null,
       showUpcomingMaintenance: page.showUpcomingMaintenance ?? false,
       autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
+      theme: normalizeStatusPageTheme(page.theme),
+      themeMode: normalizeStatusPageThemeMode(page.themeMode),
       groups: exportedGroups,
       monitors: exportedAssignments,
     };
@@ -849,6 +862,8 @@ export interface ApplyStatusPageEntry {
     announcement: string | null;
     showUpcomingMaintenance: boolean;
     autoAnnounceMaintenance: boolean;
+    theme: (typeof STATUS_PAGE_THEME_IDS)[number];
+    themeMode: (typeof STATUS_PAGE_THEME_MODES)[number];
   };
   groups: Array<{ key: string; name: string; position: number }>;
   monitors: Array<{ monitorKey: string; groupKey: string | null; position: number }>;
@@ -1322,6 +1337,8 @@ export function planWorkspaceConfigImport(
       announcement: page.announcement,
       showUpcomingMaintenance: page.showUpcomingMaintenance,
       autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
+      theme: page.theme,
+      themeMode: page.themeMode,
     };
     const groups = page.groups.map((group) => ({
       key: group.key,
@@ -1348,7 +1365,9 @@ export function planWorkspaceConfigImport(
       (existingPage.backgroundColor ?? null) === values.backgroundColor &&
       (existingPage.announcement ?? null) === values.announcement &&
       (existingPage.showUpcomingMaintenance ?? false) === values.showUpcomingMaintenance &&
-      (existingPage.autoAnnounceMaintenance ?? true) === values.autoAnnounceMaintenance;
+      (existingPage.autoAnnounceMaintenance ?? true) === values.autoAnnounceMaintenance &&
+      (existingPage.theme ?? "classic") === values.theme &&
+      (existingPage.themeMode ?? "system") === values.themeMode;
 
     const tupleKey = (name: string, position: number) => `${position}\u0000${name}`;
     const existingGroupTuples = existing.groups

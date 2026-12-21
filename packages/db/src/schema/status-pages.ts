@@ -26,6 +26,10 @@ export const statusPages = pgTable("status_pages", {
    * existing pages announcing maintenance without any configuration.
    */
   autoAnnounceMaintenance: boolean("auto_announce_maintenance").notNull().default(true),
+  // visual theme id (classic | minimal | terminal | cards | warm; validated by the API)
+  theme: text("theme").notNull().default("classic"),
+  // appearance override: system (follow prefers-color-scheme) | light | dark
+  themeMode: text("theme_mode").notNull().default("system"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

@@ -1,3 +1,6 @@
+import "@staysgreen/status-page-themes/themes.css";
+import "./globals.css";
+
 export const metadata = {
   title: "Status",
   description: "Service status page",

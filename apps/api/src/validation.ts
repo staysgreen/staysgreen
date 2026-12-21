@@ -14,6 +14,10 @@ import {
   validateHttpRegexPattern,
 } from "@staysgreen/db";
 import { validateCronExpression, validateTimeZone } from "@staysgreen/schedule";
+import {
+  STATUS_PAGE_THEME_IDS,
+  STATUS_PAGE_THEME_MODES,
+} from "@staysgreen/status-page-themes/registry";
 
 export const registerSchema = z.object({
   email: z.string().email().max(255),
@@ -626,6 +630,9 @@ export const bulkMonitorActionSchema = z.object({
   ids: z.array(z.guid()).min(1).max(100),
 });
 
+export const statusPageThemeSchema = z.enum(STATUS_PAGE_THEME_IDS);
+export const statusPageThemeModeSchema = z.enum(STATUS_PAGE_THEME_MODES);
+
 export const createStatusPageSchema = z.object({
   name: z.string().min(1).max(100),
   slug: z
@@ -635,6 +642,8 @@ export const createStatusPageSchema = z.object({
   monitorIds: z.array(z.guid()).max(50).default([]),
   // publish maintenance start/end notices automatically (default true)
   autoAnnounceMaintenance: z.boolean().optional(),
+  theme: statusPageThemeSchema.optional(),
+  themeMode: statusPageThemeModeSchema.optional(),
 });
 
 /**
@@ -712,6 +721,9 @@ export const updateStatusPageSchema = z
     // publish maintenance start/end notices on the public page + feed and
     // notify confirmed subscribers automatically
     autoAnnounceMaintenance: z.boolean().optional(),
+    // visual theme id + optional light/dark/system appearance override
+    theme: statusPageThemeSchema.optional(),
+    themeMode: statusPageThemeModeSchema.optional(),
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
 

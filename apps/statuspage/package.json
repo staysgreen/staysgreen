@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@staysgreen/status-page-themes": "workspace:*",
     "@staysgreen/ui": "workspace:*",
     "next": "^16.5.1",
     "react": "^19.3.1",

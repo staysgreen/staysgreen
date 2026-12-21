@@ -22,6 +22,10 @@ import { getPublicMonitorStatus } from "@staysgreen/db";
 import type { Mailer } from "@staysgreen/mailer";
 import { channelTestEmailMessage, sendEmail } from "@staysgreen/mailer";
 import {
+  DEFAULT_STATUS_PAGE_THEME,
+  DEFAULT_STATUS_PAGE_THEME_MODE,
+} from "@staysgreen/status-page-themes/registry";
+import {
   SIGNATURE_HEADER,
   buildTestDeliveryPayload,
   createDeliveryRecorder,
@@ -2620,6 +2624,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       ...(body.data.autoAnnounceMaintenance !== undefined
         ? { autoAnnounceMaintenance: body.data.autoAnnounceMaintenance }
         : {}),
+      ...(body.data.theme ? { theme: body.data.theme } : {}),
+      ...(body.data.themeMode ? { themeMode: body.data.themeMode } : {}),
     });
     await repos.setStatusPageMonitors(page.id, body.data.monitorIds);
     await audit(c, repos, "status_page.created", { type: "status_page", id: page.id }, {
@@ -3097,6 +3103,9 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       announcement: page.announcement,
       showUpcomingMaintenance: page.showUpcomingMaintenance,
       autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
+      // visual theme + appearance override (system | light | dark)
+      theme: page.theme ?? DEFAULT_STATUS_PAGE_THEME,
+      themeMode: page.themeMode ?? DEFAULT_STATUS_PAGE_THEME_MODE,
       upcomingMaintenance,
       monitors: monitorsStatus.map((m, i) => ({
         ...m,

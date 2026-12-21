@@ -8,14 +8,40 @@ import {
   Check,
   ExternalLink,
   Monitor as MonitorIcon,
+  Moon,
   RotateCcw,
   Rss,
   Smartphone,
+  Sun,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Monitor, StatusPage, StatusPageDomain, StatusPageGroup } from "@/lib/api";
-import type { PublicPage, PreviewMonitor, PreviewWindow } from "./preview";
+import {
+  DEFAULT_STATUS_PAGE_THEME_MODE,
+  normalizeStatusPageTheme,
+  normalizeStatusPageThemeMode,
+  type StatusPageThemeId,
+  type StatusPageThemeMode,
+  type ThemeMonitor,
+} from "@staysgreen/status-page-themes";
+import type {
+  PublicHistory,
+  PublicPage,
+  PreviewWindow,
+} from "./editor-helpers";
+import {
+  buildCreateBrandingPatch,
+  buildCreatePayload,
+  buildInitialOrder,
+  buildPreviewIncidents,
+  buildPreviewMaintenanceNotices,
+  buildPreviewMonitors,
+  buildUpdatePayload,
+  moveTo,
+  resolvePreviewMode,
+} from "./editor-helpers";
 import SpPreview from "./preview";
+import { ThemePicker } from "./theme-picker";
 import { CreateDomain, DomainList } from "./domain-list";
 import {
   MAX_DESCRIPTION,
@@ -75,6 +101,8 @@ export interface DesignerProps {
   page?: StatusPage;
   /** Real check/uptime data from the public endpoint (edit mode, may be null). */
   publicPage?: PublicPage | null;
+  /** Real 90-day history + incident page for the preview (edit mode, may be null). */
+  publicHistory?: PublicHistory | null;
 }
 
 /**
@@ -88,6 +116,7 @@ export default function StatusPageDesigner({
   publicUrlBase,
   page,
   publicPage,
+  publicHistory,
 }: DesignerProps) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -113,6 +142,12 @@ export default function StatusPageDesigner({
   const [overrides, setOverrides] = useState<Record<string, MonitorOverrideDraft>>(() =>
     buildInitialOverrideDrafts(page, publicPage),
   );
+  const [theme, setTheme] = useState<StatusPageThemeId>(() =>
+    normalizeStatusPageTheme(page?.theme),
+  );
+  const [themeMode, setThemeMode] = useState<StatusPageThemeMode>(() =>
+    normalizeStatusPageThemeMode(page?.themeMode),
+  );
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
@@ -133,6 +168,12 @@ export default function StatusPageDesigner({
 
   // ---- preview chrome ----
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
+  const [previewMode, setPreviewMode] = useState<"light" | "dark">(() =>
+    resolvePreviewMode(page?.themeMode ?? DEFAULT_STATUS_PAGE_THEME_MODE),
+  );
+  useEffect(() => {
+    if (themeMode !== "system") setPreviewMode(themeMode);
+  }, [themeMode]);
 
   // ---- domains (edit mode only; designer owns the fetch) ----
   const [domains, setDomains] = useState<StatusPageDomain[] | null>(null);
@@ -155,6 +196,8 @@ export default function StatusPageDesigner({
     showUpcomingMaintenance: page?.showUpcomingMaintenance ?? false,
     autoAnnounceMaintenance: page?.autoAnnounceMaintenance ?? true,
     overrides: buildInitialOverrideDrafts(page, publicPage),
+    theme: normalizeStatusPageTheme(page?.theme),
+    themeMode: normalizeStatusPageThemeMode(page?.themeMode),
     assignments: Object.fromEntries(
       (publicPage?.monitors ?? []).map((m) => [m.id, m.groupId ?? null]),
     ) as Record<string, string | null>,
@@ -193,61 +236,41 @@ export default function StatusPageDesigner({
     showUpcomingMaintenance !== initial.current.showUpcomingMaintenance ||
     autoAnnounceMaintenance !== initial.current.autoAnnounceMaintenance ||
     overridesChanged ||
+    theme !== initial.current.theme ||
+    themeMode !== initial.current.themeMode ||
     assignmentsChanged ||
     orderChanged ||
     selected.length !== initial.current.selected.length ||
     selected.some((id, i) => id !== initial.current.selected[i]);
 
   // ---- preview data ----
-  const publicById = useMemo(
-    () => new Map((publicPage?.monitors ?? []).map((m) => [m.id, m])),
-    [publicPage],
-  );
   const monitorsById = useMemo(
     () => new Map(monitors.map((m) => [m.id, m])),
     [monitors],
   );
-
-  const previewMonitors: PreviewMonitor[] = useMemo(
+  const publicById = useMemo(
+    () => new Map((publicPage?.monitors ?? []).map((m) => [m.id, m])),
+    [publicPage],
+  );
+  const previewMonitors: ThemeMonitor[] = useMemo(
     () =>
-      selected.flatMap((id): PreviewMonitor[] => {
-        const m = monitorsById.get(id);
-        if (!m) return [];
-        const pub = publicById.get(id);
-        const draft = overrides[id] ?? emptyOverrideDraft();
-        const displayName = draft.displayName.trim() || null;
-        const description = draft.description.trim() || null;
-        if (pub) {
-          return [
-            {
-              id: m.id,
-              name: m.name,
-              displayName,
-              description,
-              status: pub.status,
-              isInMaintenance: pub.isInMaintenance,
-              groupId: assignments[id] ?? null,
-              uptime:
-                pub.uptime24h !== null ? `${pub.uptime24h}% uptime (24h)` : null,
-              checks: pub.recentChecks.map((c) => ({ ok: c.ok, slow: c.slow })),
-            },
-          ];
-        }
-        return [
-          {
-            id: m.id,
-            name: m.name,
-            displayName,
-            description,
-            status: m.status,
-            isInMaintenance: m.isInMaintenance,
-            groupId: assignments[id] ?? null,
-            uptime: null,
-            checks: null,
-          },
-        ];
+      buildPreviewMonitors({
+        selected,
+        monitors,
+        assignments,
+        publicPage,
+        publicHistory,
+        overrides,
       }),
-    [selected, monitorsById, publicById, assignments, overrides],
+    [selected, monitors, assignments, publicPage, publicHistory, overrides],
+  );
+  const previewIncidents = useMemo(
+    () => buildPreviewIncidents(publicHistory),
+    [publicHistory],
+  );
+  const previewMaintenanceNotices = useMemo(
+    () => buildPreviewMaintenanceNotices(publicHistory),
+    [publicHistory],
   );
 
   // upcoming windows for the preview: real data when the API has any,
@@ -387,25 +410,6 @@ export default function StatusPageDesigner({
     setOrder((prev) => moveTo(prev, dragGroupId, overGroupId));
   }
 
-  /**
-   * Drop on a top-level slot: move the item there and — for a monitor coming
-   * from a group — ungroup it so it renders at the page's top level.
-   */
-  function placeTopLevel(dragId: string, beforeId: string | null) {
-    setOrder((prev) => {
-      // dropping right where the item already sits is a no-op
-      if (beforeId === dragId) return prev;
-      const next = prev.filter((x) => x !== dragId);
-      if (beforeId === null) return [...next, dragId];
-      const at = next.indexOf(beforeId);
-      next.splice(at === -1 ? next.length : at, 0, dragId);
-      return next;
-    });
-    if (dragId !== beforeId && assignments[dragId]) {
-      setAssignments((prev) => ({ ...prev, [dragId]: null }));
-    }
-  }
-
   /** Per-row group assignment from the preview (select or drag & drop). */
   function setMonitorGroup(monitorId: string, groupId: string | null) {
     const previous = assignments[monitorId] ?? null;
@@ -438,6 +442,23 @@ export default function StatusPageDesigner({
   }`;
 
   // ---- actions ----
+  const draftState = () => ({
+    name,
+    slug,
+    monitorIds: selected,
+    accentColor,
+    backgroundColor,
+    announcement,
+    showUpcomingMaintenance,
+    autoAnnounceMaintenance,
+    theme,
+    themeMode,
+    monitorOverrides: overridePayload(),
+    groups,
+    assignments,
+    order,
+  });
+
   async function save() {
     if (hasOverrideErrors) {
       toast.error("Fix the highlighted monitor override fields before saving.");
@@ -450,11 +471,7 @@ export default function StatusPageDesigner({
         const res = await fetch("/api/status-pages", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            name,
-            slug: slug || undefined,
-            monitorIds: selected,
-          }),
+          body: JSON.stringify(buildCreatePayload(draftState())),
         });
         if (!res.ok) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -463,7 +480,8 @@ export default function StatusPageDesigner({
         }
         const created = (await res.json()) as StatusPage;
         // Branding, announcement, auto-maintenance and overrides are PATCH-only
-        // on the API — apply right after create when anything is set.
+        // on the API — apply right after create when anything is set
+        // (theme/themeMode ride POST).
         const hasOverrides = overrideList.some((o) => o.displayName || o.description);
         if (
           accentColor ||
@@ -476,14 +494,7 @@ export default function StatusPageDesigner({
           await fetch(`/api/status-pages/${created.id}`, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              accentColor: accentColor || null,
-              backgroundColor: backgroundColor || null,
-              announcement: announcement.trim() || null,
-              showUpcomingMaintenance,
-              autoAnnounceMaintenance,
-              ...(hasOverrides ? { monitorOverrides: overrideList } : {}),
-            }),
+            body: JSON.stringify(buildCreateBrandingPatch(draftState())),
           });
         }
         router.push(`/status-pages/${created.id}`);
@@ -495,22 +506,7 @@ export default function StatusPageDesigner({
       const res = await fetch(`/api/status-pages/${page!.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          name,
-          monitorIds: selected,
-          assignments: selected.map((monitorId) => ({
-            monitorId,
-            groupId: assignments[monitorId] ?? null,
-          })),
-          monitorOverrides: overrideList,
-          // flattened display order: each group followed by its members
-          order: flattenedOrder(order, selected, groups, assignments),
-          accentColor: accentColor || null,
-          backgroundColor: backgroundColor || null,
-          announcement: announcement.trim() || null,
-          showUpcomingMaintenance,
-          autoAnnounceMaintenance,
-        }),
+        body: JSON.stringify(buildUpdatePayload(draftState())),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -527,6 +523,8 @@ export default function StatusPageDesigner({
         showUpcomingMaintenance: updated.showUpcomingMaintenance ?? false,
         autoAnnounceMaintenance: updated.autoAnnounceMaintenance ?? true,
         overrides: snapshotOverrides(),
+        theme: normalizeStatusPageTheme(updated.theme),
+        themeMode: normalizeStatusPageThemeMode(updated.themeMode),
         assignments: Object.fromEntries(
           selected.map((monitorId) => [monitorId, assignments[monitorId] ?? null]),
         ) as Record<string, string | null>,
@@ -693,6 +691,53 @@ export default function StatusPageDesigner({
 
   // ---- groups live in the preview (add / rename / delete / drag-reorder) ----
 
+
+  const themeSection = (
+    <section>
+      <MicroLabel className="block">Theme</MicroLabel>
+      <p className="mt-2 text-[12.5px] text-muted-foreground">
+        Choose a layout and visual identity for the public page. The preview
+        updates instantly.
+      </p>
+      <div className="mt-3">
+        <ThemePicker
+          value={theme}
+          previewMode={previewMode}
+          onChange={setTheme}
+          disabled={busy}
+        />
+      </div>
+      <div className="mt-4">
+        <Label className="text-[13px]">Default appearance</Label>
+        <div
+          className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-border p-0.5"
+          role="group"
+          aria-label="Default appearance"
+        >
+          {(["system", "light", "dark"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={themeMode === option}
+              disabled={busy}
+              onClick={() => setThemeMode(option)}
+              className={cn(
+                "rounded-md px-2 py-1 text-[12px] capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
+                themeMode === option
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              {option === "system" ? "Auto" : option}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[11.5px] text-muted-foreground">
+          Auto follows the visitor&apos;s system light/dark preference.
+        </p>
+      </div>
+    </section>
+  );
 
   const brandingSection = (
     <section>
@@ -949,25 +994,55 @@ export default function StatusPageDesigner({
       {/* Live preview — rendered first so the controls panel sits on the right */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/40 lg:basis-auto">
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-3 sm:justify-between sm:px-4">
-          <div className="flex items-center gap-1 rounded-lg border border-border p-0.5">
-            <Button
-              type="button"
-              variant={device === "desktop" ? "secondary" : "ghost"}
-              size="icon-sm"
-              aria-label="Desktop preview"
-              onClick={() => setDevice("desktop")}
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 rounded-lg border border-border p-0.5">
+              <Button
+                type="button"
+                variant={device === "desktop" ? "secondary" : "ghost"}
+                size="icon-sm"
+                aria-label="Desktop preview"
+                title="Desktop preview"
+                onClick={() => setDevice("desktop")}
+              >
+                <MonitorIcon className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant={device === "mobile" ? "secondary" : "ghost"}
+                size="icon-sm"
+                aria-label="Mobile preview"
+                title="Mobile preview"
+                onClick={() => setDevice("mobile")}
+              >
+                <Smartphone className="size-3.5" />
+              </Button>
+            </div>
+            <div
+              className="flex items-center gap-1 rounded-lg border border-border p-0.5"
+              role="group"
+              aria-label="Preview appearance"
             >
-              <MonitorIcon className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant={device === "mobile" ? "secondary" : "ghost"}
-              size="icon-sm"
-              aria-label="Mobile preview"
-              onClick={() => setDevice("mobile")}
-            >
-              <Smartphone className="size-3.5" />
-            </Button>
+              <Button
+                type="button"
+                variant={previewMode === "light" ? "secondary" : "ghost"}
+                size="icon-sm"
+                aria-label="Light preview"
+                title="Light preview"
+                onClick={() => setPreviewMode("light")}
+              >
+                <Sun className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant={previewMode === "dark" ? "secondary" : "ghost"}
+                size="icon-sm"
+                aria-label="Dark preview"
+                title="Dark preview"
+                onClick={() => setPreviewMode("dark")}
+              >
+                <Moon className="size-3.5" />
+              </Button>
+            </div>
           </div>
           <span className="hidden min-w-0 flex-1 truncate text-center font-mono text-[11.5px] text-muted-foreground sm:block">
             {previewUrl}
@@ -1029,6 +1104,7 @@ export default function StatusPageDesigner({
             <div className="max-h-[calc(100vh-14rem)] overflow-y-auto">
               <SpPreview
                 name={name}
+                slug={mode === "edit" ? (page?.slug ?? "your-page") : slug || "your-page"}
                 logoSrc={logoSrc}
                 accentColor={accentColor}
                 backgroundColor={backgroundColor}
@@ -1037,6 +1113,10 @@ export default function StatusPageDesigner({
                 upcomingMaintenance={previewUpcoming}
                 monitors={previewMonitors}
                 groups={mode === "edit" ? groups.map((g) => ({ id: g.id, name: g.name })) : undefined}
+                incidents={previewIncidents}
+                maintenanceNotices={previewMaintenanceNotices}
+                theme={theme}
+                mode={previewMode}
                 device={device}
                 interactive
                 onNameChange={setName}
@@ -1051,7 +1131,6 @@ export default function StatusPageDesigner({
                 onRemoveGroup={mode === "edit" ? (id) => void removeGroup(id) : undefined}
                 onReorderGroup={mode === "edit" ? reorderGroups : undefined}
                 order={order}
-                onPlaceTopLevel={mode === "edit" ? placeTopLevel : undefined}
               />
             </div>
           </div>
@@ -1085,6 +1164,8 @@ export default function StatusPageDesigner({
 
           <div className="mt-5 space-y-6">
             {generalSection}
+            <Separator />
+            {themeSection}
             <Separator />
             {brandingSection}
             <Separator />
@@ -1151,91 +1232,6 @@ function buildInitialOverrideDrafts(
     if (!(id in drafts)) drafts[id] = emptyOverrideDraft();
   }
   return drafts;
-}
-
-/** Move `dragId` to the slot `overId` currently occupies (no-op when absent). */
-function moveTo(list: string[], dragId: string, overId: string): string[] {
-  const from = list.indexOf(dragId);
-  const to = list.indexOf(overId);
-  if (from === -1 || to === -1 || from === to) return list;
-  const next = [...list];
-  next.splice(from, 1);
-  next.splice(to, 0, dragId);
-  return next;
-}
-
-/**
- * Initial shared top-level order. New servers return unique positions across
- * groups and monitors (so both interleave); legacy payloads collide and fall
- * back to groups-first — the same rule the public page applies.
- */
-function buildInitialOrder(
-  monitorIds: string[],
-  assignments: Record<string, string | null>,
-  groups: StatusPageGroup[],
-  publicPage: PublicPage | null,
-): string[] {
-  const groupIds = new Set(groups.map((g) => g.id));
-  const monitorPosition = new Map<string, number>();
-  for (const m of publicPage?.monitors ?? []) {
-    if (typeof m.position === "number") monitorPosition.set(m.id, m.position);
-  }
-  const groupPosition = new Map<string, number>();
-  for (const g of groups) {
-    const pub = publicPage?.groups?.find((x) => x.id === g.id);
-    groupPosition.set(g.id, pub?.position ?? groups.indexOf(g));
-  }
-
-  const items = [
-    ...groups.map((g) => ({ id: g.id, position: groupPosition.get(g.id) ?? 0 })),
-    ...monitorIds
-      .filter((id) => !(assignments[id] && groupIds.has(assignments[id]!)))
-      .map((id, index) => ({ id, position: monitorPosition.get(id) ?? index })),
-  ];
-  const sharedOrdering = new Set(items.map((i) => i.position)).size === items.length;
-  const ordered = sharedOrdering ? [...items].sort((a, b) => a.position - b.position) : items;
-  return ordered.map((i) => i.id);
-}
-
-/** Flattened display order sent to the API: each group, then its members. */
-function flattenedOrder(
-  order: string[],
-  selected: string[],
-  groups: StatusPageGroup[],
-  assignments: Record<string, string | null>,
-): string[] {
-  const groupIds = new Set(groups.map((g) => g.id));
-  const placed = new Set<string>();
-  const flat: string[] = [];
-  for (const itemId of order) {
-    if (groupIds.has(itemId)) {
-      flat.push(itemId);
-      placed.add(itemId);
-      for (const monitorId of selected) {
-        if (assignments[monitorId] === itemId) {
-          flat.push(monitorId);
-          placed.add(monitorId);
-        }
-      }
-    } else if (selected.includes(itemId)) {
-      flat.push(itemId);
-      placed.add(itemId);
-    }
-  }
-  // safety net: never drop a monitor or group the order state missed
-  for (const monitorId of selected) {
-    if (!placed.has(monitorId)) {
-      flat.push(monitorId);
-      placed.add(monitorId);
-    }
-  }
-  for (const g of groups) {
-    if (!placed.has(g.id)) {
-      flat.push(g.id);
-      placed.add(g.id);
-    }
-  }
-  return flat;
 }
 
 function saveErrorMessage(code: string | undefined): string {

@@ -311,6 +311,10 @@ export interface StatusPage {
   showUpcomingMaintenance?: boolean;
   /** Whether maintenance windows are announced automatically (default true). */
   autoAnnounceMaintenance?: boolean;
+  /** Visual theme id (classic | minimal | terminal | cards | warm). */
+  theme?: string | null;
+  /** Appearance override (system | light | dark). */
+  themeMode?: string | null;
   createdAt: string;
   monitorIds: string[];
   /** Per-monitor public display overrides (GET /:id, list, PATCH responses). */

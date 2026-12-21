@@ -71,6 +71,7 @@ Regional probes: workers started with PROBE_REGION check every monitor from that
 - groups: status_pages_groups_create adds a group; status_pages_groups_reorder requires the FULL permutation of all group ids; update assignments via status_pages_update assignments:[{monitorId, groupId|null}] and order:[...group and monitor ids in display order]. Grouped monitors follow their group.
 - domains: add via status_pages_domains_add, then create the DNS TXT record shown by the API and call status_pages_domains_verify. Only verified domains resolve.
 - branding: accentColor/backgroundColor are #RRGGBB hex; announcement max 500 chars; showUpcomingMaintenance toggles the upcoming maintenance section; autoAnnounceMaintenance (default true) toggles automatic maintenance start/end announcements on the page, feed and subscriber e-mails.
+- themes: theme is one of classic|minimal|terminal|cards|warm (default classic); themeMode is system|light|dark (default system, follows prefers-color-scheme when system).
 - logos: status_pages_upload_logo accepts contentBase64 + mimeType (PNG/JPEG/WebP/SVG, max 2 MB decoded); requires R2 storage configured on the server.`,
   },
   "staysgreen://docs/notifications": {

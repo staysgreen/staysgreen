@@ -4,7 +4,7 @@ import { API_URL, apiFetch, type Monitor, type StatusPage } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import { DesignerSkeleton } from "@/components/skeletons";
 import StatusPageDesigner from "../designer";
-import type { PublicPage } from "../preview";
+import type { PublicHistory, PublicPage } from "../editor-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -40,14 +40,20 @@ async function StatusPageDesignerContent({
 
   const monitors = monitorsRes.ok ? ((await monitorsRes.json()) as Monitor[]) : [];
 
-  // Real check/uptime data for the preview (public endpoint, no auth).
-  // May 404 right after creation — the designer synthesizes bars instead.
-  const publicRes = await fetch(
-    `${API_URL}/v1/public/status-pages/${encodeURIComponent(page.slug)}`,
-    { cache: "no-store" },
-  ).catch(() => null);
+  // Real check/uptime data for the preview (public endpoints, no auth).
+  // May 404 right after creation — the designer synthesizes fixtures instead.
+  const [publicRes, historyRes] = await Promise.all([
+    fetch(`${API_URL}/v1/public/status-pages/${encodeURIComponent(page.slug)}`, {
+      cache: "no-store",
+    }).catch(() => null),
+    fetch(`${API_URL}/v1/public/status-pages/${encodeURIComponent(page.slug)}/history?page=1`, {
+      cache: "no-store",
+    }).catch(() => null),
+  ]);
   const publicPage: PublicPage | null =
     publicRes && publicRes.ok ? ((await publicRes.json()) as PublicPage) : null;
+  const publicHistory: PublicHistory | null =
+    historyRes && historyRes.ok ? ((await historyRes.json()) as PublicHistory) : null;
 
   return (
     <StatusPageDesigner
@@ -55,6 +61,7 @@ async function StatusPageDesignerContent({
       page={page}
       monitors={monitors}
       publicPage={publicPage}
+      publicHistory={publicHistory}
       publicUrlBase={process.env.STATUSPAGE_PUBLIC_URL ?? ""}
     />
   );

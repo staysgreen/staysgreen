@@ -85,6 +85,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 **Public status pages**
 
 - Server-side rendered, fast and SEO-friendly
+- Five distinct themes (Classic, Editorial, Terminal, Bento, Aurora) with light/dark support and a live 1:1 preview in the designer
 - Component groups with aggregate status labels (operational, degraded, partial outage, major outage, maintenance)
 - Per-page component display name and description overrides
 - Incident history with timeline updates, announcements and maintenance notices
@@ -218,7 +219,8 @@ Highlights:
 ## Architecture
 
 The monorepo contains four apps (`api`, `monitor`, `dashboard`, `statuspage`)
-and shared packages (`db`, `mailer`, `notifications`). The API is a Hono
+and shared packages (`db`, `mailer`, `notifications`, `status-page-themes`,
+`ui`). The API is a Hono
 service; the worker uses a PostgreSQL-backed scheduler with
 `FOR UPDATE SKIP LOCKED`; both frontends are Next.js apps with standalone
 output. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions,

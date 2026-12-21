@@ -8,10 +8,12 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/statuspage/package.json apps/statuspage/
 COPY packages/ui/package.json packages/ui/
+COPY packages/status-page-themes/package.json packages/status-page-themes/
 RUN pnpm install --frozen-lockfile --filter @staysgreen/statuspage...
 
 COPY apps/statuspage apps/statuspage
 COPY packages/ui packages/ui
+COPY packages/status-page-themes packages/status-page-themes
 RUN pnpm --filter @staysgreen/statuspage build
 
 FROM node:26-alpine

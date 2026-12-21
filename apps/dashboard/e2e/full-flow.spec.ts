@@ -60,7 +60,7 @@ test("full user flow", async ({ page }) => {
   await page.goto(`${STATUSPAGE_URL}/${PAGE_SLUG}`);
   await expect(page.getByRole("heading", { name: "E2E Status" })).toBeVisible();
   await expect(page.getByText("E2E Site")).toBeVisible();
-  await expect(page.locator(".sp-banner")).toBeVisible();
+  await expect(page.locator(".spt-classic-banner")).toBeVisible();
 
   // ---- cleanup: delete status page (confirm dialog) ----
   await page.goto("/status-pages");

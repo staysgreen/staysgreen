@@ -784,7 +784,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
     apiTool(runtime, {
       name: "status_pages_create",
       title: "Create status page",
-      description: "Create a status page with an optional slug and initial monitorIds.",
+      description: "Create a status page with an optional slug, initial monitorIds, theme and themeMode.",
       inputSchema: createStatusPageSchema,
       scopes: ["statuspages:write"],
       annotations: { idempotentHint: false },
@@ -796,7 +796,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       name: "status_pages_update",
       title: "Update status page",
       description:
-        "Update name, monitorIds, component group assignments/order, per-monitor displayName/description overrides, branding colors, announcement banner, upcoming-maintenance toggle or autoAnnounceMaintenance.",
+        "Update name, monitorIds, component group assignments/order, per-monitor displayName/description overrides, branding colors, announcement banner, upcoming-maintenance toggle, autoAnnounceMaintenance, visual theme (classic|minimal|terminal|cards|warm) or themeMode (system|light|dark).",
       inputSchema: updateStatusPageSchema.extend({ id: z.guid() }),
       scopes: ["statuspages:write"],
       annotations: { idempotentHint: true },
