@@ -753,7 +753,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-4 flex flex-wrap gap-3">
           <div className="min-w-[150px] flex-1">
             <Label htmlFor="m-alert-reminder" className="text-[13px]">
-              Reminder interval (minutes)
+              Reminder frequency (minutes)
             </Label>
             <Input
               id="m-alert-reminder"
