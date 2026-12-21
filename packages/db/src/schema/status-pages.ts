@@ -60,6 +60,10 @@ export const statusPageMonitors = pgTable(
     groupId: uuid("group_id").references(() => statusPageGroups.id, {
       onDelete: "set null",
     }),
+    // optional per-page overrides: a friendlier public label and a short
+    // description; null/empty falls back to monitors.name / no description
+    displayName: text("display_name"),
+    description: text("description"),
   },
   (table) => [unique("status_page_monitor_unique").on(table.statusPageId, table.monitorId)],
 );

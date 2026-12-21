@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, Copy, Image as ImageIcon } from "lucide-react";
+import { Check, Copy, Image as ImageIcon, Rss } from "lucide-react";
 import { toast } from "sonner";
 import {
   Button,
@@ -72,6 +72,9 @@ export function EmbedBadgeDialog({
     return `${base}?${params.toString()}`;
   }, [publicUrlBase, page.slug, style, uptime]);
 
+  const rssUrl = `${publicUrlBase}/${page.slug}/feed.xml`;
+  const atomUrl = `${publicUrlBase}/${page.slug}/atom.xml`;
+
   const htmlSnippet = `<img src="${badgeUrl}" alt="${page.name} status" height="20">`;
   const markdownSnippet = `![${page.name} status](${badgeUrl})`;
 
@@ -103,9 +106,10 @@ export function EmbedBadgeDialog({
       </DialogTrigger>
       <DialogContent data-testid="embed-badge-dialog" className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Embed status badge</DialogTitle>
+          <DialogTitle>Embed badge &amp; feeds</DialogTitle>
           <DialogDescription>
-            Add a live status badge for &ldquo;{page.name}&rdquo; to your README, docs or website.
+            Add a live status badge or syndication feed for &ldquo;{page.name}&rdquo; to your README,
+            docs or website.
           </DialogDescription>
         </DialogHeader>
 
@@ -192,6 +196,39 @@ export function EmbedBadgeDialog({
             </div>
           </TabsContent>
         </Tabs>
+
+        <div className="space-y-2.5 rounded-lg border border-border p-3">
+          <div className="flex items-center gap-2 text-[13px] font-medium">
+            <Rss className="size-3.5" />
+            Syndication feeds
+          </div>
+          <p className="text-xs text-muted-foreground">
+            RSS 2.0 and Atom 1.0 include incidents, incident updates, announcements and maintenance
+            windows. Readers and widgets can fetch them without authentication.
+          </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="w-14 shrink-0 text-xs font-medium text-muted-foreground">RSS 2.0</span>
+            <code
+              className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs"
+              data-testid="embed-feed-rss-url"
+              title={rssUrl}
+            >
+              {rssUrl}
+            </code>
+            {copyButton("RSS feed URL", rssUrl, "embed-feed-copy-rss")}
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="w-14 shrink-0 text-xs font-medium text-muted-foreground">Atom 1.0</span>
+            <code
+              className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs"
+              data-testid="embed-feed-atom-url"
+              title={atomUrl}
+            >
+              {atomUrl}
+            </code>
+            {copyButton("Atom feed URL", atomUrl, "embed-feed-copy-atom")}
+          </div>
+        </div>
 
         <p className="text-xs text-muted-foreground">
           When a public status page URL is not configured, snippets use a relative path — they work

@@ -796,7 +796,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       name: "status_pages_update",
       title: "Update status page",
       description:
-        "Update name, monitorIds, component group assignments/order, branding colors, announcement banner, upcoming-maintenance toggle or autoAnnounceMaintenance.",
+        "Update name, monitorIds, component group assignments/order, per-monitor displayName/description overrides, branding colors, announcement banner, upcoming-maintenance toggle or autoAnnounceMaintenance.",
       inputSchema: updateStatusPageSchema.extend({ id: z.guid() }),
       scopes: ["statuspages:write"],
       annotations: { idempotentHint: true },

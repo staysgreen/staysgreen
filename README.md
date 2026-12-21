@@ -85,16 +85,18 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 **Public status pages**
 
 - Server-side rendered, fast and SEO-friendly
-- Component groups, incident history, announcements and maintenance notices
+- Component groups with aggregate status labels (operational, degraded, partial outage, major outage, maintenance)
+- Per-page component display name and description overrides
+- Incident history with timeline updates, announcements and maintenance notices
 - Dedicated public postmortem content pages linked from incident history
   (each postmortem is marked private or public)
 - Custom domains with DNS verification
 - Logo and colour branding
-- RSS feeds for incident updates and maintenance notices
+- RSS 2.0 and Atom 1.0 feeds including incidents, updates, announcements and maintenance windows
 - E-mail subscriptions with double opt-in and one-click unsubscribe
 - Dashboard subscriber administration per status page: search/filter/pagination, counts, CSV export, resend confirmation, manual unsubscribe and delete
 - Degraded-state banner, row/group badges and amber slow-check bars
-- Embeddable status badges (operational, degraded, down, maintenance)
+- Embeddable status badges (operational, degraded, down, maintenance) with copy-ready badge and feed snippets
 
 **REST API**
 
@@ -103,7 +105,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 - Scope presets and custom scopes capped by workspace roles
 - OpenAPI 3.1 specification served at `GET /openapi.json` with a curl
   quickstart in [docs/API.md](docs/API.md)
-- Public status-page summary/history/RSS/badge JSON endpoints and authless
+- Public status-page summary/history/RSS/Atom/badge JSON endpoints and authless
   push-heartbeat URLs
 
 **Teams and operations**

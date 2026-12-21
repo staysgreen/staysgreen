@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { RSS_CONTENT_TYPE, feedResponse } from "../feeds";
 import { fetchPublicFeedRss, resolveHostToSlug } from "../view";
 
 export const dynamic = "force-dynamic";
@@ -13,14 +14,8 @@ export async function GET() {
   const host = (await headers()).get("host");
   const slug = await resolveHostToSlug(host);
   if (!slug) {
-    return new Response("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+    return feedResponse(null, RSS_CONTENT_TYPE);
   }
   const xml = await fetchPublicFeedRss(slug);
-  if (!xml) {
-    return new Response("Not found", { status: 404, headers: { "content-type": "text/plain" } });
-  }
-  return new Response(xml, {
-    status: 200,
-    headers: { "content-type": "application/rss+xml; charset=utf-8" },
-  });
+  return feedResponse(xml, RSS_CONTENT_TYPE);
 }

@@ -637,10 +637,43 @@ export const createStatusPageSchema = z.object({
   autoAnnounceMaintenance: z.boolean().optional(),
 });
 
+/**
+ * Optional per-page monitor text override: trimmed, blank/null clears the
+ * override (falling back to the monitor row), omitted leaves it untouched.
+ */
+const monitorOverrideTextSchema = (max: number, label: string) =>
+  z
+    .string()
+    .trim()
+    .max(max, `${label} must be at most ${max} characters`)
+    .nullable()
+    .optional()
+    .transform((value) =>
+      value === undefined ? undefined : value === null || value.length === 0 ? null : value,
+    );
+
 export const updateStatusPageSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     monitorIds: z.array(z.guid()).max(50).optional(),
+    /**
+     * Per-monitor public display overrides (displayName/description). Rides
+     * the same save as monitorIds/assignments; monitorIds must be on the page
+     * afterwards. Blank/null clears the override.
+     */
+    monitorOverrides: z
+      .array(
+        z.object({
+          monitorId: z.guid(),
+          displayName: monitorOverrideTextSchema(100, "displayName"),
+          description: monitorOverrideTextSchema(500, "description"),
+        }),
+      )
+      .max(50)
+      .refine((list) => new Set(list.map((o) => o.monitorId)).size === list.length, {
+        message: "duplicate monitorId in monitorOverrides",
+      })
+      .optional(),
     /**
      * Component-group assignment per monitor (rides the page save). Every
      * monitorId must be on the page after the monitorIds update; a groupId

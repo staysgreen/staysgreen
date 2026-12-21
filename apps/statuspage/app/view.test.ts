@@ -1,11 +1,24 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ notFound: vi.fn() }));
 
 import { PostmortemArticle } from "./postmortem-view";
-import { StatusPageView, type PublicPage, type PublicHistory, type PublicPostmortem } from "./view";
+import {
+  StatusPageView,
+  effectiveMonitorDescription,
+  effectiveMonitorName,
+  feedUrlFor,
+  rootFeedUrl,
+  type PublicPage,
+  type PublicHistory,
+  type PublicPostmortem,
+} from "./view";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function page(overrides: Partial<PublicPage> = {}): PublicPage {
   return {
@@ -310,5 +323,169 @@ describe("PostmortemArticle public content page", () => {
       createElement(PostmortemArticle, { postmortem: POSTMORTEM, backHref: "/" }),
     );
     expect(html).toContain('href="/"');
+  });
+});
+
+
+function overridePage(overrides: Partial<PublicPage> = {}): PublicPage {
+  return {
+    slug: "acme",
+    name: "Acme Status",
+    logoUrl: null,
+    accentColor: null,
+    backgroundColor: null,
+    monitors: [
+      {
+        id: "m1",
+        name: "API health",
+        displayName: "Public API",
+        description: "REST API for partners",
+        status: "up",
+        groupId: "g1",
+        position: 0,
+        uptime24h: 100,
+        lastCheckedAt: "2026-12-02T10:00:00.000Z",
+        recentChecks: [{ ok: true, checkedAt: "2026-12-02T10:00:00.000Z" }],
+      },
+      {
+        id: "m2",
+        name: "Database",
+        displayName: "  ",
+        description: "   ",
+        status: "down",
+        groupId: "g1",
+        position: 1,
+        uptime24h: 50,
+        lastCheckedAt: "2026-12-02T10:00:00.000Z",
+        recentChecks: [],
+      },
+      {
+        id: "m3",
+        name: "Worker",
+        status: "down",
+        groupId: "g2",
+        position: 2,
+        uptime24h: null,
+        lastCheckedAt: null,
+        recentChecks: [],
+      },
+    ],
+    groups: [
+      { id: "g1", name: "Core", monitorIds: ["m1", "m2"], position: 0 },
+      { id: "g2", name: "Jobs", monitorIds: ["m3"], position: 1 },
+    ],
+    ...overrides,
+  };
+}
+
+function overrideHistory(): PublicHistory {
+  return {
+    monitors: [],
+    maintenance: [],
+    incidents: {
+      items: [
+        {
+          id: "i1",
+          monitorId: "m1",
+          monitorName: "API health",
+          kind: "availability",
+          message: "503",
+          startedAt: "2026-12-01T08:00:00.000Z",
+          resolvedAt: "2026-12-01T09:00:00.000Z",
+          rootCause: null,
+          postmortemPublishedAt: null,
+          updates: [],
+        },
+      ],
+      page: 1,
+      pageSize: 10,
+      hasMore: false,
+    },
+  };
+}
+
+describe("effective monitor overrides", () => {
+  it("prefers trimmed display name and description overrides", () => {
+    expect(effectiveMonitorName({ name: "API", displayName: "  Public API  " })).toBe("Public API");
+    expect(effectiveMonitorName({ name: "API", displayName: "   " })).toBe("API");
+    expect(effectiveMonitorName({ name: "API", displayName: null })).toBe("API");
+    expect(effectiveMonitorDescription({ description: "  Core API  " })).toBe("Core API");
+    expect(effectiveMonitorDescription({ description: "   " })).toBeNull();
+  });
+});
+
+describe("StatusPageView overrides and feeds", () => {
+  it("renders displayName/description overrides with fallback, group labels and feed links", async () => {
+    const el = await StatusPageView({ page: overridePage(), history: overrideHistory() });
+    const html = renderToStaticMarkup(el);
+    expect(html).toContain("Public API");
+    expect(html).toContain("REST API for partners");
+    expect(html).not.toContain(">API health<"); // overridden in monitor + incident rows
+    expect(html).toContain("Database"); // blank displayName falls back to monitor name
+    expect(html).toContain("partial outage");
+    expect(html).toContain("major outage");
+    expect(html).toContain("Some systems are experiencing issues");
+    expect(html).toContain('href="/acme/feed.xml"');
+    expect(html).toContain('href="/acme/atom.xml"');
+  });
+
+  it("renders custom-domain root feed links with an empty basePath", async () => {
+    const el = await StatusPageView({
+      page: overridePage({ monitors: [], groups: [] }),
+      basePath: "",
+    });
+    const html = renderToStaticMarkup(el);
+    expect(html).toContain('href="/feed.xml"');
+    expect(html).toContain('href="/atom.xml"');
+    expect(html).toContain("All systems operational");
+  });
+
+  it("shows maintenance and degraded banners and badges", async () => {
+    const maintenance = overridePage({
+      monitors: [
+        {
+          id: "m1",
+          name: "API",
+          status: "down",
+          isInMaintenance: true,
+          uptime24h: null,
+          lastCheckedAt: null,
+          recentChecks: [],
+        },
+      ],
+      groups: [{ id: "g1", name: "Core", monitorIds: ["m1"], position: 0 }],
+    });
+    const maintenanceHtml = renderToStaticMarkup(await StatusPageView({ page: maintenance }));
+    expect(maintenanceHtml).toContain("Maintenance in progress");
+    expect(maintenanceHtml).toContain("maintenance");
+
+    const degraded = overridePage({
+      monitors: [
+        {
+          id: "m1",
+          name: "API",
+          status: "degraded",
+          uptime24h: null,
+          lastCheckedAt: null,
+          recentChecks: [],
+        },
+      ],
+      groups: [],
+    });
+    const degradedHtml = renderToStaticMarkup(await StatusPageView({ page: degraded }));
+    expect(degradedHtml).toContain("Some systems are experiencing degraded performance");
+    expect(degradedHtml).toContain("sp-banner-degraded");
+  });
+});
+
+describe("feed URL helpers", () => {
+  it("builds relative and absolute RSS/Atom URLs", () => {
+    expect(feedUrlFor("acme")).toBe("/acme/feed.xml");
+    expect(feedUrlFor("acme", "atom")).toBe("/acme/atom.xml");
+    expect(rootFeedUrl()).toBe("/feed.xml");
+    expect(rootFeedUrl("atom")).toBe("/atom.xml");
+    vi.stubEnv("STATUSPAGE_PUBLIC_URL", "https://status.example.com/");
+    expect(feedUrlFor("acme", "atom")).toBe("https://status.example.com/acme/atom.xml");
+    expect(rootFeedUrl("atom")).toBe("https://status.example.com/atom.xml");
   });
 });
