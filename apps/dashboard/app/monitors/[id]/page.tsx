@@ -44,6 +44,13 @@ import {
 import { MonitorDetailSkeleton } from "@/components/skeletons";
 import ThresholdEditor from "@/components/threshold-editor";
 import { API_URL } from "@/lib/api";
+import {
+  effectiveMaxRunSeconds,
+  formatRunDuration,
+  isPushRunning,
+  nextRunSummary,
+  pushEventUrls,
+} from "@staysgreen/schedule";
 
 export const dynamic = "force-dynamic";
 
@@ -243,14 +250,21 @@ async function MonitorDetailContent({
         </span>{" "}
         ·{" "}
         {monitor.type === "push" ? "push" : monitorTargetLabel(monitor)}{" "}
-        · every {monitor.intervalSeconds}s
+        {monitor.type === "push" && monitor.cronExpression ? (
+          <>
+            · schedule <code className="font-mono">{monitor.cronExpression}</code> (
+            {monitor.cronTimezone ?? "UTC"})
+          </>
+        ) : (
+          <>· every {monitor.intervalSeconds}s</>
+        )}
         {monitor.type !== "push" ? ` · timeout ${monitor.timeoutSeconds}s` : ""}
         · down after {monitor.failureThreshold} consecutive failure{monitor.failureThreshold === 1 ? "" : "s"}
         {monitor.responseTimeThresholdMs != null
           ? ` · degraded above ${monitor.responseTimeThresholdMs} ms for ${monitor.responseTimeThresholdConsecutive} slow check${monitor.responseTimeThresholdConsecutive === 1 ? "" : "s"}`
           : ""}
         {monitor.type === "push"
-          ? ` · grace ${monitor.graceSeconds ?? `${monitor.intervalSeconds}s (default)`}`
+          ? ` · grace ${monitor.graceSeconds ?? monitor.intervalSeconds}s${monitor.graceSeconds == null ? " (default)" : ""}`
           : ""}
         {monitor.slackWebhookUrl ? " · slack ✓" : ""}
         {monitor.telegramChatId ? " · telegram ✓" : ""}
@@ -304,14 +318,34 @@ async function MonitorDetailContent({
       {/* Active snooze: countdown + unsnooze (expired snoozes hide automatically) */}
       <SnoozeBanner monitor={monitor} />
 
-      {/* Push (heartbeat) monitors: push URL + regenerate + last received */}
-      {monitor.type === "push" && monitor.pushToken && (
-        <PushMonitorPanel
-          monitorId={monitor.id}
-          pushUrl={`${API_URL}/v1/push/${monitor.pushToken}`}
-          lastReceived={agoLabel(monitor.lastPushedAt)}
-        />
-      )}
+      {/* Push (heartbeat) monitors: URLs + running state + schedule summary */}
+      {monitor.type === "push" && monitor.pushToken && (() => {
+        const pushUrl = `${API_URL}/v1/push/${monitor.pushToken}`;
+        const urls = pushEventUrls(pushUrl);
+        const schedule = monitor.cronExpression
+          ? nextRunSummary(monitor.cronExpression, monitor.cronTimezone ?? "UTC", new Date())
+          : null;
+        return (
+          <PushMonitorPanel
+            monitorId={monitor.id}
+            pushUrl={pushUrl}
+            startUrl={urls.start}
+            finishUrl={urls.finish}
+            lastReceived={agoLabel(monitor.lastPushedAt)}
+            running={isPushRunning(monitor)}
+            lastStarted={agoLabel(monitor.lastStartedAt)}
+            lastFinished={agoLabel(monitor.lastFinishedAt)}
+            lastDuration={formatRunDuration(monitor.lastDurationMs)}
+            scheduleLabel={
+              monitor.cronExpression
+                ? `Cron ${monitor.cronExpression} · ${monitor.cronTimezone ?? "UTC"}`
+                : null
+            }
+            nextRunLabel={schedule?.label ?? null}
+            maxRunLabel={`${effectiveMaxRunSeconds(monitor)}s`}
+          />
+        );
+      })()}
 
       {/* Stat row */}
       <div className="mb-6 grid grid-cols-2 gap-x-6 gap-y-4 rounded-lg border border-border bg-card px-4 py-3.5 sm:flex sm:flex-wrap sm:items-center sm:gap-x-10">

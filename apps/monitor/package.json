@@ -13,6 +13,7 @@
     "@staysgreen/db": "workspace:*",
     "@staysgreen/mailer": "workspace:*",
     "@staysgreen/notifications": "workspace:*",
+    "@staysgreen/schedule": "workspace:*",
     "nodemailer": "^10.6.4",
     "pino": "^10.4.0"
   },

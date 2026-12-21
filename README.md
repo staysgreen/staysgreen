@@ -41,7 +41,9 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
   WHOIS domain-expiry checks (reminder window, stored expiry) and SMTP
   handshake checks (220 greeting, EHLO, optional STARTTLS)
 - Push / heartbeat monitors (dead-man's switch) for cron jobs and background
-  workers
+  workers, with optional 5-field cron schedules in any IANA timezone (late only
+  after an expected run is missed by grace) and start/finish lifecycle
+  heartbeats with max run duration and recorded run durations
 - Per-monitor intervals, timeouts, failure thresholds and grace periods
 - Response-time degradation alerts: slow-but-successful checks flip a monitor
   to `degraded` (performance incident) after a configurable threshold and

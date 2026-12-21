@@ -38,6 +38,11 @@ export interface ExportedMonitor {
   httpAssertions: HttpAssertion[] | null;
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
+  /** push monitors: heartbeat schedule + run lifecycle options */
+  graceSeconds: number | null;
+  cronExpression: string | null;
+  cronTimezone: string | null;
+  maxRunSeconds: number | null;
   /** dns monitors only */
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
@@ -83,13 +88,19 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     responseTimeThresholdConsecutive: m.responseTimeThresholdConsecutive ?? 3,
     keyword: m.keyword,
     invertKeyword: m.invertKeyword ?? false,
+    // http-only fields stay null for other types so exported files round-trip
+    // through createMonitorSchema (which rejects http fields on non-http rows).
+    httpMethod: m.type === "http" ? (m.httpMethod ?? "GET") : null,
     httpHeaders: m.httpHeaders ?? null,
-    httpMethod: m.httpMethod ?? "GET",
     httpBody: m.httpBody ?? null,
     httpExpectedStatus: m.httpExpectedStatus ?? null,
     httpAssertions: m.httpAssertions ?? null,
     expiryReminderDays: m.expiryReminderDays,
     ignoreTlsErrors: m.ignoreTlsErrors,
+    graceSeconds: m.graceSeconds ?? null,
+    cronExpression: m.cronExpression ?? null,
+    cronTimezone: m.cronTimezone ?? null,
+    maxRunSeconds: m.maxRunSeconds ?? null,
     dnsRecordType: m.dnsRecordType ?? null,
     dnsExpectedValue: m.dnsExpectedValue ?? null,
     grpcService: m.grpcService ?? null,

@@ -82,7 +82,8 @@ import {
   listPublicIncidents,
 } from "@staysgreen/db";
 import { listUpcomingMaintenance as listUpcomingMaintenanceOp, type UpcomingMaintenance } from "@staysgreen/db";
-import { recordPushPing as recordPushPingOp } from "@staysgreen/db";
+import { recordPushEvent as recordPushEventOp } from "@staysgreen/db";
+import { applyPushEvent, type PushEvent, type PushEventPatch } from "@staysgreen/schedule";
 import {
   listIncidentUpdates as listIncidentUpdatesOp,
   insertIncidentUpdate as insertIncidentUpdateOp,
@@ -126,6 +127,9 @@ interface MonitorInsertInput {
   expiryReminderDays?: number | null;
   ignoreTlsErrors?: boolean | null;
   graceSeconds?: number | null;
+  cronExpression?: string | null;
+  cronTimezone?: string | null;
+  maxRunSeconds?: number | null;
   keyword?: string | null;
   invertKeyword?: boolean | null;
   dnsRecordType?: string | null;
@@ -182,6 +186,12 @@ function monitorInsertValues(
     // push-only: token generated on create unless an import restores one
     pushToken: body.type === "push" ? (options.pushToken ?? crypto.randomUUID()) : null,
     graceSeconds: body.type === "push" ? (body.graceSeconds ?? null) : null,
+    cronExpression: body.type === "push" ? (body.cronExpression ?? null) : null,
+    cronTimezone:
+      body.type === "push" && body.cronExpression
+        ? (body.cronTimezone ?? "UTC")
+        : null,
+    maxRunSeconds: body.type === "push" ? (body.maxRunSeconds ?? null) : null,
     dnsRecordType: body.dnsRecordType ?? null,
     dnsExpectedValue: body.dnsExpectedValue ?? null,
     // type-specific new-check fields (grpc/whois/smtp); non-matching types
@@ -1147,12 +1157,21 @@ export function createRepositories(db: Database["db"]) {
     },
 
     /**
-     * Records an accepted heartbeat: ok check row (+ optional ?msg=) and the
-     * last_pushed_at stamp. No status/incident transitions — those belong to
-     * the worker's expiry evaluation (see claimLatePushMonitors in @staysgreen/db).
+     * Records an accepted push event (start or finish; a legacy single ping is
+     * a finish). Computes the timestamp/duration patch from the current monitor
+     * row, then records an ok check row + the patch. No status/incident
+     * transitions — those belong to the worker's expiry evaluation (see
+     * claimLatePushMonitors in @staysgreen/db).
      */
-    async recordPushPing(monitorId: string, message: string | null): Promise<void> {
-      await recordPushPingOp(db, monitorId, message);
+    async recordPushEvent(
+      monitor: Monitor,
+      event: PushEvent,
+      message: string | null,
+    ): Promise<PushEventPatch> {
+      const now = new Date();
+      const patch = applyPushEvent(monitor, event, now);
+      await recordPushEventOp(db, monitor.id, message, patch);
+      return patch;
     },
 
     /**

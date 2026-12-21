@@ -11,6 +11,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@staysgreen/schedule": "workspace:*",
     "@staysgreen/ui": "workspace:*",
     "cmdk": "^1.1.1",
     "lucide-react": "^1.88.0",

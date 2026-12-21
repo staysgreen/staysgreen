@@ -21,6 +21,12 @@ import {
   SelectValue,
 } from "@staysgreen/ui";
 import { toast } from "sonner";
+import {
+  CRON_SYNTAX_HELP,
+  nextRunSummary,
+  validateCronExpression,
+  validateTimeZone,
+} from "@staysgreen/schedule";
 import type { Monitor, MonitorType, NotificationChannel } from "@/lib/api";
 import { NO_ESCALATION_CHANNEL, parseReminderPolicy } from "@/lib/alert-policy";
 import {
@@ -184,6 +190,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [graceSeconds, setGraceSeconds] = useState(
     monitor?.graceSeconds?.toString() ?? "",
   );
+  const [cronExpression, setCronExpression] = useState(
+    monitor?.cronExpression ?? "",
+  );
+  const [cronTimezone, setCronTimezone] = useState(
+    monitor?.cronTimezone ?? "UTC",
+  );
+  const [maxRunSeconds, setMaxRunSeconds] = useState(
+    monitor?.maxRunSeconds?.toString() ?? "",
+  );
+  const [now, setNow] = useState<Date | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [telegramEnabled, setTelegramEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   // Relational notification channels (multi-select dropdown)
@@ -201,6 +218,13 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [escalationChannelId, setEscalationChannelId] = useState(
     monitor?.escalationChannelId ?? NO_ESCALATION_CHANNEL,
   );
+
+  // Client-side next-run preview (mounted-time clock avoids SSR hydration drift).
+  useEffect(() => {
+    setNow(new Date());
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     fetch("/api/notification-channels")
@@ -240,6 +264,23 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const legacySlack = editing && Boolean(monitor?.slackWebhookUrl);
   const legacyTelegram = editing && Boolean(monitor?.telegramChatId);
 
+  const cronTrim = cronExpression.trim();
+  const tzTrim = cronTimezone.trim() || "UTC";
+  const cronValidation = cronTrim ? validateCronExpression(cronTrim) : null;
+  const tzValidation = cronTrim ? validateTimeZone(tzTrim) : null;
+  const cronError =
+    (type === "push" && cronValidation && !cronValidation.ok
+      ? cronValidation.error
+      : undefined) ?? fieldErrors.cronExpression?.[0];
+  const tzError =
+    (type === "push" && tzValidation && !tzValidation.ok
+      ? tzValidation.error
+      : undefined) ?? fieldErrors.cronTimezone?.[0];
+  const nextRun =
+    type === "push" && cronTrim && cronValidation?.ok && tzValidation?.ok && now
+      ? nextRunSummary(cronTrim, tzTrim, now)
+      : null;
+
   const assertionErrors = showAssertionErrors ? validateAssertionRows(assertions) : {};
   const assertionSizeError =
     type === "http" ? assertionsSerializedSizeError(assertions) : null;
@@ -262,6 +303,32 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         toast.error(
           assertionSizeError ??
             "Fix the highlighted response assertion fields and try again.",
+        );
+        return;
+      }
+    }
+    if (type === "push") {
+      if (cronValidation && !cronValidation.ok) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          cronExpression: [cronValidation.error ?? "Invalid cron expression."],
+        }));
+        toast.error(cronValidation.error ?? "Invalid cron expression.");
+        return;
+      }
+      if (cronTrim && tzValidation && !tzValidation.ok) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          cronTimezone: [tzValidation.error ?? "Invalid timezone."],
+        }));
+        toast.error(tzValidation.error ?? "Invalid timezone.");
+        return;
+      }
+      if (fieldErrors.cronExpression?.length || fieldErrors.cronTimezone?.length) {
+        toast.error(
+          fieldErrors.cronExpression?.[0] ??
+            fieldErrors.cronTimezone?.[0] ??
+            "Check the schedule fields.",
         );
         return;
       }
@@ -297,6 +364,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       httpBody,
       httpExpectedStatus,
       graceSeconds,
+      cronExpression,
+      cronTimezone,
+      maxRunSeconds,
       grpcService,
       grpcTls,
       whoisServer,
@@ -333,9 +403,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             details?: { fieldErrors?: Record<string, string[]>; formErrors?: string[] };
           }
         | null;
-      const fieldErrors = errorBody?.details?.fieldErrors
-        ? Object.values(errorBody.details.fieldErrors).flat()
-        : [];
+      const nextFieldErrors = errorBody?.details?.fieldErrors ?? {};
+      setFieldErrors(nextFieldErrors);
+      const fieldErrors = Object.values(nextFieldErrors).flat();
       const firstError = fieldErrors[0] ?? errorBody?.details?.formErrors?.[0];
       toast.error(
         firstError ??
@@ -883,24 +953,147 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       )}
 
       {type === "push" && (
-        <div className="mb-4">
-          <Label htmlFor="m-grace" className="text-[13px]">
-            Grace period <span className="text-muted-foreground">(optional)</span>
-          </Label>
-          <Input
-            id="m-grace"
-            type="number"
-            min={0}
-            max={86400}
-            value={graceSeconds}
-            onChange={(e) => setGraceSeconds(e.target.value)}
-            placeholder="60"
-            className="mt-1.5 w-32 font-mono text-[13px]"
-          />
-          <p className="mt-1 text-[11.5px] text-muted-foreground">
-            Extra tolerance beyond the interval before the monitor is marked
-            down ({interval}s interval +{" "}
-            {graceSeconds ? `${graceSeconds}s` : `${interval}s default`} grace).
+        <div className="mb-4 space-y-3.5 rounded-md border border-border bg-muted/25 p-3.5">
+          <div>
+            <p className="text-[13px] font-medium">Heartbeat schedule</p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              Leave the cron expression empty for simple interval + grace
+              heartbeats. With a schedule, the monitor only goes down after an
+              expected run is missed by the grace period.
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px]">
+            <div className="min-w-0">
+              <Label htmlFor="m-cron" className="text-[13px]">
+                Cron schedule <span className="text-muted-foreground">(optional)</span>
+              </Label>
+              <Input
+                id="m-cron"
+                data-testid="push-cron-input"
+                value={cronExpression}
+                onChange={(e) => {
+                  setCronExpression(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, cronExpression: [] }));
+                }}
+                placeholder="0 2 * * *"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(cronError)}
+                aria-describedby={cronError ? "m-cron-error" : "m-cron-help"}
+                className="mt-1.5 font-mono text-[13px]"
+              />
+              <p id="m-cron-help" className="mt-1 text-[11.5px] text-muted-foreground">
+                {CRON_SYNTAX_HELP}
+              </p>
+              {cronError && (
+                <p id="m-cron-error" role="alert" className="mt-1.5 text-[12px] text-down-text">
+                  {cronError}
+                </p>
+              )}
+            </div>
+            <div className="min-w-0">
+              <Label htmlFor="m-cron-tz" className="text-[13px]">
+                Timezone
+              </Label>
+              <Input
+                id="m-cron-tz"
+                data-testid="push-cron-tz-input"
+                list="iana-timezones"
+                value={cronTimezone}
+                onChange={(e) => {
+                  setCronTimezone(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, cronTimezone: [] }));
+                }}
+                placeholder="UTC"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(tzError)}
+                aria-describedby={tzError ? "m-cron-tz-error" : "m-cron-tz-help"}
+                className="mt-1.5 font-mono text-[13px]"
+              />
+              <datalist id="iana-timezones">
+                {["UTC", "Europe/Berlin", "Europe/Istanbul", "Europe/London", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Tokyo", "Asia/Singapore", "Australia/Sydney"].map((tz) => (
+                  <option key={tz} value={tz} />
+                ))}
+              </datalist>
+              <p id="m-cron-tz-help" className="mt-1 text-[11.5px] text-muted-foreground">
+                IANA timezone, default UTC.
+              </p>
+              {tzError && (
+                <p id="m-cron-tz-error" role="alert" className="mt-1.5 text-[12px] text-down-text">
+                  {tzError}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {nextRun && (
+            <div
+              data-testid="push-next-run"
+              className="flex flex-col gap-0.5 rounded-md border border-border bg-background/60 px-2.5 py-2 text-[12.5px] sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-2"
+            >
+              <span className="font-medium">Next expected run</span>
+              <span className="break-words text-muted-foreground">{nextRun.label}</span>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="min-w-0">
+              <Label htmlFor="m-grace" className="text-[13px]">
+                Grace period <span className="text-muted-foreground">(seconds, optional)</span>
+              </Label>
+              <Input
+                id="m-grace"
+                type="number"
+                min={0}
+                max={86400}
+                value={graceSeconds}
+                onChange={(e) => setGraceSeconds(e.target.value)}
+                placeholder={interval || "60"}
+                className="mt-1.5 w-full font-mono text-[13px] sm:w-32"
+              />
+              <p className="mt-1 text-[11.5px] text-muted-foreground">
+                {cronTrim
+                  ? `Tolerance after each expected run before the monitor is marked down (${graceSeconds ? `${graceSeconds}s` : `${interval || "60"}s default`}).`
+                  : `Extra tolerance beyond the interval (${interval || "60"}s interval + ${graceSeconds ? `${graceSeconds}s` : `${interval || "60"}s default`} grace).`}
+              </p>
+              {fieldErrors.graceSeconds?.[0] && (
+                <p role="alert" className="mt-1 text-[12px] text-down-text">
+                  {fieldErrors.graceSeconds[0]}
+                </p>
+              )}
+            </div>
+            <div className="min-w-0">
+              <Label htmlFor="m-max-run" className="text-[13px]">
+                Max run duration <span className="text-muted-foreground">(seconds, optional)</span>
+              </Label>
+              <Input
+                id="m-max-run"
+                data-testid="push-max-run-input"
+                type="number"
+                min={1}
+                max={86400}
+                value={maxRunSeconds}
+                onChange={(e) => setMaxRunSeconds(e.target.value)}
+                placeholder={`${Number(interval || 60) + Number(graceSeconds || interval || 60)}`}
+                className="mt-1.5 w-full font-mono text-[13px] sm:w-32"
+              />
+              <p className="mt-1 text-[11.5px] text-muted-foreground">
+                A started run (?event=start) with no finish ping within this
+                window marks the monitor down. Default: interval + grace.
+              </p>
+              {fieldErrors.maxRunSeconds?.[0] && (
+                <p role="alert" className="mt-1 text-[12px] text-down-text">
+                  {fieldErrors.maxRunSeconds[0]}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <p className="text-[11.5px] text-muted-foreground">
+            The interval below controls how often the worker re-evaluates the
+            monitor and is also the default grace period.
           </p>
         </div>
       )}

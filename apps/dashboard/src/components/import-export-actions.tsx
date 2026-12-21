@@ -36,8 +36,15 @@ function parsePreview(raw: string): { count: number; invalid: number } | { error
   if (!Array.isArray(monitors)) return { error: 'Expected an object with a "monitors" array (export file format).' };
   let invalid = 0;
   for (const entry of monitors) {
-    const e = entry as { name?: unknown; target?: unknown };
-    if (!e || typeof e !== "object" || typeof e.name !== "string" || e.name.length === 0 || typeof e.target !== "string" || e.target.length === 0) {
+    const e = entry as { name?: unknown; target?: unknown; type?: unknown };
+    const needsTarget = e?.type !== "push";
+    if (
+      !e ||
+      typeof e !== "object" ||
+      typeof e.name !== "string" ||
+      e.name.length === 0 ||
+      (needsTarget && (typeof e.target !== "string" || e.target.length === 0))
+    ) {
       invalid += 1;
     }
   }

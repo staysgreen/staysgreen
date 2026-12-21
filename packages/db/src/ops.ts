@@ -252,6 +252,12 @@ function mapMonitorRow(r: Record<string, unknown>): Monitor {
     pushToken: (r.push_token as string | null) ?? null,
     lastPushedAt: r.last_pushed_at ? new Date(r.last_pushed_at as string) : null,
     graceSeconds: r.grace_seconds != null ? Number(r.grace_seconds) : null,
+    cronExpression: (r.cron_expression as string | null) ?? null,
+    cronTimezone: (r.cron_timezone as string | null) ?? null,
+    maxRunSeconds: r.max_run_seconds != null ? Number(r.max_run_seconds) : null,
+    lastStartedAt: r.last_started_at ? new Date(r.last_started_at as string) : null,
+    lastFinishedAt: r.last_finished_at ? new Date(r.last_finished_at as string) : null,
+    lastDurationMs: r.last_duration_ms != null ? Number(r.last_duration_ms) : null,
     dnsRecordType: (r.dns_record_type as string | null) ?? null,
     dnsExpectedValue: (r.dns_expected_value as string | null) ?? null,
     grpcService: (r.grpc_service as string | null) ?? null,
@@ -310,18 +316,20 @@ export async function claimDueMonitors(db: Db, limit = 50): Promise<Monitor[]> {
 /**
  * Claims push (heartbeat) monitors that need a worker-side evaluation:
  *
- * 1. OVERDUE — silence exceeded interval_seconds + grace_seconds (grace
- *    defaults to interval, i.e. 2 × interval total). Re-evaluated at most once
- *    per interval so repeated evaluations count toward failureThreshold like
- *    failed checks of other monitor types; the first evaluation past the
- *    threshold flips the monitor down and opens an incident through the same
- *    decideWithThreshold path as every other type. Never checked before the
- *    grace period expires — a monitor that has never been pushed uses
- *    created_at as the reference.
- * 2. RECOVERED — a heartbeat arrived since the last evaluation. The ping
- *    endpoint itself only records the check + stamps last_pushed_at; the
- *    incident close (and its notifications) happens here, so recovery always
- *    goes through the same notification path as any other type.
+ * 1. OVERDUE (interval mode, cron_expression IS NULL) — silence exceeded
+ *    interval_seconds + grace_seconds (grace defaults to interval, i.e. 2 ×
+ *    interval total), or a started run exceeded max_run_seconds (default
+ *    interval + grace). Re-evaluated at most once per interval so repeated
+ *    evaluations count toward failureThreshold like failed checks of other
+ *    monitor types.
+ * 2. SCHEDULE (cron_expression IS NOT NULL) — evaluated once per interval;
+ *    the pure schedule helper decides whether the latest expected run is
+ *    still inside its grace window, missed, or satisfied. Cron expressions
+ *    stay out of SQL so timezone/DST semantics live in one tested module.
+ * 3. EVENT / RECOVERED — a heartbeat (last_pushed_at), start
+ *    (last_started_at) or finish (last_finished_at) arrived since the last
+ *    evaluation. The ping endpoint itself only records events; incident
+ *    open/close always happen here through the same path as every other type.
  *
  * last_checked_at doubles as the lock stamp (same pattern as claimDueMonitors).
  */
@@ -332,15 +340,37 @@ export async function claimLatePushMonitors(db: Db, limit = 50): Promise<Monitor
       WHERE type = 'push'
         AND status <> 'paused'
         AND (
-          (
-            now() - coalesce(last_pushed_at, created_at)
-              > make_interval(secs => interval_seconds + coalesce(grace_seconds, interval_seconds))
+          (last_pushed_at IS NOT NULL
+           AND (last_checked_at IS NULL OR last_pushed_at > last_checked_at))
+          OR (last_started_at IS NOT NULL
+              AND (last_checked_at IS NULL OR last_started_at > last_checked_at))
+          OR (last_finished_at IS NOT NULL
+              AND (last_checked_at IS NULL OR last_finished_at > last_checked_at))
+          OR (
+            cron_expression IS NOT NULL
             AND (last_checked_at IS NULL
                  OR last_checked_at + make_interval(secs => interval_seconds) <= now())
           )
           OR (
-            last_pushed_at IS NOT NULL
-            AND (last_checked_at IS NULL OR last_pushed_at > last_checked_at)
+            cron_expression IS NULL
+            AND (
+              (
+                (last_started_at IS NULL
+                 OR (last_finished_at IS NOT NULL AND last_finished_at >= last_started_at))
+                AND now() - coalesce(last_pushed_at, created_at)
+                  > make_interval(secs => interval_seconds + coalesce(grace_seconds, interval_seconds))
+                AND (last_checked_at IS NULL
+                     OR last_checked_at + make_interval(secs => interval_seconds) <= now())
+              )
+              OR (
+                last_started_at IS NOT NULL
+                AND (last_finished_at IS NULL OR last_started_at > last_finished_at)
+                AND now() - last_started_at
+                  > make_interval(secs => coalesce(max_run_seconds, interval_seconds + coalesce(grace_seconds, interval_seconds)))
+                AND (last_checked_at IS NULL
+                     OR last_checked_at + make_interval(secs => interval_seconds) <= now())
+              )
+            )
           )
         )
       ORDER BY last_checked_at NULLS FIRST
@@ -436,11 +466,31 @@ export async function claimDueReminders(db: Db, limit = 50): Promise<DueReminder
   }));
 }
 
+/** Column patch accepted by recordPushEvent. */
+export type PushEventPatch = Partial<
+  Pick<Monitor, "lastStartedAt" | "lastFinishedAt" | "lastPushedAt" | "lastDurationMs">
+>;
+
 /**
- * Records an accepted heartbeat: an ok check row (response time null; optional
- * operator message from ?msg=) plus the last_pushed_at stamp in one place.
- * The ping endpoint only ever records — status/incident transitions belong to
- * the worker's expiry evaluation (see claimLatePushMonitors).
+ * Records an accepted push event: an ok check row (response time null;
+ * optional operator message from ?msg=) plus the event-specific monitor
+ * timestamp patch (start, finish/legacy ping, duration). The ping endpoint
+ * only ever records — status/incident transitions belong to the worker's
+ * expiry evaluation (see claimLatePushMonitors).
+ */
+export async function recordPushEvent(
+  db: Db,
+  monitorId: string,
+  message: string | null,
+  patch: PushEventPatch,
+): Promise<void> {
+  await recordCheck(db, monitorId, { ok: true, responseTimeMs: null, message });
+  await db.update(monitors).set(patch).where(eq(monitors.id, monitorId));
+}
+
+/**
+ * Backwards-compatible single-ping helper: records the check and stamps both
+ * last_pushed_at and last_finished_at (legacy pings count as a finish).
  */
 export async function recordPushPing(
   db: Db,
@@ -448,8 +498,10 @@ export async function recordPushPing(
   message: string | null,
   pushedAt: Date = new Date(),
 ): Promise<void> {
-  await recordCheck(db, monitorId, { ok: true, responseTimeMs: null, message });
-  await db.update(monitors).set({ lastPushedAt: pushedAt }).where(eq(monitors.id, monitorId));
+  await recordPushEvent(db, monitorId, message, {
+    lastPushedAt: pushedAt,
+    lastFinishedAt: pushedAt,
+  });
 }
 
 export async function recordCheck(db: Db, monitorId: string, outcome: CheckOutcome): Promise<void> {

@@ -96,8 +96,26 @@ export const monitors = pgTable(
     // push-only: extra tolerance on top of interval_seconds. A push monitor is
     // flagged down when now - coalesce(last_pushed_at, created_at) exceeds
     // interval_seconds + grace_seconds; null = grace defaults to interval
-    // (i.e. total allowed silence = 2 × interval).
+    // (i.e. total allowed silence = 2 × interval). With a cron schedule this is
+    // the tolerance after each expected run before it is considered missed.
     graceSeconds: integer("grace_seconds"),
+    // push-only: optional 5-field cron schedule (minute hour day-of-month month
+    // day-of-week). Null = the interval + grace silence rule above; non-null =
+    // the worker only marks the monitor down after an expected run is missed
+    // by grace_seconds. The schedule timezone is an IANA name (defaults UTC).
+    cronExpression: text("cron_expression"),
+    cronTimezone: text("cron_timezone"),
+    // push-only: max seconds a started run may stay unfinished before the
+    // monitor is flagged down. Null = interval_seconds + grace (the same
+    // tolerated-silence window used for simple heartbeats).
+    maxRunSeconds: integer("max_run_seconds"),
+    // push-only: most recent start event (?event=start) and finish event
+    // (?event=finish or the legacy single ping). A run is in progress when
+    // last_started_at is newer than last_finished_at.
+    lastStartedAt: timestamp("last_started_at", { withTimezone: true }),
+    lastFinishedAt: timestamp("last_finished_at", { withTimezone: true }),
+    // duration of the last completed start→finish run, in milliseconds
+    lastDurationMs: integer("last_duration_ms"),
     // dns-only options. The record type is constrained to A/AAAA/CNAME/MX/TXT/NS
     // at the API validation layer (zod) rather than a pg enum, so adding new
     // record types never needs a migration.

@@ -45,6 +45,12 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     pushToken: null,
     lastPushedAt: null,
     graceSeconds: null,
+    cronExpression: null,
+    cronTimezone: null,
+    maxRunSeconds: null,
+    lastStartedAt: null,
+    lastFinishedAt: null,
+    lastDurationMs: null,
     dnsRecordType: null,
     dnsExpectedValue: null,
     lastCheckedAt: null,
@@ -334,7 +340,24 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     rotatePushToken: vi
       .fn()
       .mockResolvedValue(makeMonitor({ type: "push", pushToken: "99999999-9999-9999-9999-999999999999" })),
-    recordPushPing: vi.fn().mockResolvedValue(undefined),
+    recordPushEvent: vi.fn().mockImplementation(
+      (
+        _monitor: unknown,
+        event: "start" | "finish",
+      ): Promise<{
+        lastStartedAt?: Date;
+        lastPushedAt?: Date;
+        lastFinishedAt?: Date;
+        lastDurationMs?: number;
+      }> => {
+        const now = new Date("2026-06-01T01:00:00Z");
+        return Promise.resolve(
+          event === "start"
+            ? { lastStartedAt: now }
+            : { lastPushedAt: now, lastFinishedAt: now },
+        );
+      },
+    ),
     // status page subscribers
     findSubscriberByEmail: vi.fn().mockResolvedValue(null),
     upsertSubscriber: vi
@@ -5474,18 +5497,233 @@ function viewerRepos(overrides: Partial<Repos> = {}): Repos {
   });
 }
 
+describe("push monitor schedules (API)", () => {
+  it("creates a push monitor with a cron schedule, timezone and max run duration", async () => {
+    const repos = fakeRepos({
+      insertMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({
+          type: "push",
+          pushToken: "abababab-abab-abab-abab-abababababab",
+          cronExpression: "0 2 * * *",
+          cronTimezone: "Europe/Berlin",
+          maxRunSeconds: 600,
+        }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "nightly",
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Europe/Berlin",
+        maxRunSeconds: 600,
+        graceSeconds: 300,
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Europe/Berlin",
+        maxRunSeconds: 600,
+        graceSeconds: 300,
+      }),
+    );
+  });
+
+  it("rejects an invalid cron expression with a helpful field error", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ name: "bad", type: "push", cronExpression: "0 0 2 * * *" }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; details: { fieldErrors: Record<string, string[]> } };
+    expect(body.error).toBe("invalid_body");
+    expect(body.details.fieldErrors.cronExpression?.[0]).toContain("5 fields");
+    expect(repos.insertMonitor).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown timezone with examples", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "bad",
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Mars/Olympus",
+      }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { details: { fieldErrors: Record<string, string[]> } };
+    expect(body.details.fieldErrors.cronTimezone?.[0]).toContain("Unknown timezone");
+  });
+
+  it("rejects schedule fields on non-push monitors", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "site",
+        type: "http",
+        target: "https://example.com",
+        cronExpression: "0 2 * * *",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain("schedule fields are only valid for push monitors");
+  });
+
+  it("updates cron schedule fields via PATCH and defaults a missing timezone to UTC", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "push", cronExpression: null, cronTimezone: null })),
+      updateMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "push", cronExpression: "0 2 * * *", cronTimezone: "UTC" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ cronExpression: "0 2 * * *" }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, {
+      cronExpression: "0 2 * * *",
+      cronTimezone: "UTC",
+    });
+  });
+
+  it("clearing the cron expression clears the stored timezone", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "push", cronExpression: "0 2 * * *", cronTimezone: "Europe/Berlin" }),
+      ),
+      updateMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "push" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ cronExpression: null }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, {
+      cronExpression: null,
+      cronTimezone: null,
+    });
+  });
+
+  it("rejects a timezone PATCH without an effective cron expression", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "push", cronExpression: null, cronTimezone: null })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ cronTimezone: "UTC" }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { details: { fieldErrors: Record<string, string[]> } };
+    expect(body.details.fieldErrors.cronTimezone?.[0]).toContain("requires cronExpression");
+    expect(repos.updateMonitor).not.toHaveBeenCalled();
+  });
+
+  it("rejects push schedule PATCH fields for non-push monitors", async () => {
+    const repos = fakeRepos({ getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "http" })) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ cronExpression: "0 2 * * *", maxRunSeconds: 300 }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { details: { fieldErrors: Record<string, string[]> } };
+    expect(body.details.fieldErrors.cronExpression?.[0]).toContain("only valid for push");
+    expect(body.details.fieldErrors.maxRunSeconds?.[0]).toContain("only valid for push");
+    expect(repos.updateMonitor).not.toHaveBeenCalled();
+  });
+
+  it("exports and imports push schedule/lifecycle settings round-trip", async () => {
+    const repos = fakeRepos({
+      listMonitors: vi.fn().mockResolvedValue([
+        makeMonitor({
+          type: "push",
+          target: "push",
+          graceSeconds: 300,
+          cronExpression: "0 2 * * *",
+          cronTimezone: "Europe/Berlin",
+          maxRunSeconds: 600,
+        }),
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const exportRes = await app.request("/v1/monitors/export", { headers: authed(await authedToken()) });
+    expect(exportRes.status).toBe(200);
+    const exported = (await exportRes.json()) as { monitors: Array<Record<string, unknown>> };
+    expect(exported.monitors[0]).toMatchObject({
+      type: "push",
+      graceSeconds: 300,
+      cronExpression: "0 2 * * *",
+      cronTimezone: "Europe/Berlin",
+      maxRunSeconds: 600,
+    });
+
+    const importRes = await app.request("/v1/monitors/import", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ monitors: [exported.monitors[0]] }),
+    });
+    expect(importRes.status).toBe(200);
+    expect(await importRes.json()).toEqual({ created: 1, failed: [] });
+    expect(repos.insertMonitor).toHaveBeenLastCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Europe/Berlin",
+        maxRunSeconds: 600,
+        graceSeconds: 300,
+      }),
+    );
+  });
+});
+
 describe("push (heartbeat) endpoint", () => {
-  it("accepts an authless GET ping and returns the monitor status", async () => {
+  it("accepts an authless GET ping and returns the monitor status (legacy finish)", async () => {
     const repos = fakeRepos({
       getMonitorByPushToken: vi.fn().mockResolvedValue(makeMonitor({ type: "push", status: "up" })),
     });
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(`/v1/push/${PUSH_TOKEN}`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; status: string };
+    const body = (await res.json()) as {
+      ok: boolean;
+      event: string;
+      status: string;
+      lastPushedAt: string | null;
+    };
     expect(body.ok).toBe(true);
+    expect(body.event).toBe("finish");
     expect(body.status).toBe("up");
-    expect(repos.recordPushPing).toHaveBeenCalledWith(MONITOR_ID, null);
+    expect(body.lastPushedAt).toBe("2026-06-01T01:00:00.000Z");
+    expect(repos.recordPushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "finish",
+      null,
+    );
   });
 
   it("accepts POST with an optional ?msg= note", async () => {
@@ -5495,7 +5733,98 @@ describe("push (heartbeat) endpoint", () => {
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     const res = await app.request(`/v1/push/${PUSH_TOKEN}?msg=nightly%20import%20done`, { method: "POST" });
     expect(res.status).toBe(200);
-    expect(repos.recordPushPing).toHaveBeenCalledWith(MONITOR_ID, "nightly import done");
+    expect(repos.recordPushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "finish",
+      "nightly import done",
+    );
+  });
+
+  it("accepts ?event=start and returns the started timestamp", async () => {
+    const repos = fakeRepos({
+      getMonitorByPushToken: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "push", status: "up", lastPushedAt: new Date("2026-05-31T01:00:00Z") }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/push/${PUSH_TOKEN}?event=start`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      event: string;
+      lastStartedAt?: string;
+      lastPushedAt: string | null;
+      durationMs?: number;
+    };
+    expect(body.event).toBe("start");
+    expect(body.lastStartedAt).toBe("2026-06-01T01:00:00.000Z");
+    expect(body.lastPushedAt).toBe("2026-05-31T01:00:00.000Z");
+    expect(body.durationMs).toBeUndefined();
+    expect(repos.recordPushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "start",
+      null,
+    );
+  });
+
+  it("accepts ?event=finish via query and JSON body events on POST", async () => {
+    const repos = fakeRepos({
+      getMonitorByPushToken: vi.fn().mockResolvedValue(makeMonitor({ type: "push", status: "up" })),
+      recordPushEvent: vi.fn().mockResolvedValue({
+        lastPushedAt: new Date("2026-06-01T01:05:00Z"),
+        lastFinishedAt: new Date("2026-06-01T01:05:00Z"),
+        lastDurationMs: 300_000,
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+
+    const queryRes = await app.request(`/v1/push/${PUSH_TOKEN}?event=finish&msg=done`);
+    expect(queryRes.status).toBe(200);
+    expect(repos.recordPushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "finish",
+      "done",
+    );
+
+    const bodyRes = await app.request(`/v1/push/${PUSH_TOKEN}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "start", msg: "starting import" }),
+    });
+    expect(bodyRes.status).toBe(200);
+    expect(repos.recordPushEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "start",
+      "starting import",
+    );
+
+    (repos.recordPushEvent as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      lastPushedAt: new Date("2026-06-01T01:05:00Z"),
+      lastFinishedAt: new Date("2026-06-01T01:05:00Z"),
+      lastDurationMs: 300_000,
+    });
+    const finishBody = await app.request(`/v1/push/${PUSH_TOKEN}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "finish" }),
+    });
+    const finishJson = (await finishBody.json()) as { event: string; durationMs?: number; lastFinishedAt?: string };
+    expect(finishJson.event).toBe("finish");
+    expect(finishJson.durationMs).toBe(300_000);
+    expect(finishJson.lastFinishedAt).toBe("2026-06-01T01:05:00.000Z");
+  });
+
+  it("rejects an unknown event with a helpful 400", async () => {
+    const repos = fakeRepos({
+      getMonitorByPushToken: vi.fn().mockResolvedValue(makeMonitor({ type: "push" })),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/push/${PUSH_TOKEN}?event=restart`);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("invalid_event");
+    expect(body.message).toContain("start");
+    expect(repos.recordPushEvent).not.toHaveBeenCalled();
   });
 
   it("truncates an overlong msg to 500 chars", async () => {
@@ -5504,7 +5833,11 @@ describe("push (heartbeat) endpoint", () => {
     });
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
     await app.request(`/v1/push/${PUSH_TOKEN}?msg=${"x".repeat(600)}`);
-    expect(repos.recordPushPing).toHaveBeenCalledWith(MONITOR_ID, "x".repeat(500));
+    expect(repos.recordPushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MONITOR_ID }),
+      "finish",
+      "x".repeat(500),
+    );
   });
 
   it("404s on an unknown token without enumeration hints", async () => {
@@ -5513,7 +5846,7 @@ describe("push (heartbeat) endpoint", () => {
     const res = await app.request(`/v1/push/${PUSH_TOKEN}`);
     expect(res.status).toBe(404);
     expect(((await res.json()) as { error: string }).error).toBe("not_found");
-    expect(repos.recordPushPing).not.toHaveBeenCalled();
+    expect(repos.recordPushEvent).not.toHaveBeenCalled();
   });
 
   it("404s on a malformed token without touching the uuid lookup", async () => {

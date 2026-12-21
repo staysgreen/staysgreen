@@ -17,6 +17,7 @@
     "@staysgreen/db": "workspace:*",
     "@staysgreen/mailer": "workspace:*",
     "@staysgreen/notifications": "workspace:*",
+    "@staysgreen/schedule": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
     "ioredis": "^6.1.1",
