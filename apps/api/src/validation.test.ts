@@ -695,4 +695,163 @@ describe("updateNotificationChannelSchema", () => {
     expect(updateNotificationChannelSchema.safeParse({ notifyOn: "sometimes" }).success).toBe(false);
     expect(updateNotificationChannelSchema.safeParse({ webhookSecret: "x".repeat(257) }).success).toBe(false);
   });
+
+  it("accepts the ntfy, Gotify, Teams and PagerDuty fields with strict validation", () => {
+    expect(
+      updateNotificationChannelSchema.safeParse({
+        ntfyServerUrl: "https://ntfy.sh",
+        ntfyTopic: "ops_alerts",
+        ntfyToken: "tk_abc",
+        ntfyPriority: 5,
+        ntfyTags: "warning,rotating_light",
+      }).success,
+    ).toBe(true);
+    expect(updateNotificationChannelSchema.safeParse({ ntfyPriority: 6 }).success).toBe(false);
+    expect(
+      updateNotificationChannelSchema.safeParse({
+        gotifyServerUrl: "http://gotify.local:8080",
+        gotifyAppToken: "A.secret",
+        gotifyPriority: 10,
+      }).success,
+    ).toBe(true);
+    expect(updateNotificationChannelSchema.safeParse({ gotifyPriority: 11 }).success).toBe(false);
+    expect(updateNotificationChannelSchema.safeParse({ gotifyPriority: -1 }).success).toBe(false);
+    expect(
+      updateNotificationChannelSchema.safeParse({
+        teamsWebhookUrl: "https://contoso.webhook.office.com/webhookb2/abc",
+      }).success,
+    ).toBe(true);
+    expect(updateNotificationChannelSchema.safeParse({ teamsWebhookUrl: "http://contoso.webhook.office.com/x" }).success)
+      .toBe(false);
+    expect(
+      updateNotificationChannelSchema.safeParse({
+        pagerdutyRoutingKey: "0123456789abcdef0123456789abcdef",
+      }).success,
+    ).toBe(true);
+    expect(updateNotificationChannelSchema.safeParse({ pagerdutyRoutingKey: "short" }).success).toBe(false);
+  });
+});
+
+describe("createNotificationChannelSchema — ntfy, Gotify, Teams and PagerDuty", () => {
+  const slack = { name: "Ops Slack", type: "slack", slackWebhookUrl: "https://hooks.slack.com/services/T/B/X" };
+  const webhook = { name: "Ops hook", type: "webhook", webhookUrl: "https://hooks.example.com/monitor" };
+  const ntfy = {
+    name: "Ops ntfy",
+    type: "ntfy",
+    ntfyServerUrl: "https://ntfy.sh",
+    ntfyTopic: "staysgreen_alerts",
+  };
+  const gotify = {
+    name: "Ops Gotify",
+    type: "gotify",
+    gotifyServerUrl: "https://gotify.example.com",
+    gotifyAppToken: "A.secretToken",
+  };
+  const teams = {
+    name: "Ops Teams",
+    type: "teams",
+    teamsWebhookUrl: "https://contoso.webhook.office.com/webhookb2/123/IncomingWebhook/abc",
+  };
+  const pagerduty = {
+    name: "Ops PagerDuty",
+    type: "pagerduty",
+    pagerdutyRoutingKey: "0123456789abcdef0123456789abcdef",
+  };
+
+  it("accepts valid configs for every new type", () => {
+    expect(createNotificationChannelSchema.safeParse(ntfy).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse(gotify).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse(teams).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse(pagerduty).success).toBe(true);
+    expect(
+      createNotificationChannelSchema.safeParse({
+        ...ntfy,
+        ntfyToken: "tk_secret",
+        ntfyPriority: 4,
+        ntfyTags: "warning,skull",
+      }).success,
+    ).toBe(true);
+    expect(
+      createNotificationChannelSchema.safeParse({ ...gotify, gotifyPriority: 7 }).success,
+    ).toBe(true);
+  });
+
+  it("requires the per-type required fields", () => {
+    expect(createNotificationChannelSchema.safeParse({ name: "N", type: "ntfy" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTopic: undefined }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ name: "G", type: "gotify" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyAppToken: undefined }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ name: "T", type: "teams" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ name: "P", type: "pagerduty" }).success).toBe(false);
+  });
+
+  it("validates ntfy server URL, topic, token, priority and tags", () => {
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyServerUrl: "ftp://ntfy.sh" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyServerUrl: "https://u:p@ntfy.sh" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyServerUrl: "https://ntfy.sh/?x=1" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyServerUrl: "not a url" }).success).toBe(false);
+    // http is allowed for self-hosted ntfy
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyServerUrl: "http://ntfy.local:8080" }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTopic: "has space" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTopic: "a".repeat(65) }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTopic: "bad/topic" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTopic: "ok-topic_1" }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyToken: "bad token" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyToken: "x".repeat(513) }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyPriority: 0 }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyPriority: 6 }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyPriority: 1 }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTags: "warning,rotating_light" }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTags: "bad tag" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyTags: "a,b,c,d,e,f,g,h,i,j,k" }).success).toBe(false);
+  });
+
+  it("validates Gotify server URL, app token and priority", () => {
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyServerUrl: "ftp://gotify.local" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyServerUrl: "https://u:p@gotify.example.com" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyServerUrl: "http://gotify.local:8080" }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyAppToken: "token with spaces" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyPriority: -1 }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyPriority: 11 }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyPriority: 0 }).success).toBe(true);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, gotifyPriority: 10 }).success).toBe(true);
+  });
+
+  it("validates Microsoft Teams webhook hosts and https", () => {
+    for (const url of [
+      "https://outlook.office.com/webhook/abc/IncomingWebhook/def",
+      "https://contoso.webhook.office.com/webhookb2/abc",
+      "https://prod-00.westus.logic.azure.com:443/workflows/abc",
+      "https://default123.environment.api.powerplatform.com:443/powerautomate/automations/direct/abc",
+    ]) {
+      expect(createNotificationChannelSchema.safeParse({ ...teams, teamsWebhookUrl: url }).success).toBe(true);
+    }
+    for (const url of [
+      "http://contoso.webhook.office.com/webhookb2/abc",
+      "https://hooks.slack.com/services/T/B/X",
+      "https://evil.example.com/webhook",
+      "https://contoso.webhook.office.com",
+      "https://u:p@contoso.webhook.office.com/webhookb2/abc",
+    ]) {
+      expect(createNotificationChannelSchema.safeParse({ ...teams, teamsWebhookUrl: url }).success).toBe(false);
+    }
+  });
+
+  it("validates the PagerDuty routing key", () => {
+    expect(createNotificationChannelSchema.safeParse({ ...pagerduty, pagerdutyRoutingKey: "short" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...pagerduty, pagerdutyRoutingKey: "has space in key" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...pagerduty, pagerdutyRoutingKey: "x".repeat(101) }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...pagerduty, pagerdutyRoutingKey: "R0abc_DEF-12345678" }).success).toBe(true);
+  });
+
+  it("rejects config fields belonging to other types on the new types", () => {
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, gotifyAppToken: "A.secret" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...ntfy, ntfyToken: "tk", gotifyPriority: 5 }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, ntfyTopic: "topic" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...gotify, webhookSecret: "s" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...teams, pagerdutyRoutingKey: pagerduty.pagerdutyRoutingKey }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...pagerduty, teamsWebhookUrl: teams.teamsWebhookUrl }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...slack, ntfyToken: "tk" }).success).toBe(false);
+    expect(createNotificationChannelSchema.safeParse({ ...webhook, gotifyPriority: 3 }).success).toBe(false);
+  });
 });

@@ -30,6 +30,10 @@ import type { Role } from "../roles";
 import { canManage } from "../roles";
 import type { McpConfig } from "./config";
 import {
+  INTERNAL_SECRETS_HEADER,
+  signInternalSecretsHeader,
+} from "../channel-secrets";
+import {
   authenticateMcpBearer,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
@@ -93,6 +97,10 @@ const SECRET_KEYS = new Set([
   "webhookUrl",
   "webhookSecret",
   "discordWebhookUrl",
+  "ntfyToken",
+  "gotifyAppToken",
+  "teamsWebhookUrl",
+  "pagerdutyRoutingKey",
   "inviteUrl",
   // HTTP monitor request bodies may contain credentials/tokens
   "httpBody",
@@ -106,7 +114,7 @@ const SECRET_KEYS = new Set([
 ]);
 const SENSITIVE_HEADER_RE = /authorization|cookie|token|secret|api[-_]?key/i;
 const ACCESS_TOKEN_SENTINEL_RE =
-  /secret|token|password|authorization|cookie|apikey|api_key|webhook|inviteurl|httpbody/i;
+  /secret|token|password|authorization|cookie|apikey|api_key|webhook|routing[-_]?key|inviteurl|httpbody/i;
 /** Redact token-shaped values wherever they appear, even under innocuous keys. */
 const TOKEN_VALUE_RE = /(?:sg_pat_|sgmcp_|sgmo_|sgmr_|sgac_)[A-Za-z0-9_-]+/g;
 
@@ -291,6 +299,9 @@ export function createMcpModule(deps: McpModuleDeps): McpModule {
       const headers: Record<string, string> = {
         authorization: `Bearer ${token}`,
         accept: "application/json",
+        // Lets channel routes return raw secrets to the MCP output layer,
+        // which redacts them again unless the token has secrets:read.
+        [INTERNAL_SECRETS_HEADER]: signInternalSecretsHeader(jwtSecret),
       };
       if (ctx.workspaceId) headers["x-workspace-id"] = ctx.workspaceId;
       let url = path;

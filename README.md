@@ -47,9 +47,11 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Automatic availability and performance (degraded) incident detection,
   timeline updates, acknowledgement notes and resolution
 - Maintenance windows that suppress alerts while work is in progress
-- E-mail, Slack, Telegram, Discord and generic webhook channels
+- E-mail, Slack, Telegram, Discord, generic webhook, ntfy, Gotify, Microsoft Teams and PagerDuty channels
 - Per-channel delivery preference (`all`, `down_only`, `recovery_only`)
 - HMAC-SHA256 signed webhooks (`X-Monitoring-Signature`)
+- Bounded exponential-backoff retries with jitter, 429 `Retry-After` handling and no retry on permanent 4xx
+- Secret fields redacted from API responses, MCP output and audit logs
 - Weekly digest e-mails
 
 **Public status pages**

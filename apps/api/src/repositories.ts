@@ -772,6 +772,16 @@ export function createRepositories(db: Database["db"]) {
       webhookUrl: string | null;
       webhookSecret: string | null;
       discordWebhookUrl: string | null;
+      ntfyServerUrl: string | null;
+      ntfyTopic: string | null;
+      ntfyToken: string | null;
+      ntfyPriority: number | null;
+      ntfyTags: string | null;
+      gotifyServerUrl: string | null;
+      gotifyAppToken: string | null;
+      gotifyPriority: number | null;
+      teamsWebhookUrl: string | null;
+      pagerdutyRoutingKey: string | null;
       notifyOn: "all" | "down_only" | "recovery_only";
     }): Promise<NotificationChannel> {
       const rows = await db.insert(notificationChannels).values(values).returning();
@@ -789,6 +799,16 @@ export function createRepositories(db: Database["db"]) {
         webhookUrl?: string | null;
         webhookSecret?: string | null;
         discordWebhookUrl?: string | null;
+        ntfyServerUrl?: string | null;
+        ntfyTopic?: string | null;
+        ntfyToken?: string | null;
+        ntfyPriority?: number | null;
+        ntfyTags?: string | null;
+        gotifyServerUrl?: string | null;
+        gotifyAppToken?: string | null;
+        gotifyPriority?: number | null;
+        teamsWebhookUrl?: string | null;
+        pagerdutyRoutingKey?: string | null;
         notifyOn?: "all" | "down_only" | "recovery_only";
       },
     ): Promise<NotificationChannel | null> {

@@ -14,10 +14,20 @@ import type { Mailer } from "@staysgreen/mailer";
 import {
   SIGNATURE_HEADER,
   deliverWithRetry,
+  sendGotifyTest,
+  sendNtfyTest,
+  sendPagerDutyTest,
+  sendTeamsTest,
   testDiscordPayload,
   testWebhookPayload,
   webhookSignatureHeader,
 } from "@staysgreen/notifications";
+import {
+  INTERNAL_SECRETS_HEADER,
+  isRedactedChannelValue,
+  redactChannelSecrets,
+  verifyInternalSecretsHeader,
+} from "./channel-secrets";
 import {
   hashPassword,
   signSession,
@@ -281,6 +291,42 @@ export function createChannelTestSender(
         channel.discordWebhookUrl,
         testDiscordPayload(channel.name),
       );
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "ntfy") {
+      if (!channel.ntfyServerUrl || !channel.ntfyTopic) return { ok: false, error: "missing_config" };
+      const ok = await sendNtfyTest(
+        {
+          serverUrl: channel.ntfyServerUrl,
+          topic: channel.ntfyTopic,
+          token: channel.ntfyToken,
+          priority: channel.ntfyPriority,
+          tags: channel.ntfyTags,
+        },
+        channel.name,
+      );
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "gotify") {
+      if (!channel.gotifyServerUrl || !channel.gotifyAppToken) return { ok: false, error: "missing_config" };
+      const ok = await sendGotifyTest(
+        {
+          serverUrl: channel.gotifyServerUrl,
+          appToken: channel.gotifyAppToken,
+          priority: channel.gotifyPriority,
+        },
+        channel.name,
+      );
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "teams") {
+      if (!channel.teamsWebhookUrl) return { ok: false, error: "missing_config" };
+      const ok = await sendTeamsTest(channel.teamsWebhookUrl, channel.name);
+      return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
+    }
+    if (channel.type === "pagerduty") {
+      if (!channel.pagerdutyRoutingKey) return { ok: false, error: "missing_config" };
+      const ok = await sendPagerDutyTest({ routingKey: channel.pagerdutyRoutingKey }, channel.name);
       return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
     }
     // email
@@ -1538,13 +1584,23 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   // ---- notification channels ----
 
+  // MCP calls the app in-process with a short-lived signed header so the
+  // existing secrets:read scope can reveal secrets; its output layer then
+  // redacts them again unless the token really holds secrets:read.
+  const canRevealChannelSecrets = (c: Context<AppEnv>): boolean =>
+    verifyInternalSecretsHeader(deps.jwtSecret, c.req.header(INTERNAL_SECRETS_HEADER));
+
+  const presentChannel = (channel: NotificationChannel, reveal: boolean) =>
+    reveal ? channel : redactChannelSecrets(channel);
+
   app.get("/v1/notification-channels", async (c) => {
     const channels = await repos.listNotificationChannels(c.get("workspaceId"));
+    const reveal = canRevealChannelSecrets(c);
     // monitor usage counts power the delete warning in the dashboard
     return c.json(
       await Promise.all(
         channels.map(async (channel) => ({
-          ...channel,
+          ...presentChannel(channel, reveal),
           monitorCount: await repos.countChannelMonitors(channel.id),
         })),
       ),
@@ -1567,9 +1623,29 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       webhookUrl: body.data.webhookUrl ?? null,
       webhookSecret: body.data.webhookSecret ?? null,
       discordWebhookUrl: body.data.discordWebhookUrl ?? null,
+      ntfyServerUrl: body.data.ntfyServerUrl ?? null,
+      ntfyTopic: body.data.ntfyTopic ?? null,
+      ntfyToken: body.data.ntfyToken ?? null,
+      ntfyPriority: body.data.ntfyPriority ?? null,
+      ntfyTags: body.data.ntfyTags ?? null,
+      gotifyServerUrl: body.data.gotifyServerUrl ?? null,
+      gotifyAppToken: body.data.gotifyAppToken ?? null,
+      gotifyPriority: body.data.gotifyPriority ?? null,
+      teamsWebhookUrl: body.data.teamsWebhookUrl ?? null,
+      pagerdutyRoutingKey: body.data.pagerdutyRoutingKey ?? null,
       notifyOn: body.data.notifyOn,
     });
-    return c.json({ ...channel, monitorCount: 0 }, 201);
+    await audit(
+      c,
+      repos,
+      "notification_channel.created",
+      { type: "notification_channel", id: channel.id },
+      { name: channel.name, type: channel.type, notifyOn: channel.notifyOn },
+    );
+    return c.json(
+      { ...presentChannel(channel, canRevealChannelSecrets(c)), monitorCount: 0 },
+      201,
+    );
   });
 
   const channelRoutes = new Hono<AppEnv>();
@@ -1586,16 +1662,32 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     }
     // Merge with the stored channel, then re-run the full per-type config
     // validation (type is immutable — same pattern as monitor keyword checks).
+    // Omitted fields — and the redaction sentinel returned by GET — preserve
+    // the stored value, so saved secrets never round-trip through the client.
+    const pick = <K extends keyof NotificationChannel>(field: K): NotificationChannel[K] => {
+      const value = body.data[field as keyof typeof body.data];
+      if (value === undefined || isRedactedChannelValue(value)) return existing[field];
+      return value as NotificationChannel[K];
+    };
     const merged = {
       name: body.data.name ?? existing.name,
       type: existing.type,
-      slackWebhookUrl: body.data.slackWebhookUrl !== undefined ? body.data.slackWebhookUrl : existing.slackWebhookUrl,
-      telegramChatId: body.data.telegramChatId !== undefined ? body.data.telegramChatId : existing.telegramChatId,
-      emailTo: body.data.emailTo !== undefined ? body.data.emailTo : existing.emailTo,
-      webhookUrl: body.data.webhookUrl !== undefined ? body.data.webhookUrl : existing.webhookUrl,
-      webhookSecret: body.data.webhookSecret !== undefined ? body.data.webhookSecret : existing.webhookSecret,
-      discordWebhookUrl:
-        body.data.discordWebhookUrl !== undefined ? body.data.discordWebhookUrl : existing.discordWebhookUrl,
+      slackWebhookUrl: pick("slackWebhookUrl"),
+      telegramChatId: pick("telegramChatId"),
+      emailTo: pick("emailTo"),
+      webhookUrl: pick("webhookUrl"),
+      webhookSecret: pick("webhookSecret"),
+      discordWebhookUrl: pick("discordWebhookUrl"),
+      ntfyServerUrl: pick("ntfyServerUrl"),
+      ntfyTopic: pick("ntfyTopic"),
+      ntfyToken: pick("ntfyToken"),
+      ntfyPriority: pick("ntfyPriority"),
+      ntfyTags: pick("ntfyTags"),
+      gotifyServerUrl: pick("gotifyServerUrl"),
+      gotifyAppToken: pick("gotifyAppToken"),
+      gotifyPriority: pick("gotifyPriority"),
+      teamsWebhookUrl: pick("teamsWebhookUrl"),
+      pagerdutyRoutingKey: pick("pagerdutyRoutingKey"),
       notifyOn: body.data.notifyOn ?? existing.notifyOn,
     };
     const validated = createNotificationChannelSchema.safeParse(merged);
@@ -1610,18 +1702,52 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       webhookUrl: validated.data.webhookUrl ?? null,
       webhookSecret: validated.data.webhookSecret ?? null,
       discordWebhookUrl: validated.data.discordWebhookUrl ?? null,
+      ntfyServerUrl: validated.data.ntfyServerUrl ?? null,
+      ntfyTopic: validated.data.ntfyTopic ?? null,
+      ntfyToken: validated.data.ntfyToken ?? null,
+      ntfyPriority: validated.data.ntfyPriority ?? null,
+      ntfyTags: validated.data.ntfyTags ?? null,
+      gotifyServerUrl: validated.data.gotifyServerUrl ?? null,
+      gotifyAppToken: validated.data.gotifyAppToken ?? null,
+      gotifyPriority: validated.data.gotifyPriority ?? null,
+      teamsWebhookUrl: validated.data.teamsWebhookUrl ?? null,
+      pagerdutyRoutingKey: validated.data.pagerdutyRoutingKey ?? null,
       notifyOn: validated.data.notifyOn,
     });
     if (!updated) return c.json({ error: "not_found" }, 404);
-    return c.json({ ...updated, monitorCount: await repos.countChannelMonitors(id) });
+    await audit(
+      c,
+      repos,
+      "notification_channel.updated",
+      { type: "notification_channel", id },
+      {
+        name: updated.name,
+        type: updated.type,
+        notifyOn: updated.notifyOn,
+        // Field names only — never values (they may be secrets).
+        fields: Object.keys(body.data).filter((key) => key !== "name" && key !== "notifyOn"),
+      },
+    );
+    return c.json({
+      ...presentChannel(updated, canRevealChannelSecrets(c)),
+      monitorCount: await repos.countChannelMonitors(id),
+    });
   });
 
   channelRoutes.delete("/", async (c) => {
     if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
     const id = c.req.param("id");
     if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getNotificationChannel(id, c.get("workspaceId"));
     const deleted = await repos.deleteNotificationChannel(id, c.get("workspaceId"));
     if (!deleted) return c.json({ error: "not_found" }, 404);
+    await audit(
+      c,
+      repos,
+      "notification_channel.deleted",
+      { type: "notification_channel", id },
+      existing ? { name: existing.name, type: existing.type } : null,
+    );
     return c.json({ deleted: true });
   });
 
@@ -1632,6 +1758,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const channel = await repos.getNotificationChannel(id, c.get("workspaceId"));
     if (!channel) return c.json({ error: "not_found" }, 404);
     const result = await testSender(channel);
+    await audit(
+      c,
+      repos,
+      "notification_channel.tested",
+      { type: "notification_channel", id },
+      { name: channel.name, type: channel.type, ok: result.ok },
+    );
     // Configuration errors (e.g. no TELEGRAM_BOT_TOKEN / SMTP on the server)
     // are 503 with the error key; the UI renders it verbatim.
     if (!result.ok) {

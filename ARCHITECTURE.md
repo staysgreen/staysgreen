@@ -156,8 +156,11 @@ self-host-friendly deployment.
 
 - Notification targets are relational: `notification_channels` (workspace
   scoped; `name` required; types `slack`, `telegram`, `email`, `webhook`,
-  `discord`) plus the `monitor_notification_channels` join table. The API
-  accepts `notificationChannelIds: string[]` per monitor.
+  `discord`, `ntfy`, `gotify`, `teams`, `pagerduty`) plus the
+  `monitor_notification_channels` join table. The API accepts
+  `notificationChannelIds: string[]` per monitor. Per-type config lives in
+  explicit columns (validated strictly with Zod — only the columns of the
+  selected type may be set; type is immutable on PATCH).
 - **Delivery preference:** `notify_on` is `all` (default), `down_only` or
   `recovery_only`, enforced by a Zod enum and a database CHECK constraint, and
   filtered by the pure `shouldNotifyFor` helper in the worker. The same rules
@@ -169,8 +172,38 @@ self-host-friendly deployment.
   The payload is `{ event, monitor, outcome }`.
 - **Discord:** incoming-webhook URL only; payload is `{ content, embeds }`
   (Slack `attachments`/`blocks` are not supported by Discord).
-- All senders share `packages/notifications` (`deliverWithRetry`: timeout +
-  one delayed retry), so the worker and API test-send behave identically.
+- **ntfy:** server URL (`https://ntfy.sh` or self-hosted; http allowed for LAN)
+  + topic (letters/digits/`_`/`-`, max 64) + optional access token
+  (`Authorization: Bearer`), priority (1–5) and tags. Messages POST plain text
+  to `{server}/{topic}` with `Title`, `Priority`, `Tags`, `Click` headers
+  (non-ASCII header values use RFC 2047 encoding).
+- **Gotify:** server URL + application token + optional priority (0–10). POSTs
+  JSON `{ title, message, priority? }` to `{server}/message` with
+  `X-Gotify-Key`.
+- **Microsoft Teams:** incoming-webhook or Power Automate workflow URL (https;
+  Microsoft hosts). Sends an Adaptive Card wrapped in the Teams
+  `{ type: "message", attachments: [...] }` envelope.
+- **PagerDuty:** Events API v2 routing key. Incident opens (and
+  degraded/reminder events, forward-compatible) send `event_action: "trigger"`;
+  recovery sends `event_action: "resolve"`. `dedup_key` is derived from the
+  monitor (`staysgreen-monitor-<id>`) so trigger/resolve collapse onto the same
+  PagerDuty incident.
+- All senders share `packages/notifications` (`deliverWithRetry` /
+  `deliverTextWithRetry`), so the worker and API test-send behave identically.
+  Retries use bounded exponential backoff with 50–100% jitter: network errors,
+  HTTP 5xx and HTTP 429 are retryable (429 honors `Retry-After`, clamped to the
+  max delay); other 4xx responses are permanent failures and are not retried.
+  Defaults: 5s per-attempt timeout, 1s base delay (doubling, capped at 30s),
+  4 attempts total and a 30s overall budget — configurable via
+  `DeliveryOptions`.
+- **Secret handling:** webhook URLs, `webhook_secret`, ntfy/Gotify tokens, the
+  Teams webhook URL and the PagerDuty routing key are treated as secrets.
+  REST responses replace saved values with `[redacted]` (PATCH preserves
+  omitted/sentinel fields so the dashboard can edit without reading secrets
+  back); audit entries store channel names, types and changed field names,
+  never values. MCP output and tool-call audit arguments redact them unless the
+  token has `secrets:read` (implemented with a short-lived HMAC-signed
+  in-process header between the MCP runtime and the channel routes).
 - Legacy per-monitor fields (`notify_email`, `slack_webhook_url`,
   `telegram_chat_id`) keep working during the transition. On
   startup, a workspace that agrees on one value per type gets an idempotent
@@ -287,8 +320,9 @@ owner to admin in one transaction.
 - Core tools mirror the REST API via in-process `app.request()` calls (shared
   validation, authorization, audit, notifications); resources expose docs and
   workspace context; prompts provide reusable agent workflows. Sensitive
-  fields (push tokens, webhook URLs/secrets, invite links/tokens, HTTP monitor
-  headers/bodies) are redacted unless `secrets:read`; destructive tools need
+  fields (push tokens, webhook URLs/secrets, channel tokens and routing keys,
+  invite links/tokens, HTTP monitor headers/bodies) are redacted unless
+  `secrets:read`; destructive tools need
   `danger:write` + confirmation (MRTR elicitation, fallback `confirm: true`).
 - Every tool call is written to `mcp_tool_calls` with redacted arguments and
   duration/error. Secret values and Authorization headers are never logged.
@@ -400,7 +434,7 @@ staysgreen/
 ├── packages/
 │   ├── db/                     # Drizzle schema, client, migrations, SQL helpers
 │   ├── mailer/                 # shared nodemailer wrapper
-│   ├── notifications/          # shared Slack/Telegram/Discord/webhook senders
+│   ├── notifications/          # shared Slack/Telegram/Discord/webhook/ntfy/Gotify/Teams/PagerDuty senders
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── API.md                  # REST API guide (quickstart, scopes, curl)

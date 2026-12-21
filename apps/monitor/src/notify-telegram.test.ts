@@ -109,7 +109,7 @@ describe("notifyTelegram", () => {
     expect(String(body.text)).toContain("DOWN");
   });
 
-  it("retries once and reports failure when both attempts fail", async () => {
+  it("retries 5xx with backoff and reports failure when attempts are exhausted", async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: false }), { status: 500 }));
     const sleeps: number[] = [];
     const ok = await notifyTelegram(
@@ -118,11 +118,19 @@ describe("notifyTelegram", () => {
       monitor,
       "resolved",
       { responseTimeMs: 1, error: null },
-      { retryDelayMs: 5, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } },
+      {
+        retryDelayMs: 5,
+        maxAttempts: 3,
+        random: () => 1,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      },
     );
     expect(ok).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sleeps).toEqual([5]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sleeps).toEqual([5, 10]);
   });
 
   it("returns false on network error", async () => {
@@ -133,7 +141,7 @@ describe("notifyTelegram", () => {
       monitor,
       "opened",
       { responseTimeMs: null, error: null },
-      { retryDelayMs: 1, sleep: () => Promise.resolve() },
+      { retryDelayMs: 1, maxAttempts: 2, sleep: () => Promise.resolve() },
     );
     expect(ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
