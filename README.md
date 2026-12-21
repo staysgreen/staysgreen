@@ -99,13 +99,21 @@ build them from source instead, see the
 | Status pages | http://localhost:3002 |
 | API          | http://localhost:3000 |
 
-Open the dashboard and create the first account. See the
-[self-hosting guide](docs/self-hosting.md) for reverse proxy, TLS, custom
-domains, SMTP, OAuth, backups and upgrades.
+Open the dashboard and create the first account. Once the stack is running:
+
+```bash
+./scripts/backup.sh                 # timestamped gzip SQL backup in backups/
+./scripts/upgrade.sh --version 0.2.0
+```
+
+See the [self-hosting guide](docs/self-hosting.md) for reverse proxy, TLS,
+custom domains, SMTP, OAuth, [backups and restore](docs/self-hosting.md#9-backups-and-restore),
+[upgrades and rollback](docs/self-hosting.md#10-upgrades-and-rollback), and
+[performance/load testing](docs/performance.md).
 
 ## Development
 
-Requirements: Node.js ≥ 22 and pnpm 12.
+Requirements: Node.js ≥ 26 and pnpm 12.
 
 ```bash
 pnpm install
@@ -118,11 +126,15 @@ Useful commands:
 
 ```bash
 pnpm typecheck                # all workspace projects
-pnpm test                     # unit/integration tests + coverage thresholds
+pnpm test                     # script checks + unit/integration tests + coverage
+pnpm test:scripts             # shell script tests only (node:test)
 pnpm build                    # production builds
 pnpm db:generate              # generate SQL after schema changes
 pnpm --filter @staysgreen/api test
 ```
+
+Load testing uses the k6 script in [`scripts/loadtest.js`](scripts/loadtest.js);
+see [docs/performance.md](docs/performance.md) for budgets and usage.
 
 ## Configuration
 
@@ -140,6 +152,8 @@ Highlights:
 - `TELEGRAM_BOT_TOKEN` — Telegram notifications
 - `MCP_ENABLED` + `MCP_PUBLIC_URL` — MCP server for AI agents (disabled by default)
 - `PRIMARY_STATUSPAGE_DOMAINS` — hosts served by the status-page app itself
+- `DB_POOL_MAX`, `SCHEDULER_SCAN_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE` —
+  database pool and worker scheduler tuning (see [docs/performance.md](docs/performance.md))
 
 ## Architecture
 

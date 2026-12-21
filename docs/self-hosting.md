@@ -29,6 +29,10 @@ JWT_SECRET=<openssl rand -hex 32>
 `STAYSGREEN_VERSION` selects the application image tag (default `latest`). For
 predictable upgrades, pin an exact release such as `STAYSGREEN_VERSION=0.2.0`.
 
+Operational helper scripts live in `scripts/`: `backup.sh`, `restore.sh` and
+`upgrade.sh` (sections 9 and 10), plus `loadtest.js` for k6
+(see [performance.md](performance.md)).
+
 `DATABASE_URL` in `.env.example` points at `localhost` for development; the
 production Compose file overrides the host to the `postgres` service, so you
 do not need to change it.
@@ -284,68 +288,264 @@ Security notes:
   SSE-capable clients/proxies, disable response buffering for `/mcp`
   (`proxy_buffering off` in nginx); the server responds in JSON mode by default.
 
-## 9. Backups
+## 9. Backups and restore
 
-Back up PostgreSQL regularly:
+Back up PostgreSQL regularly and test restores. Helper scripts under `scripts/`
+use the production Compose stack by default and also support a direct
+`DATABASE_URL` for external or managed PostgreSQL.
+
+The Compose project name is `staysgreen` (see `name:` in
+`docker-compose.prod.yml`), so
+`docker compose -f docker-compose.prod.yml ps` shows containers such as
+`staysgreen-postgres-1`, `staysgreen-api-1`, `staysgreen-monitor-1`,
+`staysgreen-dashboard-1` and `staysgreen-statuspage-1`. Named volumes are
+`staysgreen_pgdata` (PostgreSQL data, mounted at `/var/lib/postgresql`) and
+`staysgreen_redisdata`. If you override the project name
+(`COMPOSE_PROJECT_NAME`), verify the actual names with
+`docker compose -f docker-compose.prod.yml ps` and `docker volume ls`.
+
+### Create a backup
+
+```bash
+cd staysgreen
+./scripts/backup.sh
+```
+
+This runs `pg_dump` inside the `postgres` service with
+`--no-owner --no-privileges --clean --if-exists`, writes a timestamped gzip
+file under `backups/` (mode `0600`), and prunes old backups. With defaults the
+file is named:
+
+```text
+backups/staysgreen-backup-20261221-031500.sql.gz
+```
+
+Keep the newest **14** backups by default; change the directory, retention
+count, Compose file or service with options or environment variables:
+
+```bash
+# Keep 30 backups in /var/backups/staysgreen
+./scripts/backup.sh --dir /var/backups/staysgreen --retention 30
+
+# Retention 0 disables pruning; --quiet prints only the written path
+./scripts/backup.sh --dir /var/backups/staysgreen --retention 0 --quiet
+
+# Different Compose file or service name
+./scripts/backup.sh --compose-file /srv/staysgreen/docker-compose.prod.yml --service postgres
+
+# Direct PostgreSQL connection (local pg_dump; no Docker needed)
+DATABASE_URL='postgres://user:pass@db.example.com:5432/staysgreen' \
+  ./scripts/backup.sh --dir /var/backups/staysgreen
+# or: ./scripts/backup.sh --database-url 'postgres://...' --dir ...
+```
+
+If `DATABASE_URL` is exported in your shell, the script uses direct mode; pass
+`--compose` to force the Compose service. `BACKUP_DIR`, `BACKUP_RETENTION`,
+`STAYSGREEN_COMPOSE_FILE`, `POSTGRES_SERVICE`, `DOCKER_BIN`, `PG_DUMP_BIN` and
+`GZIP_BIN` are also honored. Run `./scripts/backup.sh --help` for the full
+option list.
+
+The dump is plain SQL gzipped; it includes schema, data and the
+`_monitoring_oss_migrations` migration table. **Status-page logos uploaded to
+Cloudflare R2/S3 are not in PostgreSQL**: back up the bucket separately (via
+your R2/S3 versioning or bucket backup). Redis is not a source of truth and
+does not need to be backed up. The `staysgreen_pgdata` volume can also be
+snapshotted for disaster recovery, but take logical backups with
+`scripts/backup.sh` for portable restores and before upgrades.
+
+### Restore a backup
+
+> [!WARNING]
+> Restore is destructive: it replaces database objects and data. Stop the
+> application services first so nothing writes while the restore runs.
+
+```bash
+# 1. Stop the app services but keep PostgreSQL running
+docker compose -f docker-compose.prod.yml stop api monitor dashboard statuspage
+
+# 2. Restore (interactive; prompts for confirmation)
+./scripts/restore.sh backups/staysgreen-backup-20261221-031500.sql.gz
+
+# Non-interactive restore (e.g. runbook or automation)
+./scripts/restore.sh --yes backups/staysgreen-backup-20261221-031500.sql.gz
+
+# 3. Start the stack again
+docker compose -f docker-compose.prod.yml up -d
+```
+
+The restore script prints the stop warning, requires typing `restore` unless
+`--yes` is passed, verifies the gzip archive, and feeds `psql` with
+`ON_ERROR_STOP=1 --single-transaction --no-psqlrc`. Any SQL error rolls the
+restore back and exits non-zero. Direct mode works the same way with
+`DATABASE_URL` / `--database-url` and a local `psql`.
+
+After restoring, the API runs pending migrations automatically on startup. If
+you are rolling back across migrations, objects added by newer migrations may
+remain; for a clean slate drop and recreate the database before restoring
+(with the app services stopped):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
-  > "staysgreen-$(date +%F).dump"
+  sh -c 'dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+./scripts/restore.sh --yes backups/staysgreen-backup-YYYYMMDD-HHMMSS.sql.gz
 ```
 
-Restore:
+Test restores into a scratch database or volume periodically, not only when
+production is broken.
+
+### Scheduled backups
+
+The backup script works for cron/systemd: Docker Compose reads `.env` from the
+repository directory, and the backup directory is created if missing. Make
+sure the scheduled user can run Docker (or use root/a dedicated user in the
+`docker` group).
+
+Cron example (daily at 03:15 UTC, keeps the default 14 backups):
+
+```cron
+15 3 * * * cd /opt/staysgreen && ./scripts/backup.sh --dir /var/backups/staysgreen >> /var/log/staysgreen-backup.log 2>&1
+```
+
+systemd units in `/etc/systemd/system/`:
+
+```ini
+# staysgreen-backup.service
+[Unit]
+Description=StaysGreen PostgreSQL backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/staysgreen
+ExecStart=/opt/staysgreen/scripts/backup.sh --dir /var/backups/staysgreen --retention 14
+# Optional: run as a non-root user that can access Docker.
+# User=staysgreen
+```
+
+```ini
+# staysgreen-backup.timer
+[Unit]
+Description=Daily StaysGreen PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+```
 
 ```bash
-docker compose -f docker-compose.prod.yml exec -T postgres \
-  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' \
-  < backup.dump
+sudo systemctl daemon-reload
+sudo systemctl enable --now staysgreen-backup.timer
+systemctl list-timers staysgreen-backup.timer
+journalctl -u staysgreen-backup.service
 ```
 
-Also back up the `pgdata` volume or your volume snapshots. Uploaded status-page
-logos live in R2 and are covered by your bucket policy.
+## 10. Upgrades and rollback
 
-## 10. Upgrades
-
-Set `STAYSGREEN_VERSION` in `.env` to the release you want to run (including
-`latest` if you prefer to track the newest release):
+Pin `STAYSGREEN_VERSION` in `.env` for predictable upgrades (`latest` tracks
+the newest release; exact tags such as `0.2.0` are recommended for
+production):
 
 ```dotenv
 STAYSGREEN_VERSION=0.2.0
 ```
 
-Then pull the new images and recreate the services:
+Review the GitHub release notes before upgrading for new environment
+variables or manual steps. The API applies pending Drizzle migrations
+automatically on startup and records them in `_monitoring_oss_migrations`;
+migrations are **forward-only**. The worker waits for the API health check
+before starting. Always take a pre-upgrade backup, especially across minor
+versions.
+
+### Guided upgrade
+
+`scripts/upgrade.sh` wraps the safe sequence: it shows the plan, requires
+typing `upgrade` (or `--yes`), runs `scripts/backup.sh` (unless `--no-backup`),
+pulls the target images, updates `STAYSGREEN_VERSION` in `.env`, and runs
+`docker compose ... up -d --wait --wait-timeout 180`. If the pull fails, `.env`
+and the running stack are untouched; if startup fails it prints rollback
+steps.
 
 ```bash
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d
+# Preview the exact plan/commands without changing anything
+./scripts/upgrade.sh --version 0.3.0 --dry-run
+
+# Upgrade to a pinned release (prompts for confirmation)
+./scripts/upgrade.sh --version 0.3.0
+
+# Non-interactive
+./scripts/upgrade.sh --version 0.3.0 --yes
+
+# Re-pull/recreate the version already pinned in .env
+./scripts/upgrade.sh --yes
+
+# Custom Compose file
+./scripts/upgrade.sh --compose-file /srv/staysgreen/docker-compose.prod.yml --version 0.3.0
 ```
 
-Review the GitHub release notes before upgrading for manual steps or new
-environment variables. The API applies pending migrations automatically on
-startup. Migrations are forward-only — take a backup before upgrading,
-especially across minor versions. The worker waits for the API health check
-before starting.
+`--version` and the positional `VERSION` are equivalent; versions are
+validated as image tags. Use `--no-backup` only when you have an external
+verified backup (not recommended because migrations are forward-only).
+`BACKUP_DIR`, `BACKUP_RETENTION` and the other backup variables are inherited
+by the pre-upgrade backup.
 
-There is no automated downgrade. To roll back, restore the database backup and
-start the previous `STAYSGREEN_VERSION`.
+### Manual upgrade
 
-To build the application images from source (for example from a git checkout),
-use the build override:
+```bash
+# Edit .env: STAYSGREEN_VERSION=0.3.0 (pin the target release)
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180
+docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml logs -f api monitor
+```
+
+To build images from source instead of pulling releases:
 
 ```bash
 git pull
 docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --build
 ```
 
+### Rollback
+
+If the upgrade failed before services started, pin the previous version in
+`.env` and run `docker compose -f docker-compose.prod.yml up -d`; if only
+images were pulled, the old containers are still running.
+
+If the new version started and applied migrations, restore the pre-upgrade
+backup before starting the previous version:
+
+```bash
+# 1. Stop app services (keep PostgreSQL up)
+docker compose -f docker-compose.prod.yml stop api monitor dashboard statuspage
+
+# 2. Restore the backup taken before the upgrade
+./scripts/restore.sh --yes backups/staysgreen-backup-YYYYMMDD-HHMMSS.sql.gz
+
+# 3. Pin the previous release (and any previous .env settings) in .env
+#    e.g. STAYSGREEN_VERSION=0.2.0
+docker compose -f docker-compose.prod.yml up -d
+```
+
+`scripts/upgrade.sh` prints these commands (including the backup path and
+previous version) if `up -d` fails.
+
 > **PostgreSQL 17 → 19:** the stack now ships `postgres:19-alpine` and keeps
 > its volume at `/var/lib/postgresql` (the layout the official image expects
 > since PostgreSQL 18). A major-version bump cannot read an existing 17 data
-> directory in place: take a dump with the backup command above, recreate the
-> `pgdata` volume, start the new stack, then restore the dump. Node 26 (current
-> LTS) or newer is required to run the services outside Docker.
+> directory in place: stop the stack, take a backup with `./scripts/backup.sh`
+> (or use your pre-upgrade dump), recreate the `pgdata` volume (for example
+> `docker compose -f docker-compose.prod.yml down` then
+> `docker volume rm staysgreen_pgdata` — this deletes the old data after you
+> have verified the backup), start the new stack, then restore with
+> `./scripts/restore.sh`. Node 26 (current LTS) or newer is required to run the
+> services outside Docker.
 
-## 11. Scaling
+## 11. Scaling and tuning
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
   monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated.
@@ -353,18 +553,111 @@ docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up -d --bu
   in-memory (per process). For multiple API replicas, rate-limit at the reverse
   proxy.
 - **Dashboard/statuspage:** stateless; scale behind the proxy.
+- **Scheduler:** `SCHEDULER_SCAN_INTERVAL_MS` (default 5000, range
+  1000–60000) controls how often the worker polls for due checks;
+  `SCHEDULER_BATCH_SIZE` (default 50, range 1–500) caps monitors claimed per
+  scan. Higher scan intervals reduce idle polling but add up to that much
+  scheduling latency; lower batch sizes smooth out burst concurrency.
+- **Database connections:** `DB_POOL_MAX` (default 10, range 1–100) sets the
+  pool size per API or worker process. Total peak connections are roughly
+  `(api replicas + worker replicas) × DB_POOL_MAX` plus admin/backup headroom;
+  keep them below PostgreSQL `max_connections` (default 100).
+- **Memory and load testing:** see [performance.md](performance.md) for the
+  <60 MB API RSS target, how to measure memory, retention/rollup implications,
+  and running `scripts/loadtest.js` with k6.
+- **Retention:** raw checks default to 14 days (`CHECKS_RETENTION_DAYS` or a
+  workspace override); hourly rollups are kept separately and audit/MCP logs
+  default to 90 days.
 
 ## 12. Troubleshooting
 
 | Symptom | Check |
 |---|---|
 | Login redirects forever / no session | `COOKIE_SECURE=false` for plain HTTP; correct `API_URL`; browser clock |
-| Dashboard shows API errors | `docker compose ... logs api`; API `/health` and `/ready` |
+| Dashboard shows API errors | `docker compose -f docker-compose.prod.yml logs api`; `curl -fsS http://localhost:3000/health` and `/ready` |
 | Status page links are relative | Set `STATUSPAGE_PUBLIC_URL` |
 | Subscriber e-mails not sent | `SMTP_HOST`, `STATUSPAGE_PUBLIC_URL`, worker logs |
-| Custom domain 404 | TXT record verified; proxy forwards the host to port 3002 |
-| Worker does not check | API healthy first; `docker compose ... logs monitor` |
+| Custom domain 404 | TXT record verified; proxy forwards the Host to port 3002 |
+| Worker does not check | API healthy first; `docker compose -f docker-compose.prod.yml logs monitor`; monitor not paused |
 | `JWT_SECRET is required` | Set it in `.env` and restart |
+| Backup/restore fails | `docker compose -f docker-compose.prod.yml ps`; run from the repo directory or pass `--compose-file`; see warnings above |
+
+### Worker not running or checks not updating
+
+The `monitor` service waits for the API health check (`depends_on` in
+`docker-compose.prod.yml`), so fix API startup first. Then check the container
+state and logs:
+
+```bash
+docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml logs --tail=100 api monitor
+```
+
+Common causes:
+
+- **No checks scheduled:** the monitor exists but is paused, has a long
+  `intervalSeconds`, or has not been created yet. Active monitors are claimed
+  when `last_checked_at + interval_seconds <= now()`.
+- **Worker logs `DATABASE_URL is required` / database errors:** check `.env`
+  and the `DATABASE_URL`/`POSTGRES_*` values; the worker starts only after the
+  API (and its migrations) is healthy.
+- **Worker not running after `.env` changes:** recreate it with
+  `docker compose -f docker-compose.prod.yml up -d api monitor` (a plain
+  `restart` does not reload `env_file`).
+- **Slow scheduling with many monitors:** inspect `SCHEDULER_SCAN_INTERVAL_MS`
+  and `SCHEDULER_BATCH_SIZE` (see [performance.md](performance.md)); no Redis
+  is required for the worker.
+- **E-mail/Telegram warnings:** expected when `SMTP_HOST` / `TELEGRAM_BOT_TOKEN`
+  are unset; they do not stop checks or incidents.
+
+### SMTP is disabled or e-mail is skipped
+
+With `SMTP_HOST` unset, StaysGreen runs normally but skips outbound e-mail
+(workspace invites, weekly digests, incident notifications and status-page
+subscription e-mails). The API and worker log a warning such as `SMTP_HOST not
+set` at startup. To enable e-mail:
+
+```dotenv
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=apikey
+SMTP_PASS=...
+SMTP_FROM="StaysGreen <no-reply@example.com>"
+STATUSPAGE_PUBLIC_URL=https://status.example.com
+```
+
+`STATUSPAGE_PUBLIC_URL` is required for clickable confirmation/unsubscribe and
+incident links in subscriber e-mails. Apply changes by recreating the API and
+worker (`docker compose -f docker-compose.prod.yml up -d api monitor`), then
+check the logs (`docker compose -f docker-compose.prod.yml logs api monitor`)
+and use a channel test from the dashboard (Settings → notification channels).
+If SMTP is intentionally disabled, subscriptions and incident state still work
+in-app; only delivery is skipped.
+
+### Custom domain verification
+
+Custom status-page domains must be DNS-verified before the status-page app
+will serve them:
+
+1. In the dashboard status-page domain settings, copy the TXT record
+   (`_monitoring-verify.<domain>`) and its exact token.
+2. Confirm the record is visible publicly:
+   `dig +short TXT _monitoring-verify.status.example.com` (or
+   `nslookup -type=TXT ...`). Wait for TTL/propagation and click **Verify**.
+3. Check the API lookup:
+   `curl -fsS http://localhost:3000/v1/public/domains/status.example.com`
+   should return `{"slug":...}` when verified; a 404 means the host is not
+   verified or does not exist.
+4. Make sure your reverse proxy accepts the custom hostname and forwards the
+   original `Host` header to the `statuspage` service on port `3002`. The root
+   routes `/feed.xml` and `/badge.svg`, and `/<slug>` pages on that host,
+   depend on the Host header. For Caddy use a matching site block or catch-all;
+   for nginx add a matching `server_name` and
+   `proxy_set_header Host $host;`.
+5. `PRIMARY_STATUSPAGE_DOMAINS` only lists hosts served directly by the
+   status-page app (for example your main `status.example.com`); custom
+   domains are resolved through the API.
 
 ## 13. Security checklist
 

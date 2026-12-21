@@ -1,12 +1,12 @@
 /**
  * Bootstrap: connect DB → run scheduler loop.
  */
-import { createDb } from "@staysgreen/db";
+import { createDb, parseDbPoolMax } from "@staysgreen/db";
 import { createMailer, loadMailerConfig } from "@staysgreen/mailer";
 import pino from "pino";
 import { createEmailSender, loadEmailConfig } from "./notify-email";
 import { loadTelegramToken } from "./notify-telegram";
-import { startScheduler } from "./scheduler";
+import { loadSchedulerConfig, startScheduler } from "./scheduler";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
 
@@ -17,7 +17,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const { db, pool } = createDb(databaseUrl);
+  const dbPoolMax = parseDbPoolMax(process.env.DB_POOL_MAX);
+  const schedulerConfig = loadSchedulerConfig(process.env);
+  const { db, pool } = createDb(databaseUrl, { maxPoolSize: dbPoolMax });
   // Same bounds as the API: a bad env value must never prune the whole table.
   const retentionRaw = Number(process.env.CHECKS_RETENTION_DAYS ?? "14");
   const retentionDays =
@@ -63,6 +65,8 @@ async function main(): Promise<void> {
 
   const scheduler = startScheduler({
     db,
+    scanIntervalMs: schedulerConfig.scanIntervalMs,
+    batchSize: schedulerConfig.batchSize,
     retentionDays,
     auditRetentionDays,
     mcpLogRetentionDays,
@@ -71,7 +75,14 @@ async function main(): Promise<void> {
     digest: { mailer: digestMailer, hourUtc: digestHourUtc },
     subscribers: { mailer: digestMailer, publicUrlBase: statuspagePublicUrl },
   });
-  logger.info("monitor worker started (db-driven scheduler)");
+  logger.info(
+    {
+      scanIntervalMs: schedulerConfig.scanIntervalMs,
+      batchSize: schedulerConfig.batchSize,
+      dbPoolMax,
+    },
+    "monitor worker started (db-driven scheduler)",
+  );
 
   const shutdown = async (): Promise<void> => {
     logger.info("shutting down worker");

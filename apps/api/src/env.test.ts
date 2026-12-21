@@ -12,6 +12,15 @@ describe("loadEnv", () => {
     expect(env.redisUrl).toBeNull();
     expect(env.r2).toBeNull();
     expect(env.retentionDefaultDays).toBe(14);
+    expect(env.dbPoolMax).toBe(10);
+  });
+
+  it("reads DB_POOL_MAX and rejects invalid values", () => {
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "25" }).dbPoolMax).toBe(25);
+    expect(loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "" }).dbPoolMax).toBe(10);
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "0" })).toThrow(/Invalid DB_POOL_MAX/);
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "abc" })).toThrow(/Invalid DB_POOL_MAX/);
+    expect(() => loadEnv({ DATABASE_URL, JWT_SECRET, DB_POOL_MAX: "101" })).toThrow(/Invalid DB_POOL_MAX/);
   });
 
   it("reads CHECKS_RETENTION_DAYS and falls back on invalid values", () => {

@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   const env = loadEnv(process.env);
   const logger = pino({ level: env.logLevel });
 
-  const { db, pool } = createDb(env.databaseUrl);
+  const { db, pool } = createDb(env.databaseUrl, { maxPoolSize: env.dbPoolMax });
   const startedAt = Date.now();
   await migrateDb(db);
   logger.info({ migrationsMs: Date.now() - startedAt }, "database migrations applied");

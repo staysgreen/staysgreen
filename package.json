@@ -18,7 +18,8 @@
   "scripts": {
     "dev": "pnpm -r --parallel run dev",
     "build": "pnpm -r run build",
-    "test": "pnpm -r run test",
+    "test": "pnpm run test:scripts && pnpm -r run test",
+    "test:scripts": "node --test scripts/scripts.test.mjs",
     "typecheck": "pnpm -r run typecheck",
     "db:generate": "pnpm --filter @staysgreen/db generate",
     "db:migrate": "pnpm --filter @staysgreen/db migrate"

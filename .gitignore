@@ -21,6 +21,9 @@ test-results/
 *.sqlite
 *.db
 
+# database backups (scripts/backup.sh default output)
+/backups/
+
 # logs
 logs/
 *.log
