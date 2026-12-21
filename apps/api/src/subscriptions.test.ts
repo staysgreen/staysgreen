@@ -62,6 +62,8 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
       resetRateLimitBuckets: vi.fn().mockResolvedValue(undefined),
       decrementRateLimitBucket: vi.fn().mockResolvedValue(undefined),
       insertAuthEvent: vi.fn().mockResolvedValue(undefined),
+      isEmailSuppressed: vi.fn().mockResolvedValue(false),
+      addEmailSuppression: vi.fn().mockResolvedValue({ created: true }),
     } as unknown as Repos),
     ...overrides,
   } as Repos;
@@ -137,6 +139,60 @@ describe("POST /v1/public/status-pages/:slug/subscribe", () => {
     expect(text).toContain("https://status.example.com/unsubscribe/");
     expect(text).not.toContain("undefined");
     expect(html).toContain("https://status.example.com/confirm/");
+    expect(html).toContain("StaysGreen");
+    // List-Unsubscribe headers ride along as the 5th mailer.send() argument.
+    const options = (mailer.send.mock.calls[0] as unknown as [string, string, string, string, { headers: Record<string, string> }])[4];
+    expect(options.headers["List-Unsubscribe"]).toMatch(
+      /^<https:\/\/status\.example\.com\/unsubscribe\/[0-9a-f-]+>$/,
+    );
+    expect(options.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+  });
+
+  it("skips upsert + confirmation e-mail for suppressed addresses (still generic 202)", async () => {
+    const mailer = fakeMailer();
+    const repos = fakeRepos({
+      isEmailSuppressed: vi.fn().mockResolvedValue(true),
+    });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      mailer: mailer as never,
+      statuspagePublicUrl: "https://status.example.com",
+    });
+    const res = await subscribe(app, "bounced@example.com");
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(repos.isEmailSuppressed).toHaveBeenCalledWith(
+      "66666666-6666-6666-6666-666666666666",
+      "bounced@example.com",
+    );
+    expect(repos.upsertSubscriber).not.toHaveBeenCalled();
+    expect(mailer.send).not.toHaveBeenCalled();
+  });
+
+  it("auto-suppresses when the confirmation hits a clear SMTP hard bounce", async () => {
+    const addEmailSuppression = vi.fn().mockResolvedValue({ created: true });
+    const repos = fakeRepos({ addEmailSuppression });
+    const mailer = {
+      send: vi.fn(),
+      sendDetailed: vi.fn().mockResolvedValue({ ok: false, error: "hard_bounce", hardBounce: true }),
+    };
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      mailer: mailer as never,
+      statuspagePublicUrl: "https://status.example.com",
+    });
+    const res = await subscribe(app, "bounced@example.com");
+    expect(res.status).toBe(202);
+    expect(addEmailSuppression).toHaveBeenCalledWith({
+      workspaceId: "66666666-6666-6666-6666-666666666666",
+      email: "bounced@example.com",
+      reason: "hard_bounce",
+      createdBy: null,
+    });
   });
 
   it("still accepts subscriptions without a mailer (self-host, no SMTP)", async () => {

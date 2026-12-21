@@ -316,6 +316,13 @@
       "when": 1797848943571,
       "tag": "0044_material_vision",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797851023783,
+      "tag": "0045_steady_hellcat",
+      "breakpoints": true
     }
   ]
 }

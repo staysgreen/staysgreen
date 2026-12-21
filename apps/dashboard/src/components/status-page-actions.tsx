@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ExternalLink, Rss } from "lucide-react";
+import { ExternalLink, Rss, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@staysgreen/ui";
 import { ConfirmAction } from "@/components/confirm-action";
@@ -50,9 +50,15 @@ export default function StatusPageActions({
   const size = compact ? "sm" : "default";
 
   return (
-    <span className={compact ? "inline-flex gap-1" : "inline-flex gap-1.5"}>
+    <span className={compact ? "inline-flex flex-wrap gap-1" : "inline-flex flex-nowrap gap-1.5"}>
       <Button variant="outline" size={size} asChild>
         <Link href={`/status-pages/${page.id}`}>Design</Link>
+      </Button>
+      <Button variant="outline" size={size} asChild>
+        <Link href={`/status-pages/${page.id}/subscribers`}>
+          <Users data-icon="inline-start" />
+          Subscribers
+        </Link>
       </Button>
       <EmbedBadgeDialog page={page} publicUrlBase={publicUrlBase} />
       {publicUrlBase && (

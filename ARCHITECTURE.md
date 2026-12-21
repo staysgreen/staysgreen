@@ -35,7 +35,7 @@ self-host-friendly deployment.
 | Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches with optional 5-field cron schedules (IANA timezone) and start/finish job-lifecycle heartbeats. `checks.region` records the reporting region (`null` for legacy single-worker checks and push heartbeats). |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
-| E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
+| E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. Shared branded HTML + plain-text templates live in `packages/mailer`; subscriber mail carries RFC 8058 `List-Unsubscribe` headers with one-click POST support. |
 | Rate limiting | **PostgreSQL fixed-window buckets, shared across replicas** | `rate_limit_buckets` (key, window_start, count) is incremented with one atomic `INSERT … ON CONFLICT DO UPDATE` using the DB clock, so public-subscription/auth limits are global across API instances. 429 responses carry `Retry-After`. `RATE_LIMIT_*` / `LOGIN_*` env vars tune limits; the worker prunes old buckets (`RATE_LIMIT_RETENTION_HOURS`, default 24). Login has a separate (e-mail, IP) / e-mail / IP brute-force lockout policy with `auth_events` audit rows. |
 | Security headers | **Built in at the edge of each app** | The API (Hono middleware), dashboard and status page send `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, frame denial and CSP; HSTS is emitted only over HTTPS (direct or trusted `X-Forwarded-Proto: https`). Next.js apps per-request headers/CSRF live in `proxy.ts`; dashboard proxy routes enforce Origin + `Sec-Fetch-Site` checks on unsafe methods in addition to SameSite cookies. |
 | Runtime | **Node.js ≥ 26 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
@@ -427,6 +427,32 @@ self-host-friendly deployment.
   PostgreSQL fixed-window limiter (default 10 req/min/IP for subscribe and
   600 req/min/IP for public reads/confirm/unsubscribe/domain lookups), shared
   across all API replicas; 429 responses include `Retry-After`.
+- **Subscriber administration (dashboard):** `GET /v1/status-pages/:id/subscribers`
+  (search/filter/pagination + counts, never returns tokens) is readable by any
+  workspace member; resend-confirmation (pending only, 3 / 10 min /
+  subscriber), manual unsubscribe, delete and CSV export are admin+ and
+  audited. Export applies RFC 4180 quoting plus spreadsheet-formula
+  neutralization. `POST /v1/public/subscriptions/:token/unsubscribe` is
+  idempotent; the status-page `/unsubscribe/:token` route also handles the
+  RFC 8058 one-click `POST` from mail clients.
+- **E-mail deliverability:** branded HTML + plain-text templates for invites,
+  digests, password reset/verification, monitor alerts, subscriber
+  confirmation/incident notices and the dashboard test e-mail are shared in
+  `packages/mailer` (all user/incident content is HTML-escaped). Settings →
+  E-mail shows SMTP status, sends a test message to the signed-in user
+  (audited, sanitized error codes only — never raw SMTP responses or
+  credentials) and manages a workspace-scoped `email_suppressions` table
+  (`UNIQUE(workspace_id, email)` on normalized addresses; reason + creator).
+- **Suppression behavior:** suppressed addresses are skipped for status-page
+  subscriber e-mails, weekly digests and monitor/channel alert e-mails.
+  Clear synchronous SMTP hard-bounce responses (permanent 5.1.x recipient
+  rejections / explicit user-unknown wording) auto-insert a `hard_bounce`
+  suppression row; auth/connection/relay/soft-bounce errors never suppress.
+  Limits: asynchronous DSN bounces delivered after SMTP acceptance are not
+  observed (no IMAP/bounce-mailbox integration), suppression is per workspace
+  rather than global, workspace invites and manual channel test-sends don't
+  consult the suppression list, and the dashboard test e-mail itself never
+  auto-suppresses the signed-in user.
 
 ### Workspace configuration export/import
 

@@ -259,6 +259,27 @@ are bounded; the optional escalation channel is a workspace notification
 channel notified with the first reminder. All state lives in PostgreSQL and is
 handled by the existing worker — no Redis or extra service is required.
 
+Deliverability tools:
+
+- **Settings → E-mail** shows whether SMTP is configured, sends a branded test
+  message to your own account e-mail (audited), and manages the workspace
+  **suppression list**. Suppressed addresses are skipped for status-page
+  subscriber e-mails, weekly digests and monitor alert e-mails.
+- All outgoing messages use the shared branded HTML + plain-text templates in
+  `packages/mailer` (invites, digests, monitor alerts, subscriber confirmation
+  and incident notices, password reset and verification). Subscriber e-mails
+  include `List-Unsubscribe` / `List-Unsubscribe-Post` headers and a visible
+  unsubscribe link; the status page handles RFC 8058 one-click
+  `POST /unsubscribe/:token`.
+- When an SMTP server clearly rejects a recipient permanently at send time
+  (for example `550 5.1.1 user unknown`), the worker/API automatically adds a
+  `hard_bounce` suppression row so future sends skip that address. Auth,
+  connection, policy/relay and temporary 4xx/soft-bounce failures never
+  suppress. Limit: asynchronous bounce messages (DSNs sent later to the
+  envelope sender) are not processed because StaysGreen has no IMAP/bounce
+  mailbox integration — add those addresses to the suppression list manually.
+  Suppression is scoped per workspace, not globally across workspaces.
+
 ### Password reset and e-mail verification
 
 - **Password reset:** the dashboard login page links to **Forgot password?**
@@ -850,10 +871,11 @@ intend legacy thresholding for its checks.
 | Login redirects forever / no session | `COOKIE_SECURE=false` for plain HTTP; correct `API_URL`; browser clock |
 | Dashboard shows API errors | `docker compose -f docker-compose.prod.yml logs api`; `curl -fsS http://localhost:3000/health` and `/ready` |
 | Status page links are relative | Set `STATUSPAGE_PUBLIC_URL` |
-| Subscriber e-mails not sent | `SMTP_HOST`, `STATUSPAGE_PUBLIC_URL`, worker logs |
+| Subscriber e-mails not sent | `SMTP_HOST`, `STATUSPAGE_PUBLIC_URL`, workspace suppression list (Settings → E-mail), worker logs |
+| Test e-mail fails | Settings → E-mail shows the failure category; check API logs and `SMTP_*` values |
 | Password reset / verification e-mails not sent | `SMTP_HOST`, `DASHBOARD_URL`, API logs |
 | Reset / verification link points to `localhost` | Set `DASHBOARD_URL` to the public dashboard URL and restart the API |
-| Custom domain 404 | TXT record verified; proxy forwards the Host to port 3002 |
+| Custom domain 404 | TXT record verified; proxy forwards the Host to port 3002 / forwards to the statuspage service |
 | Worker does not check | API healthy first; `docker compose -f docker-compose.prod.yml logs monitor`; monitor not paused |
 | Dashboard banner says worker is stale / System health shows no fresh heartbeat | `docker compose -f docker-compose.prod.yml logs monitor`; verify `DATABASE_URL`; recreate the worker with `docker compose -f docker-compose.prod.yml up -d monitor`; check `WORKER_STALE_SECONDS` |
 | No stale/recovery alerts | In-app bell still works without SMTP; check API logs; only workspace owners/admins are notified |

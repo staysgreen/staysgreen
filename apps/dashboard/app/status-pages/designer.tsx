@@ -826,13 +826,23 @@ export default function StatusPageDesigner({
       {/* Controls panel (right side) */}
       <aside className="flex min-h-0 flex-1 flex-col border-t border-border bg-background lg:w-[340px] lg:flex-none lg:basis-auto lg:border-t-0 lg:border-l">
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-5">
-          <Link
-            href="/status-pages"
-            className="mb-5 inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ArrowLeft className="size-3" />
-            Status pages
-          </Link>
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <Link
+              href="/status-pages"
+              className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft className="size-3" />
+              Status pages
+            </Link>
+            {mode === "edit" && page ? (
+              <Link
+                href={`/status-pages/${page.id}/subscribers`}
+                className="text-[12.5px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+              >
+                Subscribers
+              </Link>
+            ) : null}
+          </div>
 
           <h1 className="text-[17px] font-semibold leading-none">
             {mode === "create" ? "New status page" : (page?.name ?? "Design")}

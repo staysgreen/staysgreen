@@ -2,11 +2,18 @@
  * SMTP e-mail notifications. Self-host friendly: when SMTP_HOST is not set,
  * e-mail is disabled and nothing is sent.
  *
- * Pure message builders live in @staysgreen/notifications so the API's
- * test-send and manual delivery retry produce identical messages; the
- * incident builder is re-exported here for existing imports/tests.
+ * Pure branded message builders live in @staysgreen/mailer (via
+ * @staysgreen/notifications) so the API's test-send and manual delivery retry
+ * produce identical messages; the incident builder is re-exported here for
+ * existing imports/tests.
  */
-import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
+import {
+  classifySmtpError,
+  createTransport as createSharedTransport,
+  loadMailerConfig,
+  type MailerConfig,
+  type SendResult,
+} from "@staysgreen/mailer";
 import {
   incidentEmailMessage,
   sanitizeDeliveryError,
@@ -17,40 +24,28 @@ import {
 
 export { incidentEmailMessage };
 
-export interface EmailConfig {
-  host: string;
-  port: number;
-  secure: boolean;
-  user?: string;
-  pass?: string;
-  from: string;
-}
+export type EmailConfig = MailerConfig;
 
 export function loadEmailConfig(env: Record<string, string | undefined>): EmailConfig | null {
-  const host = env.SMTP_HOST;
-  if (!host) return null;
-  const port = Number(env.SMTP_PORT ?? "587") || 587;
-  return {
-    host,
-    port,
-    secure: env.SMTP_SECURE === "true" || port === 465,
-    user: env.SMTP_USER,
-    pass: env.SMTP_PASS,
-    from: env.SMTP_FROM ?? `monitoring <no-reply@${host}>`,
-  };
+  return loadMailerConfig(env);
 }
 
-export function createTransport(config: EmailConfig): Transporter {
-  return createNodemailerTransport({
-    host: config.host,
-    port: config.port,
-    secure: config.secure,
-    auth: config.user ? { user: config.user, pass: config.pass } : undefined,
-  });
+export function createTransport(config: EmailConfig) {
+  return createSharedTransport(config);
 }
 
 export interface EmailSendOptions {
   onResult?: (report: DeliveryAttemptReport) => void;
+  /** Workspace context used for hard-bounce auto-suppression. */
+  workspaceId?: string;
+}
+
+export interface EmailSenderOptions {
+  /**
+   * Called when the SMTP server clearly rejects the recipient permanently
+   * (hard bounce). The worker uses this to add a workspace suppression row.
+   */
+  onHardBounce?: (workspaceId: string, to: string) => Promise<void> | void;
 }
 
 export type EmailSender = (
@@ -74,13 +69,22 @@ function reportEmailResult(
   }
 }
 
-export function createEmailSender(config: EmailConfig): EmailSender {
+export function createEmailSender(
+  config: EmailConfig,
+  senderOptions: EmailSenderOptions = {},
+): EmailSender {
   const transport = createTransport(config);
   return async (to, monitor, event, outcomeError, kind, options, reminder) => {
     const startedAt = Date.now();
-    const { subject, text } = incidentEmailMessage(monitor, event, outcomeError, kind, reminder);
+    const { subject, text, html } = incidentEmailMessage(monitor, event, outcomeError, kind, reminder);
     try {
-      await transport.sendMail({ from: config.from, to, subject, text });
+      await transport.sendMail({
+        from: config.from,
+        to,
+        subject,
+        text,
+        ...(html ? { html } : {}),
+      });
       reportEmailResult(options, {
         ok: true,
         httpStatus: null,
@@ -90,15 +94,24 @@ export function createEmailSender(config: EmailConfig): EmailSender {
       });
       return true;
     } catch (err) {
+      const classified: SendResult = classifySmtpError(err);
       reportEmailResult(options, {
         ok: false,
         httpStatus: null,
         error:
           sanitizeDeliveryError(err instanceof Error ? err.message : String(err)) ??
+          classified.error ??
           "delivery_failed",
         attempts: 1,
         durationMs: Date.now() - startedAt,
       });
+      if (classified.hardBounce && options?.workspaceId && senderOptions.onHardBounce) {
+        try {
+          await senderOptions.onHardBounce(options.workspaceId, to);
+        } catch {
+          // auto-suppression is best-effort; delivery result is still false
+        }
+      }
       return false;
     }
   };

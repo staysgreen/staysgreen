@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Mailer } from "@staysgreen/mailer";
-import { inviteEmailMessage } from "@staysgreen/mailer";
+import { sendEmail, inviteEmailMessage } from "@staysgreen/mailer";
 import type { Repos } from "./repositories";
 import type { AppEnv } from "./app";
 import type { RetentionPolicy } from "./retention-policy";
@@ -365,8 +365,8 @@ export function createWorkspaceRoutes(
 
     let emailed = false;
     if (mailer) {
-      const { subject, text } = inviteEmailMessage(workspaceName, body.data.role, inviteUrl);
-      emailed = await mailer.send(body.data.email, subject, text);
+      const message = inviteEmailMessage(workspaceName, body.data.role, inviteUrl);
+      emailed = (await sendEmail(mailer, body.data.email, message)).ok;
     }
 
     await audit(c, repos, "invite.created", { type: "invite", id: invite.id }, {

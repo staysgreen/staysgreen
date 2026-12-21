@@ -822,7 +822,12 @@ describe("default channel test sender", () => {
     const sender = createChannelTestSender(mailer as never, null);
     const result = await sender(makeChannel({ type: "email", slackWebhookUrl: null, emailTo: "ops@example.com" }));
     expect(result).toEqual({ ok: true });
-    expect(mailer.send).toHaveBeenCalledWith("ops@example.com", expect.any(String), expect.any(String));
+    expect(mailer.send).toHaveBeenCalledWith(
+      "ops@example.com",
+      expect.any(String),
+      expect.any(String),
+      expect.stringContaining("StaysGreen"),
+    );
   });
 
   it("posts a signed test payload for webhook channels", async () => {

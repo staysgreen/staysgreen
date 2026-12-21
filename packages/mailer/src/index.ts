@@ -3,6 +3,9 @@
  * loadMailerConfig returns null and callers treat e-mail as disabled.
  */
 import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
+import type { EmailContent, EmailMessage } from "./templates";
+
+export * from "./templates";
 
 export interface MailerConfig {
   host: string;
@@ -23,7 +26,7 @@ export function loadMailerConfig(env: Record<string, string | undefined>): Maile
     secure: env.SMTP_SECURE === "true" || port === 465,
     user: env.SMTP_USER,
     pass: env.SMTP_PASS,
-    from: env.SMTP_FROM ?? `monitoring <no-reply@${host}>`,
+    from: env.SMTP_FROM ?? `StaysGreen <no-reply@${host}>`,
   };
 }
 
@@ -36,162 +39,172 @@ export function createTransport(config: MailerConfig): Transporter {
   });
 }
 
+export type MailFailureCode =
+  | "hard_bounce"
+  | "soft_bounce"
+  | "auth_failed"
+  | "connection_failed"
+  | "delivery_failed";
+
+export interface SendResult {
+  ok: boolean;
+  /** Machine-readable failure category — never contains SMTP credentials. */
+  error?: MailFailureCode;
+  /** True only for a clear synchronous permanent recipient rejection. */
+  hardBounce?: boolean;
+}
+
 export interface Mailer {
   /** Sends `text`; `html` is optional rich formatting (inline styles only). */
-  send(to: string, subject: string, text: string, html?: string): Promise<boolean>;
+  send(
+    to: string,
+    subject: string,
+    text: string,
+    html?: string,
+    options?: { headers?: Record<string, string> },
+  ): Promise<boolean>;
+  /**
+   * Newer detailed variant implemented by createMailer; fakes may omit it.
+   * Carries headers and classifies SMTP failures (hard bounce etc.).
+   */
+  sendDetailed?(to: string, message: EmailContent): Promise<SendResult>;
+}
+
+const HARD_BOUNCE_PATTERN =
+  /\b5\.1\.(?:1|2|3|10|11)\b|user unknown|no such user|unknown user|mailbox (?:unavailable|not found|disabled|does not exist)|does not exist|recipient address rejected|recipient rejected|invalid recipient|unknown recipient|address not found|no such address|user not found|account (?:has been )?(?:disabled|closed)|recipient.*not found|undeliverable/i;
+
+function errorFields(err: unknown): { code: string; responseCode: number | null; text: string } {
+  if (!err || typeof err !== "object") {
+    return { code: "", responseCode: null, text: typeof err === "string" ? err : "" };
+  }
+  const e = err as {
+    code?: unknown;
+    responseCode?: unknown;
+    response?: unknown;
+    message?: unknown;
+    rejected?: unknown;
+    rejectedErrors?: unknown;
+  };
+  const parts: string[] = [];
+  if (typeof e.response === "string") parts.push(e.response);
+  if (typeof e.message === "string") parts.push(e.message);
+  if (Array.isArray(e.rejected)) parts.push(e.rejected.map(String).join(" "));
+  if (Array.isArray(e.rejectedErrors)) {
+    for (const nested of e.rejectedErrors) {
+      if (nested && typeof nested === "object") {
+        const n = nested as { response?: unknown; message?: unknown };
+        if (typeof n.response === "string") parts.push(n.response);
+        if (typeof n.message === "string") parts.push(n.message);
+      }
+    }
+  }
+  return {
+    code: typeof e.code === "string" ? e.code.toUpperCase() : "",
+    responseCode:
+      typeof e.responseCode === "number"
+        ? e.responseCode
+        : typeof e.responseCode === "string" && /^\d+$/.test(e.responseCode)
+          ? Number(e.responseCode)
+          : null,
+    text: parts.join(" "),
+  };
+}
+
+/**
+ * Classify an SMTP send failure without leaking raw responses. Hard bounce is
+ * intentionally conservative: only clear permanent recipient rejections
+ * (enhanced 5.1.x codes or explicit "user unknown / mailbox unavailable"
+ * wording) are flagged for automatic suppression — auth/connection/relay
+ * errors never suppress a recipient.
+ */
+export function classifySmtpError(err: unknown): SendResult {
+  const { code, responseCode, text } = errorFields(err);
+  if (code === "EAUTH" || /authentication failed|invalid login|auth/i.test(text) && responseCode === 535) {
+    return { ok: false, error: "auth_failed" };
+  }
+  if (
+    ["ECONNECTION", "ETIMEDOUT", "ESOCKET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EDNS"].includes(code) ||
+    /connect etimedout|connection (?:refused|timeout|closed)|getaddrinfo/i.test(text)
+  ) {
+    return { ok: false, error: "connection_failed" };
+  }
+  const recipientRejected =
+    HARD_BOUNCE_PATTERN.test(text) &&
+    (code === "EENVELOPE" ||
+      responseCode === null ||
+      (responseCode >= 500 && responseCode < 600) ||
+      /\b5\.1\.\d+\b/.test(text));
+  if (recipientRejected) {
+    return { ok: false, error: "hard_bounce", hardBounce: true };
+  }
+  if (responseCode !== null && responseCode >= 500 && responseCode < 600) {
+    return { ok: false, error: "delivery_failed" };
+  }
+  if (responseCode !== null && responseCode >= 400 && responseCode < 500) {
+    return { ok: false, error: "soft_bounce" };
+  }
+  return { ok: false, error: "delivery_failed" };
 }
 
 export function createMailer(config: MailerConfig): Mailer {
   const transport = createTransport(config);
+
+  async function deliver(to: string, message: EmailContent): Promise<SendResult> {
+    try {
+      await transport.sendMail({
+        from: config.from,
+        to,
+        subject: message.subject,
+        text: message.text,
+        ...(message.html ? { html: message.html } : {}),
+        ...(message.headers ? { headers: message.headers } : {}),
+      });
+      return { ok: true };
+    } catch (err) {
+      return classifySmtpError(err);
+    }
+  }
+
   return {
-    async send(to, subject, text, html) {
-      try {
-        await transport.sendMail({ from: config.from, to, subject, text, html });
-        return true;
-      } catch {
-        return false;
-      }
+    async send(to, subject, text, html, options) {
+      const result = await deliver(to, {
+        subject,
+        text,
+        ...(html ? { html } : {}),
+        ...(options?.headers ? { headers: options.headers } : {}),
+      });
+      return result.ok;
+    },
+    sendDetailed(to, message) {
+      return deliver(to, message);
     },
   };
 }
 
-/** Pure: the workspace-invite e-mail body (unit-tested). */
-export function inviteEmailMessage(
-  workspaceName: string,
-  role: string,
-  inviteUrl: string,
-): { subject: string; text: string } {
-  return {
-    subject: `You've been invited to "${workspaceName}" on monitoring`,
-    text:
-      `You have been invited to join the workspace "${workspaceName}" as ${role}.\n\n` +
-      `Accept this invitation:\n${inviteUrl}\n\n` +
-      `The link is valid for 7 days and works only with the invited e-mail address.\n\n` +
-      `— monitoring`,
-  };
-}
-
 /**
- * Password-reset e-mail. `resetUrl` points at the dashboard reset page and
- * carries the single-use token; the caller builds the absolute URL.
+ * Sends an EmailMessage through a Mailer (fake or real) and returns a
+ * classified result. Fakes that only implement `send` still work; detailed
+ * bounce classification is available when the real mailer is used.
  */
-export function passwordResetEmailMessage(
-  resetUrl: string,
-  expiresMinutes = 60,
-): { subject: string; text: string; html: string } {
-  const subject = "Reset your StaysGreen password";
-  const text =
-    `We received a request to reset your StaysGreen password.\n\n` +
-    `Choose a new password:\n${resetUrl}\n\n` +
-    `The link is valid for ${expiresMinutes} minutes and can only be used once.\n` +
-    `If you did not request a password reset, you can safely ignore this e-mail — your password has not been changed.\n\n` +
-    `— StaysGreen`;
-  const html =
-    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
-    `<p>We received a request to reset your StaysGreen password.</p>` +
-    `<p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:10px 18px;background:#1db584;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Reset password</a></p>` +
-    `<p style="color:#5b6473">The link is valid for ${expiresMinutes} minutes and can only be used once. If you did not request a password reset, ignore this e-mail — your password has not been changed.</p>` +
-    `</div>`;
-  return { subject, text, html };
+export async function sendEmail(
+  mailer: Mailer,
+  to: string,
+  message: EmailContent,
+): Promise<SendResult> {
+  if (mailer.sendDetailed) {
+    return mailer.sendDetailed(to, message);
+  }
+  const options = message.headers ? { headers: message.headers } : undefined;
+  let ok: boolean;
+  if (message.html !== undefined) {
+    if (options) ok = await mailer.send(to, message.subject, message.text, message.html, options);
+    else ok = await mailer.send(to, message.subject, message.text, message.html);
+  } else {
+    if (options) ok = await mailer.send(to, message.subject, message.text, undefined, options);
+    else ok = await mailer.send(to, message.subject, message.text);
+  }
+  return ok ? { ok: true } : { ok: false, error: "delivery_failed" };
 }
 
-/**
- * E-mail-verification e-mail. `verifyUrl` points at the dashboard verify page
- * and carries the single-use token; the caller builds the absolute URL.
- */
-export function emailVerificationEmailMessage(
-  verifyUrl: string,
-  expiresHours = 24,
-): { subject: string; text: string; html: string } {
-  const subject = "Verify your e-mail address";
-  const text =
-    `Please confirm your e-mail address for your StaysGreen account.\n\n` +
-    `Verify your e-mail:\n${verifyUrl}\n\n` +
-    `The link is valid for ${expiresHours} hours and can only be used once.\n` +
-    `If you did not create an account, you can safely ignore this e-mail.\n\n` +
-    `— StaysGreen`;
-  const html =
-    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
-    `<p>Please confirm your e-mail address for your StaysGreen account.</p>` +
-    `<p><a href="${escapeHtml(verifyUrl)}" style="display:inline-block;padding:10px 18px;background:#1db584;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Verify e-mail</a></p>` +
-    `<p style="color:#5b6473">The link is valid for ${expiresHours} hours and can only be used once. If you did not create an account, ignore this e-mail.</p>` +
-    `</div>`;
-  return { subject, text, html };
-}
-
-/** Escapes text for inline-styled HTML e-mail bodies. */
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-/**
- * The public status page URL, or null when STATUSPAGE_PUBLIC_URL is not
- * configured. E-mail links must be absolute; without a public base URL they
- * are skipped entirely (same pattern as the RSS feed builder in apps/api).
- */
-export function publicPageUrl(publicUrlBase: string | null, slug: string): string | null {
-  const base = publicUrlBase?.replace(/\/+$/, "");
-  return base ? `${base}/${encodeURIComponent(slug)}` : null;
-}
-
-/** Confirm / unsubscribe link for a subscription token, or null (see publicPageUrl). */
-export function subscriptionUrl(
-  publicUrlBase: string | null,
-  token: string,
-  path: "confirm" | "unsubscribe",
-): string | null {
-  const base = publicUrlBase?.replace(/\/+$/, "");
-  return base ? `${base}/${path}/${encodeURIComponent(token)}` : null;
-}
-
-/**
- * Incident-notify e-mail for public status-page subscribers (sent by the
- * monitor worker on incident open/resolve to CONFIRMED subscribers). Pure —
- * callers inject the transport. The unsubscribe link is per-subscription.
- */
-export function subscriberIncidentEmailMessage(input: {
-  pageName: string;
-  pageUrl: string | null;
-  monitorName: string;
-  event: "opened" | "resolved";
-  error: string | null;
-  unsubscribeUrl: string | null;
-  kind?: "availability" | "performance";
-}): { subject: string; text: string; html: string } {
-  const opened = input.event === "opened";
-  const performance = input.kind === "performance";
-  const state = performance ? (opened ? "DEGRADED" : "RECOVERED") : opened ? "DOWN" : "UP";
-  const headline = performance
-    ? opened
-      ? "is experiencing degraded performance"
-      : "is back to normal"
-    : opened
-      ? "is down"
-      : "is back up";
-  const subject = `[${state}] ${input.monitorName} — ${input.pageName} status page`;
-  const errorLabel = performance ? "Issue" : "Error";
-  const errorLine = opened && input.error ? `\n${errorLabel}: ${input.error}\n` : "";
-  const text =
-    `${input.monitorName} on the "${input.pageName}" status page ${headline}.\n` +
-    errorLine +
-    (input.pageUrl ? `View live status: ${input.pageUrl}\n` : "") +
-    (input.unsubscribeUrl ? `Unsubscribe: ${input.unsubscribeUrl}\n` : "") +
-    `\n— monitoring`;
-  const html =
-    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
-    `<p><strong>${escapeHtml(input.monitorName)}</strong> on the <strong>${escapeHtml(input.pageName)}</strong> status page ${headline}.</p>` +
-    (opened && input.error
-      ? `<p style="color:${performance ? "#92400e" : "#a52a1d"}">${errorLabel}: ${escapeHtml(input.error)}</p>`
-      : "") +
-    (input.pageUrl ? `<p><a href="${escapeHtml(input.pageUrl)}">View live status</a></p>` : "") +
-    (input.unsubscribeUrl
-      ? `<p style="color:#5b6473"><a href="${escapeHtml(input.unsubscribeUrl)}">Unsubscribe</a> from these updates.</p>`
-      : "") +
-    `</div>`;
-  return { subject, text, html };
-}
+/** Convenience alias for the plain-text body of an EmailMessage. */
+export type { EmailContent, EmailMessage };

@@ -46,6 +46,8 @@ function fakeOps(overrides: Partial<DigestOps> = {}): DigestOps {
         },
       ]),
     recipientEmails: vi.fn().mockResolvedValue(["a@b.co", "c@d.co"]),
+    suppressedEmails: vi.fn().mockResolvedValue([]),
+    addSuppression: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -188,6 +190,31 @@ describe("digest tick (fake ops + fake mailer)", () => {
     expect(ops.release).not.toHaveBeenCalled();
   });
 
+  it("skips recipients on the workspace suppression list", async () => {
+    const { run, ops, mailer } = runner({
+      ops: fakeOps({ suppressedEmails: vi.fn().mockResolvedValue(["C@D.CO"]) }),
+    });
+    expect(await run(MONDAY_905)).toBe(1);
+    expect(ops.suppressedEmails).toHaveBeenCalledWith(db, "ws1", ["a@b.co", "c@d.co"]);
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+    expect(mailer.send).toHaveBeenCalledWith("a@b.co", expect.any(String), expect.any(String), expect.any(String));
+  });
+
+  it("auto-suppresses a recipient after a clear SMTP hard bounce", async () => {
+    const hardBounceMailer = {
+      send: vi.fn(),
+      sendDetailed: vi.fn().mockResolvedValue({ ok: false, error: "hard_bounce", hardBounce: true }),
+    } as unknown as Mailer;
+    const ops = fakeOps({ recipientEmails: vi.fn().mockResolvedValue(["Bounced@Example.com"]) });
+    const { run, logger } = runner({ ops, mailer: hardBounceMailer });
+    expect(await run(MONDAY_905)).toBe(1);
+    expect(ops.addSuppression).toHaveBeenCalledWith(db, "ws1", "bounced@example.com", "hard_bounce");
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ to: "Bounced@Example.com", error: "hard_bounce" }),
+      "digest e-mail could not be sent",
+    );
+  });
+
   it("is idempotent: a second run the same week sends nothing", async () => {
     const ops = fakeOps();
     const { run, mailer } = runner({ ops });
@@ -274,6 +301,7 @@ describe("digest tick (fake ops + fake mailer)", () => {
     // fail whenever CI ran between 00:00 and 09:00 UTC.
     vi.setSystemTime(MONDAY_905);
     try {
+      vi.setSystemTime(MONDAY_905);
       const listDue = vi.fn().mockResolvedValue([]);
       const ops = fakeOps({
         listDue: listDue as unknown as DigestOps["listDue"],
@@ -309,8 +337,33 @@ describe("realDigestOps wiring", () => {
       "uptime7d",
       "incidentsSince",
       "recipientEmails",
+      "suppressedEmails",
+      "addSuppression",
     ] as const) {
       expect(typeof realDigestOps[key]).toBe("function");
     }
+  });
+
+  it("filters suppressed recipients through the database", async () => {
+    const fakeDb = {
+      select: vi.fn(() => ({
+        from: () => ({
+          where: vi.fn().mockResolvedValue([{ email: "c@d.co" }]),
+        }),
+      })),
+    } as unknown as Db;
+    const suppressed = await realDigestOps.suppressedEmails!(fakeDb, "ws1", ["c@d.co", "x@y.co"]);
+    expect(suppressed).toEqual(["c@d.co"]);
+  });
+
+  it("persists auto-suppression rows through the database", async () => {
+    const returning = vi.fn().mockResolvedValue([{ id: "s1" }]);
+    const fakeDb = {
+      insert: vi.fn(() => ({
+        values: () => ({ onConflictDoNothing: () => ({ returning }) }),
+      })),
+    } as unknown as Db;
+    await realDigestOps.addSuppression!(fakeDb, "ws1", "c@d.co", "hard_bounce");
+    expect(returning).toHaveBeenCalled();
   });
 });
