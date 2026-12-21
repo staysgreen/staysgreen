@@ -14,7 +14,7 @@
     "@staysgreen/mailer": "workspace:*",
     "@staysgreen/notifications": "workspace:*",
     "@staysgreen/schedule": "workspace:*",
-    "nodemailer": "^10.6.4",
+    "nodemailer": "^10.6.7",
     "pino": "^10.4.0"
   },
   "devDependencies": {
