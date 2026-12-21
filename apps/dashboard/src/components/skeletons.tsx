@@ -99,11 +99,39 @@ export function TableSkeleton({
   );
 }
 
+/** First-run onboarding checklist card (dashboard root). */
+export function OnboardingChecklistSkeleton() {
+  return (
+    <div className="mb-6 rounded-xl bg-card p-4 ring-1 ring-foreground/10 sm:p-5">
+      <Skeleton className="h-3 w-24" />
+      <Skeleton className="mt-2 h-5 w-64 max-w-full" />
+      <Skeleton className="mt-2 h-3 w-48 max-w-full" />
+      <Skeleton className="mt-3 h-7 w-full rounded-full" />
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="rounded-lg border border-border px-3 py-3">
+            <div className="flex items-start gap-2.5">
+              <Skeleton className="size-6 shrink-0 rounded-full" />
+              <div className="min-w-0 flex-1">
+                <Skeleton className="h-3.5 w-32 max-w-full" />
+                <Skeleton className="mt-2 h-3 w-full" />
+                <Skeleton className="mt-1.5 h-3 w-4/5" />
+              </div>
+            </div>
+            <Skeleton className="mt-3 ml-[34px] h-7 w-28 rounded-lg" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Monitors list page (table card). */
 export function MonitorsPageSkeleton() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:py-10">
       <PageHeaderSkeleton />
+      <OnboardingChecklistSkeleton />
       <TableSkeleton rows={6} columns={5} />
     </div>
   );

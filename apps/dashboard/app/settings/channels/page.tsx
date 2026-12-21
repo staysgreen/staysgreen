@@ -83,9 +83,16 @@ const NOTIFY_ON_LABELS: Record<NotificationChannel["notifyOn"], string> = {
   recovery_only: "Recovery only",
 };
 
-export default async function NotificationChannelsPage() {
+export default async function NotificationChannelsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const token = await getSessionToken();
   if (!token) redirect("/login");
+  const sp = searchParams ? await searchParams : {};
+  // Onboarding deep link: /settings/channels?new=1 opens the create dialog.
+  const autoOpen = sp.new === "1";
 
   const [{ workspace }, res, deliveriesRes] = await Promise.all([
     getActiveWorkspace(),
@@ -110,7 +117,7 @@ export default async function NotificationChannelsPage() {
             when it resolves.
           </p>
         </div>
-        <NewChannelButton />
+        <NewChannelButton initialOpen={autoOpen} />
       </div>
 
       {channels.length === 0 ? (

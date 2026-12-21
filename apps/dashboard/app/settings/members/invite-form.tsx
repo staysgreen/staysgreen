@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Button,
@@ -13,11 +13,23 @@ import {
   SelectValue,
 } from "@staysgreen/ui";
 
-export function InviteForm({ workspaceId }: { workspaceId: string }) {
+export function InviteForm({
+  workspaceId,
+  autoFocus = false,
+}: {
+  workspaceId: string;
+  /** Onboarding deep link (?invite=1#invite) focuses the e-mail input. */
+  autoFocus?: boolean;
+}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("member");
   const [busy, setBusy] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (autoFocus) emailRef.current?.focus();
+  }, [autoFocus]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -47,8 +59,10 @@ export function InviteForm({ workspaceId }: { workspaceId: string }) {
     <form onSubmit={submit}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
         <Input
+          ref={emailRef}
           required
           type="email"
+          autoFocus={autoFocus}
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="teammate@example.com"

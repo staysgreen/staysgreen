@@ -15,9 +15,16 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function NewMonitorPage() {
+export default async function NewMonitorPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const token = await getSessionToken();
   if (!token) redirect("/login");
+  const sp = await searchParams;
+  const rawTemplate = sp.template;
+  const templateId = typeof rawTemplate === "string" ? rawTemplate : null;
 
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
@@ -39,7 +46,7 @@ export default async function NewMonitorPage() {
 
       <Card>
         <CardContent className="py-6">
-          <MonitorForm />
+          <MonitorForm initialTemplateId={templateId} />
         </CardContent>
       </Card>
     </div>

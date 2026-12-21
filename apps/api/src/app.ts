@@ -80,7 +80,7 @@ import {
   generateVerificationToken,
   normalizeDomain,
 } from "./domains";
-import { canWrite } from "./roles";
+import { canManage, canWrite } from "./roles";
 import { createRepositories, type Repos } from "./repositories";
 import {
   apiTokenRouteAccess,
@@ -1148,6 +1148,46 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     "/v1/system",
     createSystemRoutes(repos, { staleThresholdSeconds: deps.workerStaleSeconds ?? 120 }),
   );
+
+  /**
+   * First-run setup progress for the dashboard checklist. Completion is
+   * derived from live workspace rows (no extra persistence): counts of
+   * monitors, notification channels, status pages, members and pending
+   * invites. Viewers get an empty snapshot (checklist hidden); pending
+   * invites are only queried for owner/admin roles.
+   */
+  app.get("/v1/onboarding", async (c) => {
+    const role = c.get("role");
+    const workspaceId = c.get("workspaceId");
+    if (!canWrite(role)) {
+      return c.json({
+        workspaceId,
+        canWrite: false,
+        canManage: false,
+        counts: { monitors: 0, channels: 0, statusPages: 0, members: 0, pendingInvites: 0 },
+      });
+    }
+    const manage = canManage(role);
+    const [monitors, channels, statusPages, members, pendingInvites] = await Promise.all([
+      repos.listMonitors(workspaceId),
+      repos.listNotificationChannels(workspaceId),
+      repos.listStatusPages(workspaceId),
+      repos.listMembers(workspaceId),
+      manage ? repos.countActiveInvites(workspaceId) : Promise.resolve(0),
+    ]);
+    return c.json({
+      workspaceId,
+      canWrite: true,
+      canManage: manage,
+      counts: {
+        monitors: monitors.length,
+        channels: channels.length,
+        statusPages: statusPages.length,
+        members: members.length,
+        pendingInvites,
+      },
+    });
+  });
 
   // ---- workspaces & invites ----
 

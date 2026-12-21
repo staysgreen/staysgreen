@@ -569,6 +569,26 @@ owner to admin in one transaction.
 - **Public endpoints:** `/v1/public/*`, `/v1/push/*`, `/health`, `/ready`,
   auth register/login/OAuth and `/openapi.json` remain unauthenticated.
 
+### First-run activation and monitor templates
+
+- The dashboard root shows a dismissible onboarding checklist (create a
+  monitor, connect a notification channel, publish a status page, invite a
+  teammate). Completion is derived from live workspace counts returned by
+  `GET /v1/onboarding` (existing repositories, no extra state or schema);
+  the invite step only appears for owner/admin roles and viewers get no
+  checklist. Dismissal is a browser cookie keyed by workspace id
+  (`mos_onboarding_dismissed`), so existing workspaces are not nagged and each
+  workspace keeps its own state. Pure progress/cookie helpers live in
+  `apps/dashboard/src/lib/onboarding.ts`.
+- `/monitors/new` offers a template/preset picker backed by pure data in
+  `apps/dashboard/src/lib/monitor-templates.ts`: website uptime, API health
+  (status + keyword), TCP service (host + port), SSL expiry, DNS record and
+  heartbeat/push. Templates only prefill editable form fields and support
+  `?template=<id>` deep links from the dashboard empty state; API validation is
+  unchanged. Onboarding steps deep-link to the create forms
+  (`/monitors/new?template=website`, `/settings/channels?new=1`,
+  `/status-pages/new`, `/settings/members?invite=1#invite`).
+
 ### MCP server (AI agents)
 
 - Opt-in: `MCP_ENABLED=false` by default; when enabled `MCP_PUBLIC_URL` is
@@ -748,7 +768,9 @@ not used by the apps.
 
 - **Unit/integration:** Vitest. API tests use Hono's `app.request()` without a
   real HTTP server. Repositories are faked (`fakeRepos` in `app.test.ts`), so
-  route handlers remain pure and fast to test. MCP tests cover protocol
+  route handlers remain pure and fast to test. Dashboard onboarding-progress
+  and monitor-template prefill helpers are unit-tested with Vitest without a
+  DOM (`apps/dashboard/src/lib/*.test.ts`). MCP tests cover protocol
   headers/origin/auth errors, scope and workspace isolation, secret redaction,
   destructive confirmation state, OAuth PKCE/refresh reuse and extension hooks.
 - **Security hardening tests:** shared limiter algorithm + atomic DB mapping,
