@@ -63,6 +63,8 @@ import type { McpConfig } from "./mcp/config";
 import type { AppExtensions } from "./mcp/extension";
 import { createMcpModule } from "./mcp/server";
 import { createAccountRoutes } from "./account-routes";
+import { createPublicAccountRoutes } from "./account-security-routes";
+import { sendVerificationEmail } from "./account-security";
 import {
   createMaintenanceWindowSchema,
   createMonitorSchema,
@@ -365,6 +367,9 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     // personal workspace — middleware also self-heals missing ones
     const workspace = await repos.createWorkspace({ name: `${user.name ?? user.email.split("@")[0]}'s workspace` });
     await repos.addMember({ workspaceId: workspace.id, userId: user.id, role: "owner" });
+    // New password accounts start unverified (non-blocking); send the link when
+    // SMTP is configured. Failure never blocks registration.
+    if (mailer) await sendVerificationEmail(repos, mailer, user, oauth.dashboardUrl);
     return c.json({ id: user.id, email: user.email, name: user.name }, 201);
   });
 
@@ -430,16 +435,25 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const email = account.email.toLowerCase();
     let user = await repos.getUserByEmail(email);
     if (!user) {
+      // A trusted (primary+verified) GitHub address marks the new account
+      // verified; an untrusted fallback stays unverified and gets a link below.
       user = await repos.insertUser({
         email,
         passwordHash: null, // OAuth-only account
         name: account.name,
+        emailVerifiedAt: account.emailVerified ? new Date() : null,
       });
       // personal workspace — same self-healing pattern as password register
       const workspace = await repos.createWorkspace({
         name: `${account.name ?? email.split("@")[0]}'s workspace`,
       });
       await repos.addMember({ workspaceId: workspace.id, userId: user.id, role: "owner" });
+      if (!account.emailVerified && mailer) {
+        await sendVerificationEmail(repos, mailer, user, oauth.dashboardUrl);
+      }
+    } else if (account.emailVerified && !user.emailVerifiedAt) {
+      // Signing in with a provider-verified address proves ownership.
+      await repos.markEmailVerified(user.id);
     }
 
     const token = await issueSession(c, user.id);
@@ -448,6 +462,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       `${oauth.dashboardUrl.replace(/\/+$/, "")}/api/auth/oauth/github/callback?token=${encodeURIComponent(token)}`,
     );
   });
+
+  // Public account-security endpoints (password reset, e-mail verification).
+  // Registered before the auth middleware: the emailed tokens are the proof.
+  app.route("/v1/auth", createPublicAccountRoutes(repos, mailer, oauth.dashboardUrl));
+
+  // Feature availability for the dashboard (public: login/forgot-password
+  // screens need it before a session exists): whether the Telegram bot token /
+  // SMTP are configured on the server.
+  app.get("/v1/features", (c) => c.json({ telegram: Boolean(deps.telegramBotToken), email: Boolean(mailer) }));
 
   // ---- authenticated + workspace context ----
 
@@ -534,18 +557,19 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       name: user.name,
       createdAt: user.createdAt,
       hasPassword: Boolean(user.passwordHash),
+      emailVerified: Boolean(user.emailVerifiedAt),
+      emailVerifiedAt: user.emailVerifiedAt ?? null,
       workspaceId: c.get("workspaceId"),
       role: c.get("role"),
     });
   });
 
-  app.route("/v1/auth", createAccountRoutes(repos));
+  app.route(
+    "/v1/auth",
+    createAccountRoutes(repos, { mailer, dashboardUrl: oauth.dashboardUrl }),
+  );
 
   if (mcpModule) app.route("/v1/mcp", mcpModule.managementRoutes);
-
-  // Feature availability for the dashboard (authed): whether the Telegram bot
-  // token / SMTP are configured on the server.
-  app.get("/v1/features", (c) => c.json({ telegram: Boolean(deps.telegramBotToken), email: Boolean(mailer) }));
 
   // ---- workspaces & invites ----
 

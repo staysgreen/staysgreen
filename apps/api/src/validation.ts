@@ -12,6 +12,26 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(200),
 });
 
+/**
+ * Password reset request: always answered with a generic 202 regardless of
+ * whether the e-mail exists. Malformed input is still rejected with 400
+ * (validation happens before any user lookup and reveals nothing).
+ */
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(255),
+});
+
+/** Password reset confirmation: token is the random bearer token, password follows register rules. */
+export const resetPasswordSchema = z.object({
+  token: z.string().min(1).max(256),
+  password: z.string().min(8).max(200),
+});
+
+/** E-mail verification confirmation: token is the random bearer token from the link. */
+export const verifyEmailSchema = z.object({
+  token: z.string().min(1).max(256),
+});
+
 const targetSchema = z.string().min(1).max(2000);
 
 /** Slack incoming-webhook URL: https://hooks.slack.com/<path>. */

@@ -71,6 +71,54 @@ export function inviteEmailMessage(
   };
 }
 
+/**
+ * Password-reset e-mail. `resetUrl` points at the dashboard reset page and
+ * carries the single-use token; the caller builds the absolute URL.
+ */
+export function passwordResetEmailMessage(
+  resetUrl: string,
+  expiresMinutes = 60,
+): { subject: string; text: string; html: string } {
+  const subject = "Reset your StaysGreen password";
+  const text =
+    `We received a request to reset your StaysGreen password.\n\n` +
+    `Choose a new password:\n${resetUrl}\n\n` +
+    `The link is valid for ${expiresMinutes} minutes and can only be used once.\n` +
+    `If you did not request a password reset, you can safely ignore this e-mail — your password has not been changed.\n\n` +
+    `— StaysGreen`;
+  const html =
+    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
+    `<p>We received a request to reset your StaysGreen password.</p>` +
+    `<p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:10px 18px;background:#1db584;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Reset password</a></p>` +
+    `<p style="color:#5b6473">The link is valid for ${expiresMinutes} minutes and can only be used once. If you did not request a password reset, ignore this e-mail — your password has not been changed.</p>` +
+    `</div>`;
+  return { subject, text, html };
+}
+
+/**
+ * E-mail-verification e-mail. `verifyUrl` points at the dashboard verify page
+ * and carries the single-use token; the caller builds the absolute URL.
+ */
+export function emailVerificationEmailMessage(
+  verifyUrl: string,
+  expiresHours = 24,
+): { subject: string; text: string; html: string } {
+  const subject = "Verify your e-mail address";
+  const text =
+    `Please confirm your e-mail address for your StaysGreen account.\n\n` +
+    `Verify your e-mail:\n${verifyUrl}\n\n` +
+    `The link is valid for ${expiresHours} hours and can only be used once.\n` +
+    `If you did not create an account, you can safely ignore this e-mail.\n\n` +
+    `— StaysGreen`;
+  const html =
+    `<div style="font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1a2233">` +
+    `<p>Please confirm your e-mail address for your StaysGreen account.</p>` +
+    `<p><a href="${escapeHtml(verifyUrl)}" style="display:inline-block;padding:10px 18px;background:#1db584;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Verify e-mail</a></p>` +
+    `<p style="color:#5b6473">The link is valid for ${expiresHours} hours and can only be used once. If you did not create an account, ignore this e-mail.</p>` +
+    `</div>`;
+  return { subject, text, html };
+}
+
 /** Escapes text for inline-styled HTML e-mail bodies. */
 function escapeHtml(value: string): string {
   return value

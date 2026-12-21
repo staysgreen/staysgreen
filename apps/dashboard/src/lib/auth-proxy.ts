@@ -24,6 +24,30 @@ export function setSessionCookie(res: NextResponse, token: string): void {
   });
 }
 
+/**
+ * Forwards a public auth JSON request (forgot/reset password, verify e-mail)
+ * to the API without attaching a session. Network failures surface as 502.
+ */
+export async function forwardPublicAuth(path: string, body: unknown): Promise<NextResponse> {
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "invalid_body" }, { status: 400 });
+  }
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    return new NextResponse(res.body, {
+      status: res.status,
+      headers: { "content-type": "application/json" },
+    });
+  } catch {
+    return NextResponse.json({ error: "request_failed" }, { status: 502 });
+  }
+}
+
 export async function backendLogin(email: string, password: string): Promise<string | null> {
   const res = await fetch(`${API_URL}/v1/auth/login`, {
     method: "POST",

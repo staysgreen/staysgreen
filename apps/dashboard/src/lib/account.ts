@@ -7,6 +7,7 @@ export interface AccountProfile {
   email: string;
   name: string | null;
   hasPassword: boolean;
+  emailVerified: boolean;
 }
 
 /**
@@ -24,5 +25,6 @@ export const getAccountProfile = cache(async (): Promise<AccountProfile | null> 
     email: body.email,
     name: body.name ?? null,
     hasPassword: Boolean(body.hasPassword),
+    emailVerified: Boolean(body.emailVerified),
   };
 });

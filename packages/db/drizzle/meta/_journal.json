@@ -232,6 +232,13 @@
       "when": 1797813909871,
       "tag": "0032_fast_pride",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797840818471,
+      "tag": "0033_curious_silver_samurai",
+      "breakpoints": true
     }
   ]
 }

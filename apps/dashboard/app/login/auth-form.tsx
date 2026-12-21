@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
@@ -138,9 +139,19 @@ export default function AuthForm() {
       </div>
 
       <div className="mb-6">
-        <Label htmlFor="password" className="text-[13px]">
-          Password
-        </Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="password" className="text-[13px]">
+            Password
+          </Label>
+          {mode === "login" && (
+            <Link
+              href="/forgot-password"
+              className="rounded-sm text-[12px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
+            >
+              Forgot password?
+            </Link>
+          )}
+        </div>
         <Input
           id="password"
           type="password"

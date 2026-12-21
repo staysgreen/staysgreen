@@ -4,6 +4,7 @@ import { PaletteTrigger } from "./command-palette";
 import { NotificationBell } from "./notification-bell";
 import { MobileNav } from "./mobile-nav";
 import { UserMenu } from "./user-menu";
+import { VerifyEmailBanner } from "./verify-email-banner";
 import { WorkspaceSwitcher } from "./workspace-switcher";
 import { BrandHeaderLockup } from "./brand";
 import { apiFetch, normalizeWorkspaces } from "@/lib/api";
@@ -19,7 +20,9 @@ export async function SiteHeader() {
   const workspaces = res.ok ? normalizeWorkspaces(await res.json()) : [];
   const active =
     (selected && workspaces.find((w) => w.id === selected)) || workspaces[0];
-  const me = meRes.ok ? ((await meRes.json()) as { email?: string }) : null;
+  const me = meRes.ok
+    ? ((await meRes.json()) as { email?: string; emailVerified?: boolean })
+    : null;
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -44,6 +47,7 @@ export async function SiteHeader() {
           <UserMenu email={me?.email} />
         </div>
       </div>
+      {me?.emailVerified === false && <VerifyEmailBanner />}
     </header>
   );
 }
