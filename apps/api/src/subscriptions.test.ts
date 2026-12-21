@@ -56,6 +56,12 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
         .fn()
         .mockResolvedValue({ subscriber: makeSubscriber({ confirmedAt: new Date() }), state: "confirmed" }),
       unsubscribeSubscriberByToken: vi.fn().mockResolvedValue(makeSubscriber({ unsubscribedAt: new Date() })),
+      incrementRateLimitBucket: vi
+        .fn()
+        .mockResolvedValue({ count: 1, windowStart: new Date(), retryAfterSeconds: 60 }),
+      resetRateLimitBuckets: vi.fn().mockResolvedValue(undefined),
+      decrementRateLimitBucket: vi.fn().mockResolvedValue(undefined),
+      insertAuthEvent: vi.fn().mockResolvedValue(undefined),
     } as unknown as Repos),
     ...overrides,
   } as Repos;
@@ -157,15 +163,72 @@ describe("POST /v1/public/status-pages/:slug/subscribe", () => {
     expect(bad.status).toBe(400);
   });
 
-  it("throttles per IP (429 rate_limited with a pino warn)", async () => {
-    const allow = vi.fn();
-    allow.mockReturnValueOnce(true).mockReturnValue(false);
-    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), rateLimiter: { allow } });
+  it("throttles per IP (429 rate_limited with Retry-After and a pino warn)", async () => {
+    const consume = vi.fn();
+    consume
+      .mockResolvedValueOnce({
+        allowed: true,
+        limit: 10,
+        count: 1,
+        remaining: 9,
+        retryAfterSeconds: 60,
+        resetAt: new Date(),
+      })
+      .mockResolvedValue({
+        allowed: false,
+        limit: 10,
+        count: 11,
+        remaining: 0,
+        retryAfterSeconds: 42,
+        resetAt: new Date(),
+      });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos(),
+      rateLimiter: { consume },
+    });
     const first = await subscribe(app);
     expect(first.status).toBe(202);
     const second = await subscribe(app);
     expect(second.status).toBe(429);
+    expect(second.headers.get("retry-after")).toBe("42");
     expect(await second.json()).toEqual({ error: "rate_limited" });
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(consume).toHaveBeenCalledWith("ip:unknown");
+  });
+
+  it("uses the shared PostgreSQL bucket increment for the subscribe limiter", async () => {
+    let count = 0;
+    const repos = fakeRepos({
+      incrementRateLimitBucket: vi.fn().mockImplementation(() => {
+        count += 1;
+        return Promise.resolve({
+          count,
+          windowStart: new Date("2026-01-01T00:00:00Z"),
+          retryAfterSeconds: 60,
+        });
+      }),
+    });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      rateLimit: {
+        subscribePerMinute: 1,
+        publicPerMinute: 10,
+        authPerMinute: 10,
+        loginMaxFailures: 5,
+        loginEmailMaxFailures: 20,
+        loginIpMaxFailures: 30,
+        loginWindowSeconds: 900,
+      },
+    });
+    expect((await subscribe(app)).status).toBe(202);
+    const limited = await subscribe(app);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect(repos.incrementRateLimitBucket).toHaveBeenCalledWith("rl:subscribe:ip:unknown", 60);
   });
 });
 

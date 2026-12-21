@@ -228,6 +228,14 @@ async function makeHarness(options: HarnessOptions = {}) {
       state.auditLogs.push(values);
     }),
     listAuditLogs: vi.fn(async () => ({ logs: [], hasMore: false })),
+    incrementRateLimitBucket: vi.fn(async () => ({
+      count: 1,
+      windowStart: new Date("2026-01-01T00:00:00Z"),
+      retryAfterSeconds: 60,
+    })),
+    decrementRateLimitBucket: vi.fn(async () => undefined),
+    resetRateLimitBuckets: vi.fn(async () => undefined),
+    insertAuthEvent: vi.fn(async () => undefined),
   };
   const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: repos as unknown as Repos });
   const token = await signSession(USER_ID, JWT_SECRET);

@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { createRateLimiter, type RateLimiter } from "../subscriptions";
+import { createInMemoryRateLimiter as createRateLimiter } from "./rate-limit";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   McpServer,

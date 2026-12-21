@@ -28,4 +28,5 @@ export * from "./digest";
 export * from "./subscribers";
 export * from "./http-status";
 export * from "./config";
+export * from "./rate-limit";
 export { migrateDb } from "./migrate";

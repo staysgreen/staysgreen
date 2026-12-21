@@ -40,8 +40,8 @@ Out of scope:
   (report them upstream; we still appreciate a heads-up)
 - Denial of service through intentionally expensive monitor configurations
 - Issues that require a compromised host, database or SMTP server
-- Missing security headers on deployments that are not behind a reverse proxy
-  (see the self-hosting guide)
+- Missing HSTS on deployments served only over plain HTTP (HSTS is emitted
+  automatically over HTTPS); report CSP/header regressions instead
 
 ## Hardening checklist for self-hosters
 
@@ -66,7 +66,19 @@ Out of scope:
   `/v1/auth/*` (in particular `/v1/auth/2fa/verify` and `/v1/auth/login`) for
   multi-instance deployments.
 - Keep the images and dependencies up to date.
+- Terminate TLS at a reverse proxy and forward `Host`,
+  `X-Forwarded-For` and `X-Forwarded-Proto`; the API, dashboard and status
+  page send CSP/security headers and emit HSTS over HTTPS. Set
+  `TRUST_PROXY=false` if the API is directly exposed without a proxy.
+- Security headers/CSP, CSRF checks and shared PostgreSQL rate limits
+  (including login brute-force lockouts) are enabled by default; review the
+  `RATE_LIMIT_*`, `LOGIN_*`, `HSTS_*` and `TRUST_PROXY*` env vars if needed.
+- Login lockouts are time-limited with `Retry-After`, generic credential
+  errors and `auth_events` records for failed/locked attempts. Password-reset,
+  e-mail-verification and 2FA verification endpoints share the per-IP auth
+  limiter.
 - If MCP is enabled: serve `MCP_PUBLIC_URL` over HTTPS, create least-privilege
   tokens (avoid `danger:write`/`secrets:read` unless needed), review and revoke
-  tokens/connected apps in Settings, and rate-limit `/mcp` and `/oauth/*` at
-  the reverse proxy for multi-instance deployments.
+  tokens/connected apps in Settings, and note MCP transport rate limits remain
+  per API process — rate-limit `/mcp` and `/oauth/*` at the reverse proxy for
+  multi-instance deployments.

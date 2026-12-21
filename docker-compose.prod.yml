@@ -87,6 +87,11 @@ services:
       API_URL: http://api:3000
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       DASHBOARD_URL: ${DASHBOARD_URL:-http://localhost:3001}
+      # Forwarded-header trust and HSTS for the proxy in front of this app.
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      HSTS_MAX_AGE_SECONDS: ${HSTS_MAX_AGE_SECONDS:-15552000}
+      HSTS_INCLUDE_SUBDOMAINS: ${HSTS_INCLUDE_SUBDOMAINS:-true}
     ports:
       - "${DASHBOARD_PORT:-3001}:3001"
     depends_on:
@@ -108,6 +113,11 @@ services:
       API_URL: http://api:3000
       STATUSPAGE_PUBLIC_URL: ${STATUSPAGE_PUBLIC_URL:-}
       PRIMARY_STATUSPAGE_DOMAINS: ${PRIMARY_STATUSPAGE_DOMAINS:-}
+      # Forwarded-header trust and HSTS for the proxy in front of this app.
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      HSTS_MAX_AGE_SECONDS: ${HSTS_MAX_AGE_SECONDS:-15552000}
+      HSTS_INCLUDE_SUBDOMAINS: ${HSTS_INCLUDE_SUBDOMAINS:-true}
     ports:
       - "${STATUSPAGE_PORT:-3002}:3002"
     depends_on:

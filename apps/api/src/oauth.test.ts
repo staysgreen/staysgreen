@@ -79,6 +79,12 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     listWorkspacesForUser: vi.fn().mockResolvedValue([]),
     getMember: vi.fn().mockResolvedValue(null),
     getWorkspace: vi.fn().mockResolvedValue(null),
+    incrementRateLimitBucket: vi
+      .fn()
+      .mockResolvedValue({ count: 1, windowStart: new Date(), retryAfterSeconds: 60 }),
+    resetRateLimitBuckets: vi.fn().mockResolvedValue(undefined),
+    decrementRateLimitBucket: vi.fn().mockResolvedValue(undefined),
+    insertAuthEvent: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   } as unknown as Repos;
 }

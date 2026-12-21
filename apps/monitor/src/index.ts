@@ -31,6 +31,9 @@ async function main(): Promise<void> {
   const auditRetentionDays = Number.isFinite(auditRetentionRaw) && auditRetentionRaw >= 0 ? auditRetentionRaw : 90;
   const mcpLogRetentionRaw = Number(process.env.MCP_LOG_RETENTION_DAYS ?? "90");
   const mcpLogRetentionDays = Number.isFinite(mcpLogRetentionRaw) && mcpLogRetentionRaw >= 0 ? mcpLogRetentionRaw : 90;
+  const rateLimitRetentionRaw = Number(process.env.RATE_LIMIT_RETENTION_HOURS ?? "24");
+  const rateLimitRetentionHours =
+    Number.isFinite(rateLimitRetentionRaw) && rateLimitRetentionRaw >= 0 ? rateLimitRetentionRaw : 24;
 
   const emailConfig = loadEmailConfig(process.env);
   const emailNotifier = emailConfig ? createEmailSender(emailConfig) : null;
@@ -70,6 +73,7 @@ async function main(): Promise<void> {
     retentionDays,
     auditRetentionDays,
     mcpLogRetentionDays,
+    rateLimitRetentionHours,
     emailNotifier,
     telegramToken,
     digest: { mailer: digestMailer, hourUtc: digestHourUtc },

@@ -72,6 +72,8 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Audit log, workspace lifecycle and ownership transfer
 - MCP server for AI agents (opt-in): scoped personal access tokens and OAuth 2.1, ~50 tools, resources and prompts, per-call audit
 - Database-driven scheduler (no Redis/BullMQ required for checks)
+- Shared PostgreSQL rate limiting, login brute-force lockout and audit events
+- Security headers/CSP/HSTS, CSRF-guarded dashboard proxy routes
 - Migrations applied automatically on API startup
 - Dark mode and responsive UI
 
@@ -157,6 +159,8 @@ Highlights:
 - `PRIMARY_STATUSPAGE_DOMAINS` — hosts served by the status-page app itself
 - `DB_POOL_MAX`, `SCHEDULER_SCAN_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE` —
   database pool and worker scheduler tuning (see [docs/performance.md](docs/performance.md))
+- `TRUST_PROXY`, `TRUST_PROXY_HOPS`, `HSTS_*` — reverse-proxy trust and HSTS
+- `RATE_LIMIT_*`, `LOGIN_*` — shared rate limits and login lockout policy
 
 ## Architecture
 

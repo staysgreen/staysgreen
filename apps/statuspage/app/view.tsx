@@ -4,6 +4,7 @@ import { SubscribeForm } from "./subscribe-form";
 import "./status.css";
 import { groupStatusClass, layoutGroups } from "./groups";
 import { isPrimaryHost as matchesPrimaryHost, normalizeHost } from "./host";
+import { forwardedClientHeaders } from "./server-ip";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -453,6 +454,7 @@ export async function StatusPageView({
 export async function fetchPublicPage(slug: string): Promise<PublicPage | null> {
   const res = await fetch(`${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}`, {
     cache: "no-store",
+    headers: await forwardedClientHeaders(),
   });
   if (!res.ok) return null;
   return (await res.json()) as PublicPage;
@@ -462,7 +464,7 @@ export async function fetchPublicPage(slug: string): Promise<PublicPage | null> 
 export async function fetchPublicHistory(slug: string, page = 1): Promise<PublicHistory | null> {
   const res = await fetch(
     `${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/history?page=${page}`,
-    { cache: "no-store" },
+    { cache: "no-store", headers: await forwardedClientHeaders() },
   );
   if (!res.ok) return null;
   return (await res.json()) as PublicHistory;
@@ -481,6 +483,7 @@ export async function resolveHostToSlug(host: string | null): Promise<string | n
   if (!normalized) return null;
   const res = await fetch(`${API_URL}/v1/public/domains/${encodeURIComponent(normalized)}`, {
     cache: "no-store",
+    headers: await forwardedClientHeaders(),
   });
   if (!res.ok) return null;
   const body = (await res.json()) as { slug?: string };
@@ -509,6 +512,7 @@ export function rootFeedUrl(): string {
 export async function fetchPublicFeedRss(slug: string): Promise<string | null> {
   const res = await fetch(`${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/feed`, {
     cache: "no-store",
+    headers: await forwardedClientHeaders(),
   });
   if (!res.ok) return null;
   return await res.text();
@@ -522,7 +526,7 @@ export async function fetchPublicFeedRss(slug: string): Promise<string | null> {
 export async function fetchPublicBadgeSvg(slug: string, search: string): Promise<string | null> {
   const res = await fetch(
     `${API_URL}/v1/public/status-pages/${encodeURIComponent(slug)}/badge.svg${search}`,
-    { cache: "no-store" },
+    { cache: "no-store", headers: await forwardedClientHeaders() },
   );
   if (!res.ok) return null;
   return await res.text();
