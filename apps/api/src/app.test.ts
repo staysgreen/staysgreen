@@ -336,6 +336,23 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     countUnreadUserEvents: vi.fn().mockResolvedValue(0),
     markUserEventRead: vi.fn().mockResolvedValue(true),
     markAllUserEventsRead: vi.fn().mockResolvedValue(0),
+    // system health / worker self-monitoring
+    listWorkerHeartbeats: vi.fn().mockResolvedValue([]),
+    getSystemMonitorStats: vi
+      .fn()
+      .mockResolvedValue({ lastCheckAt: null, dueMonitors: 0, overdueMonitors: 0 }),
+    pingDatabase: vi.fn().mockResolvedValue(undefined),
+    getSystemAlertState: vi.fn().mockResolvedValue(null),
+    ensureSystemAlertState: vi.fn().mockResolvedValue({
+      key: "worker_liveness",
+      status: "healthy",
+      since: new Date(),
+      updatedAt: new Date(),
+      lastNotifiedAt: null,
+    }),
+    transitionSystemAlertStatus: vi.fn().mockResolvedValue(null),
+    markSystemAlertNotified: vi.fn().mockResolvedValue(undefined),
+    listWorkspaceAdminContacts: vi.fn().mockResolvedValue([]),
     ...overrides,
   } as unknown as Repos;
 }
@@ -391,6 +408,236 @@ describe("health & ready", () => {
     const res = await app.request("/ready");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ postgres: "ok", redis: "disabled" });
+  });
+});
+
+describe("system health routes", () => {
+  const WORKER_ID = "worker-api-test-1";
+
+  it("requires authentication for /v1/system/status and /v1/system/health", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    expect((await app.request("/v1/system/status")).status).toBe(401);
+    expect((await app.request("/v1/system/health")).status).toBe(401);
+  });
+
+  it("returns a sanitised stale summary for viewers (no worker ids or internals)", async () => {
+    const repos = fakeRepos({
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+      listWorkspacesForUser: vi.fn().mockResolvedValue([
+        { workspace: { id: WS_ID, name: "Test workspace", createdAt: new Date() }, role: "viewer" },
+      ]),
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, workerStaleSeconds: 45 });
+    const res = await app.request("/v1/system/status", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      status: "stale",
+      healthy: false,
+      staleThresholdSeconds: 45,
+      heartbeatAgeSeconds: null,
+      lastHeartbeatAt: null,
+      canViewDetails: false,
+      alert: null,
+    });
+    expect(body).not.toHaveProperty("workers");
+    expect(body).not.toHaveProperty("database");
+  });
+
+  it("reports healthy status with fresh heartbeats and allows owner details", async () => {
+    const lastSeen = new Date(Date.now() - 2_000);
+    const repos = fakeRepos({
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([
+        {
+          workerId: WORKER_ID,
+          startedAt: new Date(Date.now() - 60_000),
+          lastSeenAt: lastSeen,
+          version: "0.3.0",
+          region: "eu-west-1",
+        },
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, workerStaleSeconds: 120 });
+    const res = await app.request("/v1/system/status", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      healthy: boolean;
+      canViewDetails: boolean;
+      lastHeartbeatAt: string;
+      heartbeatAgeSeconds: number;
+    };
+    expect(body.status).toBe("healthy");
+    expect(body.healthy).toBe(true);
+    expect(body.canViewDetails).toBe(true);
+    expect(body.lastHeartbeatAt).toBe(lastSeen.toISOString());
+    expect(body.heartbeatAgeSeconds).toBeGreaterThanOrEqual(1);
+    expect(body.heartbeatAgeSeconds).toBeLessThanOrEqual(5);
+  });
+
+  it("marks stale when heartbeats are older than WORKER_STALE_SECONDS", async () => {
+    const repos = fakeRepos({
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([
+        {
+          workerId: WORKER_ID,
+          startedAt: new Date(Date.now() - 600_000),
+          lastSeenAt: new Date(Date.now() - 180_000),
+          version: null,
+          region: null,
+        },
+      ]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, workerStaleSeconds: 60 });
+    const res = await app.request("/v1/system/status", { headers: authed(await authedToken()) });
+    const body = (await res.json()) as { status: string; healthy: boolean; heartbeatAgeSeconds: number };
+    expect(body.status).toBe("stale");
+    expect(body.healthy).toBe(false);
+    expect(body.heartbeatAgeSeconds).toBeGreaterThanOrEqual(179);
+  });
+
+  it("applies initial grace on a fresh install before any worker heartbeat", async () => {
+    const recentState = {
+      key: "worker_liveness",
+      status: "healthy" as const,
+      since: new Date(Date.now() - 5_000),
+      updatedAt: new Date(),
+      lastNotifiedAt: null,
+    };
+    const repos = fakeRepos({
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([]),
+      getSystemAlertState: vi.fn().mockResolvedValue(recentState),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, workerStaleSeconds: 120 });
+    const res = await app.request("/v1/system/status", { headers: authed(await authedToken()) });
+    const body = (await res.json()) as { status: string; alert: { status: string } };
+    expect(body.status).toBe("healthy");
+    expect(body.alert?.status).toBe("healthy");
+
+    // After the grace window the same empty worker table is stale.
+    const expired = fakeRepos({
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([]),
+      getSystemAlertState: vi
+        .fn()
+        .mockResolvedValue({ ...recentState, since: new Date(Date.now() - 200_000) }),
+    });
+    const expiredApp = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: expired, workerStaleSeconds: 120 });
+    const expiredRes = await expiredApp.request("/v1/system/status", { headers: authed(await authedToken()) });
+    expect(((await expiredRes.json()) as { status: string }).status).toBe("stale");
+  });
+
+  it("returns detailed health data to owners", async () => {
+    const repos = fakeRepos({
+      listWorkerHeartbeats: vi.fn().mockResolvedValue([
+        {
+          workerId: WORKER_ID,
+          startedAt: new Date(Date.now() - 120_000),
+          lastSeenAt: new Date(Date.now() - 1_000),
+          version: "0.3.0",
+          region: "eu-west-1",
+        },
+      ]),
+      getSystemMonitorStats: vi.fn().mockResolvedValue({
+        lastCheckAt: new Date("2026-12-01T10:00:00.000Z"),
+        dueMonitors: 3,
+        overdueMonitors: 1,
+      }),
+      getSystemAlertState: vi.fn().mockResolvedValue({
+        key: "worker_liveness",
+        status: "healthy",
+        since: new Date("2026-12-01T09:00:00.000Z"),
+        updatedAt: new Date("2026-12-01T09:00:00.000Z"),
+        lastNotifiedAt: new Date("2026-12-01T09:00:01.000Z"),
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, workerStaleSeconds: 90 });
+    const res = await app.request("/v1/system/health", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      healthy: boolean;
+      workerStatus: string;
+      staleThresholdSeconds: number;
+      workers: Array<{ id: string; status: string; version: string; region: string; ageSeconds: number }>;
+      workerCount: number;
+      healthyWorkerCount: number;
+      database: { status: string; latencyMs: number };
+      monitors: { lastCheckAt: string; due: number; overdue: number };
+      alert: { status: string; lastNotifiedAt: string };
+    };
+    expect(body.status).toBe("healthy");
+    expect(body.healthy).toBe(true);
+    expect(body.workerStatus).toBe("healthy");
+    expect(body.staleThresholdSeconds).toBe(90);
+    expect(body.workers).toHaveLength(1);
+    expect(body.workers[0]).toMatchObject({
+      id: WORKER_ID,
+      status: "healthy",
+      version: "0.3.0",
+      region: "eu-west-1",
+    });
+    expect(body.workers[0]!.ageSeconds).toBeGreaterThanOrEqual(0);
+    expect(body.workerCount).toBe(1);
+    expect(body.healthyWorkerCount).toBe(1);
+    expect(body.database.status).toBe("ok");
+    expect(body.database.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(body.monitors).toEqual({
+      lastCheckAt: "2026-12-01T10:00:00.000Z",
+      due: 3,
+      overdue: 1,
+    });
+    expect(body.alert).toMatchObject({
+      status: "healthy",
+      lastNotifiedAt: "2026-12-01T09:00:01.000Z",
+    });
+  });
+
+  it("forbids detailed health data for viewers and members", async () => {
+    for (const role of ["viewer", "member"]) {
+      const repos = fakeRepos({
+        getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role, createdAt: new Date() }),
+        listWorkspacesForUser: vi.fn().mockResolvedValue([
+          { workspace: { id: WS_ID, name: "Test workspace", createdAt: new Date() }, role },
+        ]),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await app.request("/v1/system/health", { headers: authed(await authedToken()) });
+      expect(res.status).toBe(403);
+    }
+  });
+
+  it("reports database errors instead of failing the health route", async () => {
+    const repos = fakeRepos({
+      pingDatabase: vi.fn().mockRejectedValue(new Error("connection refused")),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/system/health", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      healthy: boolean;
+      database: { status: string };
+    };
+    expect(body.status).toBe("error");
+    expect(body.healthy).toBe(false);
+    expect(body.database.status).toBe("error");
+  });
+
+  it("reports database errors when monitor stats fail to load", async () => {
+    const repos = fakeRepos({
+      getSystemMonitorStats: vi.fn().mockRejectedValue(new Error("db down")),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/system/health", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      database: { status: string };
+      monitors: { due: number; overdue: number };
+    };
+    expect(body.status).toBe("error");
+    expect(body.database.status).toBe("error");
+    expect(body.monitors).toEqual({ lastCheckAt: null, due: 0, overdue: 0 });
   });
 });
 

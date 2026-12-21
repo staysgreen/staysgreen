@@ -20,6 +20,10 @@ export interface Env {
   oauth: OAuthConfig;
   /** Raw check retention for workspaces without an explicit override. */
   retentionDefaultDays: number;
+  /** No fresh worker heartbeat for longer than this → stale (default 120s). */
+  workerStaleSeconds: number;
+  /** How often the API evaluates worker liveness and self-monitoring alerts (default 30s). */
+  systemHealthIntervalSeconds: number;
   /** MCP server / OAuth authorization server configuration (opt-in). */
   mcp: McpConfig;
   /** Shared PostgreSQL rate-limit and login brute-force policy. */
@@ -65,6 +69,18 @@ function loadRateLimitConfig(source: Record<string, string | undefined>): RateLi
   };
 }
 
+/** WORKER_STALE_SECONDS: invalid values fall back to 120 seconds. */
+function loadWorkerStaleSeconds(source: Record<string, string | undefined>): number {
+  const raw = Number(source.WORKER_STALE_SECONDS ?? "120");
+  return Number.isInteger(raw) && raw >= 1 && raw <= 86_400 ? raw : 120;
+}
+
+/** SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS: invalid values fall back to 30 seconds. */
+function loadSystemHealthIntervalSeconds(source: Record<string, string | undefined>): number {
+  const raw = Number(source.SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS ?? "30");
+  return Number.isInteger(raw) && raw >= 1 && raw <= 3_600 ? raw : 30;
+}
+
 export function loadEnv(source: Record<string, string | undefined>): Env {
   const databaseUrl = source.DATABASE_URL;
   if (!databaseUrl) {
@@ -104,6 +120,8 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     telegramBotToken: source.TELEGRAM_BOT_TOKEN ?? null,
     oauth,
     retentionDefaultDays: loadRetentionDefaultDays(source),
+    workerStaleSeconds: loadWorkerStaleSeconds(source),
+    systemHealthIntervalSeconds: loadSystemHealthIntervalSeconds(source),
     mcp: loadMcpConfig(source, { dashboardUrl: oauth.dashboardUrl }),
     rateLimit: loadRateLimitConfig(source),
     trustProxy: parseBool(source.TRUST_PROXY, true),

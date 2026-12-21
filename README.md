@@ -84,6 +84,7 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Database-driven scheduler (no Redis/BullMQ required for checks)
 - Shared PostgreSQL rate limiting, login brute-force lockout and audit events
 - Security headers/CSP/HSTS, CSRF-guarded dashboard proxy routes
+- Worker heartbeat self-monitoring: dashboard stale-worker banner, System health page (workers, DB ping, check backlog) and one-shot owner/admin alerts on stale/recovery
 - Migrations applied automatically on API startup
 - Dark mode and responsive UI
 
@@ -171,6 +172,7 @@ Highlights:
   database pool and worker scheduler tuning (see [docs/performance.md](docs/performance.md))
 - `TRUST_PROXY`, `TRUST_PROXY_HOPS`, `HSTS_*` — reverse-proxy trust and HSTS
 - `RATE_LIMIT_*`, `LOGIN_*` — shared rate limits and login lockout policy
+- `WORKER_STALE_SECONDS` — stale-worker threshold and self-monitoring alerts (default 120)
 
 ## Architecture
 

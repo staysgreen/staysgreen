@@ -28,6 +28,8 @@ const ICONS: Record<string, { icon: typeof Bell; className?: string }> = {
   "invite.accepted": { icon: UserPlus },
   "member.role_changed": { icon: UserRoundCog },
   "maintenance.created": { icon: CalendarClock },
+  "system.worker_stale": { icon: TriangleAlert, className: "text-down" },
+  "system.worker_recovered": { icon: CircleCheck, className: "text-up" },
 };
 
 function eventIcon(type: string) {
