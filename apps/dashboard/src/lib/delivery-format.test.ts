@@ -25,6 +25,7 @@ describe("delivery formatting helpers", () => {
   it("labels events, statuses and channel types", () => {
     expect(deliveryEventLabel("incident_opened")).toBe("Incident opened");
     expect(deliveryEventLabel("incident_resolved")).toBe("Incident resolved");
+    expect(deliveryEventLabel("incident_reminder")).toBe("Incident reminder");
     expect(deliveryEventLabel("test")).toBe("Test send");
     expect(deliveryStatusLabel("success")).toBe("Success");
     expect(deliveryStatusLabel("failed")).toBe("Failed");

@@ -281,6 +281,13 @@
       "when": 1797843769089,
       "tag": "0039_smooth_invaders",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797844756514,
+      "tag": "0040_sticky_talos",
+      "breakpoints": true
     }
   ]
 }

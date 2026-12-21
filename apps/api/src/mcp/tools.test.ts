@@ -64,6 +64,8 @@ const genericInput: Record<string, unknown> = {
   action: "pause",
   ids: [ID],
   status: "investigating",
+  durationMinutes: 60,
+  reason: "maintenance",
   message: "update",
   domain: "status.example.com",
   contentBase64: "aGVsbG8=",
@@ -102,6 +104,8 @@ describe("core MCP tools", () => {
     const names = tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
     expect(names).toContain("monitors_create");
+    expect(names).toContain("monitors_snooze");
+    expect(names).toContain("monitors_unsnooze");
     expect(names).toContain("status_pages_upload_logo");
     expect(names).toContain("workspaces_list");
 

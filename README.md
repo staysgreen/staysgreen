@@ -47,6 +47,10 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - Automatic availability and performance (degraded) incident detection,
   timeline updates, acknowledgement notes and resolution
 - Maintenance windows that suppress alerts while work is in progress
+- Per-monitor alert snooze / mute (15 minutes – 30 days) with reason, live
+  countdown and automatic expiry — checks and incidents keep running
+- Alert reminders for unacknowledged incidents plus a per-monitor escalation
+  channel notified with the first reminder
 - E-mail, Slack, Telegram, Discord, generic webhook, ntfy, Gotify, Microsoft Teams and PagerDuty channels
 - Per-channel delivery preference (`all`, `down_only`, `recovery_only`)
 - HMAC-SHA256 signed webhooks (`X-Monitoring-Signature`)

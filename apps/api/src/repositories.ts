@@ -707,6 +707,9 @@ export function createRepositories(db: Database["db"]) {
           httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
           httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
           httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
+          alertReminderMinutes: body.alertReminderMinutes ?? null,
+          maxReminders: body.maxReminders ?? 3,
+          escalationChannelId: body.escalationChannelId ?? null,
         })
         .returning();
       return rows[0]!;
@@ -744,6 +747,76 @@ export function createRepositories(db: Database["db"]) {
         .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
         .returning();
       return rows.length > 0;
+    },
+
+    /** Starts (or replaces) a monitor's notification snooze. */
+    async snoozeMonitor(
+      id: string,
+      workspaceId: string,
+      values: {
+        snoozedUntil: Date;
+        snoozedAt: Date;
+        snoozedBy: string;
+        snoozeReason: string | null;
+      },
+    ): Promise<Monitor | null> {
+      const rows = await db
+        .update(monitors)
+        .set({
+          snoozedUntil: values.snoozedUntil,
+          snoozedAt: values.snoozedAt,
+          snoozedBy: values.snoozedBy,
+          snoozeReason: values.snoozeReason,
+        })
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /** Clears a monitor's snooze immediately (notifications resume). */
+    async unsnoozeMonitor(id: string, workspaceId: string): Promise<Monitor | null> {
+      const rows = await db
+        .update(monitors)
+        .set({ snoozedUntil: null, snoozedAt: null, snoozedBy: null, snoozeReason: null })
+        .where(and(eq(monitors.id, id), eq(monitors.workspaceId, workspaceId)))
+        .returning();
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Re-syncs reminder schedules of a monitor's open, unacknowledged
+     * incidents after reminder policy edits: disabled policy or reduced max
+     * stops pending reminders; enabling/changing the interval recomputes
+     * next_reminder_at from the last reminder (or now for the first one).
+     */
+    async rescheduleOpenIncidentReminders(
+      monitorId: string,
+      policy: { alertReminderMinutes: number | null; maxReminders: number },
+    ): Promise<number> {
+      const rows = await db
+        .update(incidents)
+        .set({
+          remindersSent: sql`least(${incidents.remindersSent}, ${policy.maxReminders})`,
+          nextReminderAt:
+            policy.alertReminderMinutes == null
+              ? null
+              : sql`case
+                  when ${incidents.remindersSent} >= ${policy.maxReminders} then null
+                  when ${incidents.remindersSent} = 0
+                    then now() + make_interval(mins => ${policy.alertReminderMinutes})
+                  else coalesce(${incidents.lastRemindedAt}, ${incidents.startedAt})
+                    + make_interval(mins => ${policy.alertReminderMinutes})
+                end`,
+        })
+        .where(
+          and(
+            eq(incidents.monitorId, monitorId),
+            isNull(incidents.resolvedAt),
+            isNull(incidents.acknowledgedAt),
+          ),
+        )
+        .returning({ id: incidents.id });
+      return rows.length;
     },
 
     // ---- notification channels ----
@@ -847,13 +920,17 @@ export function createRepositories(db: Database["db"]) {
       return rows.length > 0;
     },
 
-    /** How many monitors reference a channel (delete warning in the UI). */
+    /** How many monitors reference a channel (links or escalation; delete warning in the UI). */
     async countChannelMonitors(channelId: string): Promise<number> {
-      const rows = await db
+      const linked = await db
         .select({ monitorId: monitorNotificationChannels.monitorId })
         .from(monitorNotificationChannels)
         .where(eq(monitorNotificationChannels.channelId, channelId));
-      return rows.length;
+      const escalated = await db
+        .select({ id: monitors.id })
+        .from(monitors)
+        .where(eq(monitors.escalationChannelId, channelId));
+      return new Set([...linked.map((r) => r.monitorId), ...escalated.map((r) => r.id)]).size;
     },
 
     /** Verifies each channel belongs to the workspace before linking. */
@@ -962,7 +1039,7 @@ export function createRepositories(db: Database["db"]) {
         monitorId?: string;
         incidentId?: string;
         status?: "success" | "failed";
-        eventType?: "incident_opened" | "incident_resolved" | "test";
+        eventType?: NotificationDelivery["eventType"];
       } = {},
     ): Promise<{ deliveries: NotificationDelivery[]; hasMore: boolean }> {
       const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
@@ -1089,6 +1166,8 @@ export function createRepositories(db: Database["db"]) {
         .set({
           acknowledgedAt: sql`coalesce(${incidents.acknowledgedAt}, now())`,
           acknowledgedBy: sql`coalesce(${incidents.acknowledgedBy}, ${userId}::uuid)`,
+          // Acknowledgement stops reminder/escalation delivery immediately.
+          nextReminderAt: null,
         })
         .where(and(eq(incidents.id, incidentId), eq(incidents.monitorId, monitorId)))
         .returning();

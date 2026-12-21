@@ -6,6 +6,7 @@ import {
   bucketizeDays,
   bucketizeWindow,
   claimDueMonitors,
+  claimDueReminders,
   claimLatePushMonitors,
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
@@ -313,6 +314,81 @@ describe("claimLatePushMonitors", () => {
     await claimLatePushMonitors(db, 3);
     const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
     expect(call).toContain("3");
+  });
+});
+
+describe("claimDueReminders", () => {
+  const dueRow = {
+    ...snakeRow,
+    workspace_id: "44444444-4444-4444-4444-444444444444",
+    alert_reminder_minutes: 15,
+    max_reminders: 3,
+    snoozed_until: "2026-01-01T00:00:00Z",
+    snoozed_at: "2025-12-31T23:00:00Z",
+    snoozed_by: USER_ID,
+    snooze_reason: "maintenance",
+    escalation_channel_id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    incident_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    reminder_number: "2",
+    incident_started_at: "2026-01-01T00:00:00Z",
+    incident_message: "HTTP 500",
+    next_reminder_at: "2026-01-01T00:30:00Z",
+  };
+
+  it("maps snake_case incident + monitor fields to camelCase due reminders", async () => {
+    const rows = await claimDueReminders(fakeDbWithRows([dueRow]));
+    expect(rows).toHaveLength(1);
+    const due = rows[0]!;
+    expect(due.incidentId).toBe("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    expect(due.reminderNumber).toBe(2); // string numeric coerced
+    expect(due.incidentMessage).toBe("HTTP 500");
+    expect(due.incidentStartedAt).toEqual(new Date("2026-01-01T00:00:00Z"));
+    expect(due.nextReminderAt).toEqual(new Date("2026-01-01T00:30:00Z"));
+    expect(due.monitor.id).toBe(MONITOR_ID);
+    expect(due.monitor.intervalSeconds).toBe(60);
+    expect(due.monitor.alertReminderMinutes).toBe(15);
+    expect(due.monitor.maxReminders).toBe(3);
+    expect(due.monitor.snoozedUntil).toEqual(new Date("2026-01-01T00:00:00Z"));
+    expect(due.monitor.snoozedBy).toBe(USER_ID);
+    expect(due.monitor.snoozeReason).toBe("maintenance");
+    expect(due.monitor.escalationChannelId).toBe("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+  });
+
+  it("defaults omitted reminder columns defensively", async () => {
+    const rows = await claimDueReminders(fakeDbWithRows([{ ...dueRow, reminder_number: undefined }]));
+    expect(rows[0]!.reminderNumber).toBe(1);
+    expect(rows[0]!.monitor.maxReminders).toBe(3);
+    expect(rows[0]!.monitor.alertReminderMinutes).toBe(15);
+  });
+
+  it("claims with FOR UPDATE SKIP LOCKED, stops on ack/resolve/snooze and advances the schedule", async () => {
+    const db = fakeDbWithRows([]);
+    await claimDueReminders(db, 7);
+    const query = (db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    const sqlText = sqlChunksToString(query);
+    expect(sqlText).toContain("FOR UPDATE OF i SKIP LOCKED");
+    expect(sqlText).toContain("i.resolved_at IS NULL");
+    expect(sqlText).toContain("i.acknowledged_at IS NULL");
+    expect(sqlText).toContain("m.snoozed_until IS NULL OR m.snoozed_until <= now()");
+    expect(sqlText).toContain("i.reminders_sent < m.max_reminders");
+    expect(sqlText).toContain("reminders_sent = i.reminders_sent + 1");
+    expect(sqlText).toContain("next_reminder_at");
+    expect(JSON.stringify(query)).toContain("7");
+  });
+
+  it("maps new monitor fields in claimDueMonitors / claimLatePushMonitors", async () => {
+    const extra = {
+      ...snakeRow,
+      snoozed_until: "2026-01-01T01:00:00Z",
+      alert_reminder_minutes: 30,
+      max_reminders: 5,
+      escalation_channel_id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    };
+    const [m] = await claimDueMonitors(fakeDbWithRows([extra]));
+    expect(m!.snoozedUntil).toEqual(new Date("2026-01-01T01:00:00Z"));
+    expect(m!.alertReminderMinutes).toBe(30);
+    expect(m!.maxReminders).toBe(5);
+    expect(m!.escalationChannelId).toBe("cccccccc-cccc-cccc-cccc-cccccccccccc");
   });
 });
 

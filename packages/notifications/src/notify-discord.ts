@@ -4,7 +4,16 @@
  * and/or `embeds` (rich cards) — NOT Slack's `attachments`/`blocks`, which
  * Discord silently ignores. Colors are integers (Discord has no hex strings).
  */
-import { deliverWithRetry, type DeliveryOptions, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
+import {
+  deliverWithRetry,
+  isDownEvent,
+  reminderSummary,
+  type DeliveryOptions,
+  type IncidentEvent,
+  type MonitorInfo,
+  type NotifyOutcome,
+  type ReminderInfo,
+} from "./notify";
 
 export type { DeliveryOptions };
 
@@ -19,16 +28,20 @@ export function incidentDiscordPayload(
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Record<string, unknown> {
-  const down = event === "opened";
+  const down = isDownEvent(event);
   const performance = outcome.kind === "performance";
-  const title = performance
-    ? down
-      ? `🟡 ${monitor.name} is DEGRADED`
-      : `🟢 ${monitor.name} is back to normal`
-    : down
-      ? `🔴 ${monitor.name} is DOWN`
-      : `🟢 ${monitor.name} is back UP`;
+  const title =
+    event === "reminder"
+      ? `⏰ Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+      : performance
+        ? down
+          ? `🟡 ${monitor.name} is DEGRADED`
+          : `🟢 ${monitor.name} is back to normal`
+        : down
+          ? `🔴 ${monitor.name} is DOWN`
+          : `🟢 ${monitor.name} is back UP`;
   const color = performance
     ? down
       ? DISCORD_DEGRADED_COLOR
@@ -49,6 +62,9 @@ export function incidentDiscordPayload(
       value: outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–",
       inline: true,
     });
+  }
+  if (reminder) {
+    fields.push({ name: "Reminder", value: reminderSummary(reminder), inline: true });
   }
 
   const embed: Record<string, unknown> = { title, color, fields };
@@ -77,6 +93,7 @@ export async function notifyDiscord(
   outcome: NotifyOutcome,
   options: DeliveryOptions = {},
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
-  return deliverWithRetry(webhookUrl, incidentDiscordPayload(monitor, event, outcome, link), options);
+  return deliverWithRetry(webhookUrl, incidentDiscordPayload(monitor, event, outcome, link, reminder), options);
 }

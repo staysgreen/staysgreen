@@ -6,31 +6,40 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@staysgreen/db", () => ({
-  claimDueMonitors: vi.fn().mockResolvedValue([]),
-  claimLatePushMonitors: vi.fn().mockResolvedValue([]),
-  isMonitorInMaintenance: vi.fn().mockResolvedValue(false),
-  listMonitorNotificationChannels: vi.fn().mockResolvedValue([]),
-  insertNotificationDelivery: vi.fn().mockResolvedValue("delivery-id"),
-  runHourlyRollup: vi.fn().mockResolvedValue(0),
-  pruneOldChecks: vi.fn().mockResolvedValue(0),
-  pruneOldAuditLogs: vi.fn().mockResolvedValue(4),
-  pruneOldAuthEvents: vi.fn().mockResolvedValue(1),
-  pruneOldMcpToolCalls: vi.fn().mockResolvedValue(2),
-  pruneRateLimitBuckets: vi.fn().mockResolvedValue(5),
-  pruneOldWorkerHeartbeats: vi.fn().mockResolvedValue(0),
-  upsertWorkerHeartbeat: vi.fn().mockResolvedValue(undefined),
-  pruneOldNotificationDeliveries: vi.fn().mockResolvedValue(3),
-  openIncident: vi.fn(),
-  recordCheck: vi.fn(),
-  resolveOpenIncidents: vi.fn(),
-  setMonitorCheckState: vi.fn(),
-  setMonitorSslExpiry: vi.fn(),
-  insertUserEventsForWorkspace: vi.fn(),
-}));
+vi.mock("@staysgreen/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@staysgreen/db")>();
+  return {
+    ...actual,
+    claimDueMonitors: vi.fn().mockResolvedValue([]),
+    claimLatePushMonitors: vi.fn().mockResolvedValue([]),
+    claimDueReminders: vi.fn().mockResolvedValue([]),
+    isMonitorInMaintenance: vi.fn().mockResolvedValue(false),
+    listMonitorNotificationChannels: vi.fn().mockResolvedValue([]),
+    getNotificationChannelConfig: vi.fn().mockResolvedValue(null),
+    insertNotificationDelivery: vi.fn().mockResolvedValue("delivery-id"),
+    insertUserEventsForWorkspace: vi.fn().mockResolvedValue(1),
+    runHourlyRollup: vi.fn().mockResolvedValue(0),
+    pruneOldChecks: vi.fn().mockResolvedValue(0),
+    pruneOldAuditLogs: vi.fn().mockResolvedValue(4),
+    pruneOldAuthEvents: vi.fn().mockResolvedValue(1),
+    pruneOldMcpToolCalls: vi.fn().mockResolvedValue(2),
+    pruneRateLimitBuckets: vi.fn().mockResolvedValue(5),
+    pruneOldWorkerHeartbeats: vi.fn().mockResolvedValue(0),
+    upsertWorkerHeartbeat: vi.fn().mockResolvedValue(undefined),
+    pruneOldNotificationDeliveries: vi.fn().mockResolvedValue(3),
+    openIncident: vi.fn(),
+    recordCheck: vi.fn(),
+    resolveOpenIncidents: vi.fn(),
+    setMonitorCheckState: vi.fn(),
+    setMonitorSslExpiry: vi.fn(),
+  };
+});
 
 import {
   claimDueMonitors,
+  claimDueReminders,
+  getNotificationChannelConfig,
+  insertUserEventsForWorkspace,
   pruneOldAuditLogs,
   pruneOldAuthEvents,
   pruneOldMcpToolCalls,
@@ -279,5 +288,88 @@ describe("scheduler worker heartbeat", () => {
     await vi.advanceTimersByTimeAsync(3 * DAY_MS);
     expect(upsertWorkerHeartbeat).not.toHaveBeenCalled();
     expect(pruneOldWorkerHeartbeats).not.toHaveBeenCalled();
+  });
+});
+
+describe("scheduler alert reminders", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("claims due reminders on every tick and processes them", async () => {
+    (claimDueReminders as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      {
+        incidentId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        reminderNumber: 1,
+        incidentKind: "availability",
+        incidentMessage: "HTTP 500",
+        incidentStartedAt: new Date("2026-01-01T00:00:00Z"),
+        nextReminderAt: new Date("2026-01-01T00:15:00Z"),
+        monitor: {
+          id: "33333333-3333-3333-3333-333333333333",
+          userId: null,
+          workspaceId: "66666666-6666-6666-6666-666666666666",
+          name: "site",
+          type: "http",
+          target: "https://example.com",
+          port: null,
+          intervalSeconds: 60,
+          timeoutSeconds: 30,
+          status: "down",
+          failureThreshold: 1,
+          consecutiveFailures: 1,
+          responseTimeThresholdMs: null,
+          responseTimeThresholdConsecutive: 3,
+          consecutiveSlow: 0,
+          notifyEmail: null,
+          slackWebhookUrl: null,
+          telegramChatId: null,
+          expiryReminderDays: null,
+          ignoreTlsErrors: false,
+          sslExpiresAt: null,
+          keyword: null,
+          invertKeyword: false,
+          pushToken: null,
+          lastPushedAt: null,
+          graceSeconds: null,
+          dnsRecordType: null,
+          dnsExpectedValue: null,
+          httpMethod: null,
+          httpHeaders: null,
+          httpBody: null,
+          httpExpectedStatus: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          snoozedBy: null,
+          snoozeReason: null,
+          alertReminderMinutes: 15,
+          maxReminders: 3,
+          escalationChannelId: null,
+          lastCheckedAt: null,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      },
+    ]);
+    const scheduler = startScheduler({ db });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimDueReminders).toHaveBeenCalledWith(db, 50);
+    expect(insertUserEventsForWorkspace).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ type: "incident.reminder", workspaceId: "66666666-6666-6666-6666-666666666666" }),
+    );
+    scheduler.stop();
+  });
+
+  it("survives a failing reminder claim (logged, next tick continues)", async () => {
+    (claimDueReminders as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce([]);
+    const scheduler = startScheduler({ db, scanIntervalMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(claimDueReminders).toHaveBeenCalledTimes(2);
+    scheduler.stop();
   });
 });

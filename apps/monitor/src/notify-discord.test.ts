@@ -141,3 +141,21 @@ describe("notifyDiscord", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("reminder payloads", () => {
+  it("includes a Reminder field and down color for reminders", () => {
+    const payload = incidentDiscordPayload(
+      monitor,
+      "reminder",
+      { responseTimeMs: null, error: "HTTP 500" },
+      undefined,
+      { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+    );
+    expect(payload.content).toContain("Reminder 1/3");
+    const embed = (payload.embeds as Array<{ color: number; fields: Array<{ name: string; value: string }> }>)[0]!;
+    expect(embed.color).toBe(DISCORD_DOWN_COLOR);
+    const reminderField = embed.fields.find((f) => f.name === "Reminder");
+    expect(reminderField?.value).toContain("Reminder 1 of 3");
+    expect(reminderField?.value).toContain("escalated");
+  });
+});

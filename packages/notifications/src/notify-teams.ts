@@ -6,10 +6,13 @@
  */
 import {
   deliverWithRetry,
+  isDownEvent,
+  reminderSummary,
   type DeliveryOptions,
   type IncidentEvent,
   type MonitorInfo,
   type NotifyOutcome,
+  type ReminderInfo,
 } from "./notify";
 
 export type { DeliveryOptions };
@@ -53,16 +56,20 @@ export function incidentTeamsPayload(
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Record<string, unknown> {
-  const down = event === "opened";
+  const down = isDownEvent(event);
   const performance = outcome.kind === "performance";
-  const title = performance
-    ? down
-      ? `🟡 ${monitor.name} is DEGRADED`
-      : `🟢 ${monitor.name} is back to normal`
-    : down
-      ? `🔴 ${monitor.name} is DOWN`
-      : `🟢 ${monitor.name} is back UP`;
+  const title =
+    event === "reminder"
+      ? `⏰ Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+      : performance
+        ? down
+          ? `🟡 ${monitor.name} is DEGRADED`
+          : `🟢 ${monitor.name} is back to normal`
+        : down
+          ? `🔴 ${monitor.name} is DOWN`
+          : `🟢 ${monitor.name} is back UP`;
   const facts = [
     { title: "Status", value: performance ? (down ? "Degraded" : "Recovered") : down ? "Down" : "Recovered" },
     { title: "Target", value: `${monitor.target} (${monitor.type})` },
@@ -75,6 +82,9 @@ export function incidentTeamsPayload(
       title: "Response time",
       value: outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–",
     });
+  }
+  if (reminder) {
+    facts.push({ title: "Reminder", value: reminderSummary(reminder) });
   }
   return teamsAdaptiveCardPayload(title, facts, link);
 }
@@ -95,8 +105,13 @@ export async function notifyTeams(
   outcome: NotifyOutcome,
   options: DeliveryOptions = {},
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
-  return deliverWithRetry(webhookUrl, incidentTeamsPayload(monitor, event, outcome, link), options);
+  return deliverWithRetry(
+    webhookUrl,
+    incidentTeamsPayload(monitor, event, outcome, link, reminder),
+    options,
+  );
 }
 
 /** Sends the API test-send notification through a configured Teams webhook. */

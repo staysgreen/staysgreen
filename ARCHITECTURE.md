@@ -124,6 +124,35 @@ self-host-friendly deployment.
   `application/json`, otherwise `text/plain; charset=utf-8`. GET/HEAD bodies
   are rejected. Keyword assertions run after the status assertion and require
   a text-like body.
+- **Snooze / mute:** each monitor carries `snoozed_until`, `snoozed_at`,
+  `snoozed_by` and `snooze_reason`; `POST /v1/monitors/:id/snooze` sets a
+  bounded duration (15 minutes – 30 days) with an optional reason and
+  `DELETE /v1/monitors/:id/snooze` clears it early (both audited as
+  `monitor.snoozed` / `monitor.unsnoozed`). While `snoozed_until > now()`,
+  checks, monitor status, incidents, status pages and incident history keep
+  updating normally, but **all notifications** for that monitor are
+  suppressed: legacy flat fields, linked channels, status-page subscriber
+  e-mails, in-app bell events and alert reminders. Expiry is a pure timestamp
+  comparison (`isSnoozeActive` in `packages/db/src/alerts.ts`), so expired
+  snoozes resume automatically with no background job.
+- **Reminders & escalation:** per-monitor fields `alert_reminder_minutes`
+  (nullable = off, 1–1440), `max_reminders` (1–10, default 3) and
+  `escalation_channel_id` (nullable FK to workspace-scoped
+  `notification_channels`). Incidents carry `reminders_sent`,
+  `next_reminder_at` and `last_reminded_at`. Opening an incident schedules the
+  first reminder one interval later; the worker claims due reminders
+  atomically with `FOR UPDATE OF i SKIP LOCKED` (incrementing
+  `reminders_sent` and advancing/clearing `next_reminder_at` at max) so
+  multiple workers never duplicate a reminder. Snoozed monitors are skipped
+  and their due reminder resumes after expiry. Acknowledging or resolving
+  clears `next_reminder_at` immediately. The escalation channel is notified
+  **with the first reminder** (reminder #1) in addition to the linked/legacy
+  destinations; reminder payloads carry `{ number, max, intervalMinutes,
+  escalated }` (email subject/body, Slack/Telegram/Discord fields, generic
+  webhook `event: "incident.reminder"` + `reminder` object). Policy edits
+  reschedule open unacknowledged incidents. Export/import carries the
+  interval and max count; `escalationChannelId` is intentionally omitted from
+  exports because it is a workspace-scoped identifier.
 - **Retention:** check results are pruned per workspace using its
   `retention_days` override, falling back to `CHECKS_RETENTION_DAYS` (default
   14); audit events by `AUDIT_LOG_RETENTION_DAYS` (default 90; `0` disables
@@ -171,7 +200,15 @@ self-host-friendly deployment.
 - **Generic webhooks:** any HTTPS endpoint with an optional
   `webhook_secret`. Every attempt carries
   `X-Monitoring-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw JSON body.
-  The payload is `{ event, monitor, outcome }`.
+  The payload is `{ event, monitor, outcome }` (`incident.opened` /
+  `incident.resolved`), plus `reminder: { number, max, intervalMinutes,
+  escalated }` with `event: "incident.reminder"` for reminder notifications.
+- **Reminders and escalation:** reminders reuse the same senders with event
+  `reminder`; per-channel `notify_on` treats reminders as alerting events
+  (`all` and `down_only` receive them, `recovery_only` does not). The
+  optional per-monitor escalation channel is notified with the first reminder
+  regardless of its general `notify_on` preference, and duplicate delivery is
+  avoided when it is already a linked alerting channel.
 - **Discord:** incoming-webhook URL only; payload is `{ content, embeds }`
   (Slack `attachments`/`blocks` are not supported by Discord).
 - **ntfy:** server URL (`https://ntfy.sh` or self-hosted; http allowed for LAN)

@@ -1,4 +1,4 @@
-import { index, pgEnum, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { index, integer, pgEnum, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { monitors } from "./monitors";
 import { users } from "./users";
 
@@ -32,8 +32,20 @@ export const incidents = pgTable(
     }),
     /** Free-form operator notes. */
     notes: text("notes"),
+    /**
+     * Alert reminders: number of reminder notifications already claimed for
+     * this incident, when the next one is due (null = no reminder scheduled,
+     * e.g. policy off, acknowledged/resolved or max reached), and when the
+     * last reminder was sent.
+     */
+    remindersSent: integer("reminders_sent").notNull().default(0),
+    nextReminderAt: timestamp("next_reminder_at", { withTimezone: true }),
+    lastRemindedAt: timestamp("last_reminded_at", { withTimezone: true }),
   },
-  (table) => [index("incidents_monitor_started_at_idx").on(table.monitorId, table.startedAt)],
+  (table) => [
+    index("incidents_monitor_started_at_idx").on(table.monitorId, table.startedAt),
+    index("incidents_next_reminder_at_idx").on(table.nextReminderAt),
+  ],
 );
 
 export type Incident = typeof incidents.$inferSelect;

@@ -155,3 +155,19 @@ describe("notifyTelegram", () => {
     expect(url).toContain("bot999:xyz/sendMessage");
   });
 });
+
+describe("reminder messages", () => {
+  it("includes reminder metadata and escalation state", () => {
+    const text = incidentTelegramMessage(
+      monitor,
+      "reminder",
+      { responseTimeMs: null, error: "HTTP 500" },
+      "https://dash.example/monitors/m1",
+      { number: 2, max: 3, intervalMinutes: 15, escalated: false },
+    );
+    expect(text).toContain("Reminder 2/3");
+    expect(text).toContain("still DOWN");
+    expect(text).toContain("Reminder 2 of 3");
+    expect(text).not.toContain("escalated");
+  });
+});

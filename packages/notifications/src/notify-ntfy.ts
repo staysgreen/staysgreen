@@ -9,10 +9,13 @@
  */
 import {
   deliverTextWithRetry,
+  isDownEvent,
+  reminderSummary,
   type DeliveryOptions,
   type IncidentEvent,
   type MonitorInfo,
   type NotifyOutcome,
+  type ReminderInfo,
 } from "./notify";
 
 export type { DeliveryOptions };
@@ -53,16 +56,20 @@ export function incidentNtfyMessage(
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  reminder?: ReminderInfo | null,
 ): string {
-  const down = event === "opened";
+  const down = isDownEvent(event);
   const performance = outcome.kind === "performance";
-  const headline = performance
-    ? down
-      ? `${monitor.name} is DEGRADED`
-      : `${monitor.name} is back to normal`
-    : down
-      ? `${monitor.name} is DOWN`
-      : `${monitor.name} is back UP`;
+  const headline =
+    event === "reminder"
+      ? `Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+      : performance
+        ? down
+          ? `${monitor.name} is DEGRADED`
+          : `${monitor.name} is back to normal`
+        : down
+          ? `${monitor.name} is DOWN`
+          : `${monitor.name} is back UP`;
   const lines = [headline, `Target: ${monitor.target} (${monitor.type})`];
   if (down) {
     lines.push(`${performance ? "Issue" : "Error"}: ${outcome.error ?? "unknown"}`);
@@ -70,6 +77,7 @@ export function incidentNtfyMessage(
   if (!down || performance) {
     lines.push(`Response time: ${outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "-"}`);
   }
+  if (reminder) lines.push(reminderSummary(reminder));
   if (link) lines.push(link);
   return lines.join("\n");
 }
@@ -105,20 +113,24 @@ export async function notifyNtfy(
   outcome: NotifyOutcome,
   options: DeliveryOptions = {},
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
-  const down = event === "opened";
+  const down = isDownEvent(event);
   const performance = outcome.kind === "performance";
-  const title = performance
-    ? down
-      ? `${monitor.name} is DEGRADED`
-      : `${monitor.name} is back to normal`
-    : down
-      ? `${monitor.name} is DOWN`
-      : `${monitor.name} is back UP`;
+  const title =
+    event === "reminder"
+      ? `Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+      : performance
+        ? down
+          ? `${monitor.name} is DEGRADED`
+          : `${monitor.name} is back to normal`
+        : down
+          ? `${monitor.name} is DOWN`
+          : `${monitor.name} is back UP`;
   const headers = { ...(options.headers ?? {}), ...ntfyHeaders(config, title, link) };
   return deliverTextWithRetry(
     ntfyTopicUrl(config.serverUrl, config.topic),
-    incidentNtfyMessage(monitor, event, outcome, link),
+    incidentNtfyMessage(monitor, event, outcome, link, reminder),
     { ...options, headers },
   );
 }

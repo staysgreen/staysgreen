@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "@staysgreen/ui";
 import MonitorActions from "@/components/monitor-actions";
+import { SnoozeIndicator } from "@/components/snooze-control";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
 
@@ -293,7 +294,7 @@ export default function MonitorsList({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <Link
                         href={`/monitors/${m.id}`}
                         className="truncate text-[14px] font-medium hover:underline"
@@ -302,6 +303,10 @@ export default function MonitorsList({
                       </Link>
                       <StatusBadge
                         status={m.isInMaintenance ? "maintenance" : m.status}
+                      />
+                      <SnoozeIndicator
+                        snoozedUntil={m.snoozedUntil}
+                        reason={m.snoozeReason}
                       />
                     </div>
                     <p className="mt-1 flex items-center gap-2 font-mono text-[12px] text-muted-foreground">
@@ -390,12 +395,18 @@ export default function MonitorsList({
                       <StatusBadge status={m.isInMaintenance ? "maintenance" : m.status} />
                     </TableCell>
                     <TableCell className="py-2.5 font-medium">
-                      <Link
-                        href={`/monitors/${m.id}`}
-                        className="transition-colors hover:underline"
-                      >
-                        {m.name}
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/monitors/${m.id}`}
+                          className="transition-colors hover:underline"
+                        >
+                          {m.name}
+                        </Link>
+                        <SnoozeIndicator
+                          snoozedUntil={m.snoozedUntil}
+                          reason={m.snoozeReason}
+                        />
+                      </div>
                     </TableCell>
                     <TableCell className="py-2.5 font-mono text-[12.5px] text-muted-foreground">
                       {target}

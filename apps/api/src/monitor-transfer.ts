@@ -48,6 +48,14 @@ export interface ExportedMonitor {
   notifyEmail: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
+  /** Alert reminder interval in minutes (null = off) and max reminders. */
+  alertReminderMinutes: number | null;
+  maxReminders: number;
+  /**
+   * escalationChannelId is intentionally NOT exported: it is a workspace-
+   * scoped notification_channel FK (export format is identifier-free and
+   * portable across workspaces/instances). Import accepts it when present.
+   */
   /** true when the monitor was paused at export time (stays paused on import) */
   paused: boolean;
 }
@@ -82,6 +90,8 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     notifyEmail: m.notifyEmail,
     slackWebhookUrl: m.slackWebhookUrl,
     telegramChatId: m.telegramChatId,
+    alertReminderMinutes: m.alertReminderMinutes,
+    maxReminders: m.maxReminders,
     paused: m.status === "paused",
   };
   // Forward-compatible passthrough for the upcoming dns monitor fields.

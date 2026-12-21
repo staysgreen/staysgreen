@@ -29,6 +29,17 @@ export interface Monitor {
   notifyEmail: string | null;
   /** Relational notification channels linked to this monitor. */
   notificationChannelIds?: string[];
+  /** Active snooze (null = not snoozed; expired timestamps resume automatically). */
+  snoozedUntil: string | null;
+  snoozedAt: string | null;
+  snoozedBy: string | null;
+  snoozeReason: string | null;
+  /** Re-notify unacknowledged incidents every N minutes (null = off). */
+  alertReminderMinutes: number | null;
+  /** Max reminders per incident (1-10, default 3). */
+  maxReminders: number;
+  /** Workspace channel notified with the first reminder (null = none). */
+  escalationChannelId: string | null;
   // ssl-only
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
@@ -113,7 +124,11 @@ export interface NotificationChannel {
   monitorCount?: number;
 }
 
-export type NotificationDeliveryEvent = "incident_opened" | "incident_resolved" | "test";
+export type NotificationDeliveryEvent =
+  | "incident_opened"
+  | "incident_resolved"
+  | "incident_reminder"
+  | "test";
 export type NotificationDeliveryStatus = "success" | "failed";
 
 /** Secret-free snapshot stored for delivery retries (see packages/notifications). */
@@ -176,6 +191,9 @@ export interface Incident {
   acknowledgedBy: string | null;
   acknowledgedByName: string | null;
   notes: string | null;
+  remindersSent?: number;
+  nextReminderAt?: string | null;
+  lastRemindedAt?: string | null;
 }
 
 /** One timeline entry of an incident ("investigating", "identified", …). */

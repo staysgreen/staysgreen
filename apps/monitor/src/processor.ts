@@ -3,16 +3,20 @@ import {
   AUTO_RESOLVE_PERFORMANCE_SUPERSEDED_MESSAGE,
   AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
   AUTO_RESOLVE_UPDATE_MESSAGE,
+  firstReminderAt,
   insertUserEventsForWorkspace,
+  isSnoozeActive,
   listMonitorNotificationChannels,
   openIncident,
   recordCheck,
   resolveOpenIncidents,
   setMonitorCheckState,
   setMonitorSslExpiry,
+  shouldEscalateReminder,
   type ChannelConfig,
   type CheckOutcome,
   type Db,
+  type DueReminder,
   type Monitor,
 } from "@staysgreen/db";
 import { decideWithThreshold, isSlowCheck } from "./incident";
@@ -34,6 +38,7 @@ import {
   type NotificationDeliveryEvent,
   type NotificationDeliveryPayload,
   type NotifyOutcome,
+  type ReminderInfo,
 } from "./notify";
 import { runCheck } from "./check";
 
@@ -57,6 +62,11 @@ export interface ProcessDeps {
    * fields keep working in the same send path during the transition.
    */
   channelLookup?: (monitor: Monitor) => Promise<ChannelConfig[]>;
+  /**
+   * Resolves the monitor's optional escalation channel (workspace-scoped,
+   * getNotificationChannelConfig). Used on the first reminder only.
+   */
+  escalationChannelLookup?: (monitor: Monitor, channelId: string) => Promise<ChannelConfig | null>;
   /** Discord channel notifications; injectable for tests. */
   discordNotifier?: typeof notifyDiscord | null;
   /** Generic-webhook channel notifications (HMAC signing included); injectable for tests. */
@@ -89,6 +99,8 @@ export interface ProcessDeps {
    * and timeouts are swallowed so notifications are never affected.
    */
   deliveryRecorder?: DeliveryRecorder | null;
+  /** Injectable clock for snooze suppression + reminder scheduling (tests). */
+  now?: () => Date;
   logger?: pino.Logger;
 }
 
@@ -108,6 +120,14 @@ function captureDeliveryReport(enabled: boolean): {
       : {},
     getReport: () => report,
   };
+}
+
+/** Maps notification events to the delivery-log event enum. */
+function deliveryEventType(
+  event: IncidentEvent,
+): "incident_opened" | "incident_resolved" | "incident_reminder" {
+  if (event === "reminder") return "incident_reminder";
+  return event === "opened" ? "incident_opened" : "incident_resolved";
 }
 
 interface RecordDeliveryArgs {
@@ -203,6 +223,7 @@ export async function processCheck(
   const email = deps.emailNotifier ?? null;
   const slack = deps.slackNotifier ?? notifySlack;
   const telegram = deps.telegramNotifier ?? null;
+  const now = deps.now?.() ?? new Date();
   const outcome = await execute(monitor);
   const slow = isSlowCheck(outcome.ok, outcome.responseTimeMs, monitor.responseTimeThresholdMs);
 
@@ -267,7 +288,9 @@ export async function processCheck(
 
     let incidentId: string | null = null;
     if (action === "open") {
-      const opened = await openIncident(db, monitor.id, incidentMessage, kind);
+      const opened = await openIncident(db, monitor.id, incidentMessage, kind, {
+        nextReminderAt: firstReminderAt(now, monitor.alertReminderMinutes, monitor.maxReminders),
+      });
       incidentId = opened ?? null;
     } else {
       const resolved = await resolveOpenIncidents(db, monitor.id, {
@@ -288,12 +311,22 @@ export async function processCheck(
     // channels with the actual DOWN condition.
     if (perfSuperseded) continue;
 
+    // Snooze suppresses notifications only: the check, monitor status,
+    // incident row and public status-page state above already updated.
+    const snoozed = isSnoozeActive(monitor.snoozedUntil, now);
+    if (snoozed) {
+      deps.logger?.debug(
+        { monitorId: monitor.id, event, kind },
+        "notifications suppressed: monitor is snoozed",
+      );
+      continue;
+    }
+
     const notifyOutcome =
       kind === "performance"
         ? { responseTimeMs: outcome.responseTimeMs, error: incidentMessage, kind: "performance" as const }
         : { responseTimeMs: outcome.responseTimeMs, error: action === "open" ? (outcome.error ?? null) : null };
-    const eventType: NotificationDeliveryEvent =
-      event === "opened" ? "incident_opened" : "incident_resolved";
+    const eventType = deliveryEventType(event);
     const payload = buildIncidentDeliveryPayload({
       event: eventType,
       monitor: info,
@@ -478,7 +511,7 @@ export function shouldNotifyFor(
   notifyOn: string | null | undefined,
   event: IncidentEvent,
 ): boolean {
-  if (notifyOn === "down_only") return event === "opened";
+  if (notifyOn === "down_only") return event === "opened" || event === "reminder";
   if (notifyOn === "recovery_only") return event === "resolved";
   return true;
 }
@@ -499,13 +532,19 @@ export async function dispatchChannel(
   outcome: NotifyOutcome,
   link?: string,
   incidentId: string | null = null,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
   const logger = deps.logger;
   // Per-channel notify_on filter (default 'all' keeps previous behavior).
   if (!shouldNotifyFor(channel.notifyOn, event)) return false;
-  const eventType: NotificationDeliveryEvent =
-    event === "opened" ? "incident_opened" : "incident_resolved";
-  const payload = buildIncidentDeliveryPayload({ event: eventType, monitor: info, outcome, link });
+  const eventType = deliveryEventType(event);
+  const payload = buildIncidentDeliveryPayload({
+    event: eventType,
+    monitor: info,
+    outcome,
+    link,
+    reminder,
+  });
   const recording = Boolean(deps.deliveryRecorder);
   const workspaceId = channel.workspaceId ?? "";
   const record = async (
@@ -540,14 +579,9 @@ export async function dispatchChannel(
     const sender = deps.slackNotifier ?? notifySlack;
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await sender(
-      channel.slackWebhookUrl,
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const sent = reminder
+      ? await sender(channel.slackWebhookUrl, info, event, outcome, capture.options, link, reminder)
+      : await sender(channel.slackWebhookUrl, info, event, outcome, capture.options, link);
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "slack channel notification could not be delivered");
     return sent;
@@ -563,16 +597,22 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = recording
-      ? await deps.telegramNotifier(
-          channel.telegramChatId,
-          info,
-          event,
-          outcome,
-          link,
-          capture.options,
-        )
-      : await deps.telegramNotifier(channel.telegramChatId, info, event, outcome, link);
+    let sent: boolean;
+    if (recording) {
+      sent = reminder
+        ? await deps.telegramNotifier(
+            channel.telegramChatId, info, event, outcome, link, capture.options, reminder,
+          )
+        : await deps.telegramNotifier(
+            channel.telegramChatId, info, event, outcome, link, capture.options,
+          );
+    } else if (reminder) {
+      sent = await deps.telegramNotifier(
+        channel.telegramChatId, info, event, outcome, link, undefined, reminder,
+      );
+    } else {
+      sent = await deps.telegramNotifier(channel.telegramChatId, info, event, outcome, link);
+    }
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "telegram channel notification could not be delivered");
     return sent;
@@ -586,14 +626,15 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
+    const webhookOptions: Record<string, unknown> = { secret: channel.webhookSecret };
+    if (recording) Object.assign(webhookOptions, capture.options);
+    if (reminder) webhookOptions.reminder = reminder;
     const sent = await (deps.webhookChannelNotifier ?? notifyWebhookChannel)(
       channel.webhookUrl,
       info,
       event,
       outcome,
-      recording
-        ? { secret: channel.webhookSecret, ...capture.options }
-        : { secret: channel.webhookSecret },
+      webhookOptions,
     );
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "webhook channel notification could not be delivered");
@@ -606,14 +647,13 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await (deps.discordNotifier ?? notifyDiscord)(
-      channel.discordWebhookUrl,
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const sent = reminder
+      ? await (deps.discordNotifier ?? notifyDiscord)(
+          channel.discordWebhookUrl, info, event, outcome, capture.options, link, reminder,
+        )
+      : await (deps.discordNotifier ?? notifyDiscord)(
+          channel.discordWebhookUrl, info, event, outcome, capture.options, link,
+        );
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "discord channel notification could not be delivered");
     return sent;
@@ -625,20 +665,16 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await (deps.ntfyNotifier ?? notifyNtfy)(
-      {
-        serverUrl: channel.ntfyServerUrl,
-        topic: channel.ntfyTopic,
-        token: channel.ntfyToken,
-        priority: channel.ntfyPriority,
-        tags: channel.ntfyTags,
-      },
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const ntfyConfig = {
+      serverUrl: channel.ntfyServerUrl,
+      topic: channel.ntfyTopic,
+      token: channel.ntfyToken,
+      priority: channel.ntfyPriority,
+      tags: channel.ntfyTags,
+    };
+    const sent = reminder
+      ? await (deps.ntfyNotifier ?? notifyNtfy)(ntfyConfig, info, event, outcome, capture.options, link, reminder)
+      : await (deps.ntfyNotifier ?? notifyNtfy)(ntfyConfig, info, event, outcome, capture.options, link);
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "ntfy channel notification could not be delivered");
     return sent;
@@ -650,18 +686,14 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await (deps.gotifyNotifier ?? notifyGotify)(
-      {
-        serverUrl: channel.gotifyServerUrl,
-        appToken: channel.gotifyAppToken,
-        priority: channel.gotifyPriority,
-      },
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const gotifyConfig = {
+      serverUrl: channel.gotifyServerUrl,
+      appToken: channel.gotifyAppToken,
+      priority: channel.gotifyPriority,
+    };
+    const sent = reminder
+      ? await (deps.gotifyNotifier ?? notifyGotify)(gotifyConfig, info, event, outcome, capture.options, link, reminder)
+      : await (deps.gotifyNotifier ?? notifyGotify)(gotifyConfig, info, event, outcome, capture.options, link);
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "gotify channel notification could not be delivered");
     return sent;
@@ -673,14 +705,13 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await (deps.teamsNotifier ?? notifyTeams)(
-      channel.teamsWebhookUrl,
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const sent = reminder
+      ? await (deps.teamsNotifier ?? notifyTeams)(
+          channel.teamsWebhookUrl, info, event, outcome, capture.options, link, reminder,
+        )
+      : await (deps.teamsNotifier ?? notifyTeams)(
+          channel.teamsWebhookUrl, info, event, outcome, capture.options, link,
+        );
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "teams channel notification could not be delivered");
     return sent;
@@ -692,14 +723,14 @@ export async function dispatchChannel(
     }
     const capture = captureDeliveryReport(recording);
     const startedAt = Date.now();
-    const sent = await (deps.pagerdutyNotifier ?? notifyPagerDuty)(
-      { routingKey: channel.pagerdutyRoutingKey },
-      info,
-      event,
-      outcome,
-      capture.options,
-      link,
-    );
+    const pagerdutyConfig = { routingKey: channel.pagerdutyRoutingKey };
+    const sent = reminder
+      ? await (deps.pagerdutyNotifier ?? notifyPagerDuty)(
+          pagerdutyConfig, info, event, outcome, capture.options, link, reminder,
+        )
+      : await (deps.pagerdutyNotifier ?? notifyPagerDuty)(
+          pagerdutyConfig, info, event, outcome, capture.options, link,
+        );
     await record(sent, startedAt, capture.getReport());
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "pagerduty channel notification could not be delivered");
     return sent;
@@ -722,7 +753,17 @@ export async function dispatchChannel(
   const capture = captureDeliveryReport(recording);
   const startedAt = Date.now();
   let sent: boolean;
-  if (outcome.kind === "performance") {
+  if (reminder) {
+    sent = await deps.emailNotifier(
+      channel.emailTo,
+      info,
+      event,
+      outcome.error,
+      outcome.kind,
+      capture.options,
+      reminder,
+    );
+  } else if (outcome.kind === "performance") {
     sent = recording
       ? await deps.emailNotifier(channel.emailTo, info, event, outcome.error, outcome.kind, capture.options)
       : await deps.emailNotifier(channel.emailTo, info, event, outcome.error, outcome.kind);
@@ -741,4 +782,232 @@ export async function dispatchChannel(
   await record(sent, startedAt, capture.getReport());
   if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "email channel notification could not be delivered");
   return sent;
+}
+
+
+export interface ReminderProcessingResult {
+  suppressed: boolean;
+  reminderNumber: number;
+  escalated: boolean;
+}
+
+/**
+ * Processes one atomically-claimed reminder (claimDueReminders): re-notifies
+ * the monitor's destinations with event "reminder" and reminder metadata, and
+ * notifies the monitor's escalation channel WITH the first reminder
+ * (reminderNumber === 1). Never throws on delivery failures; the scheduler
+ * catches unexpected errors (e.g. DB lookup failures).
+ */
+export async function processReminder(
+  deps: ProcessDeps,
+  due: DueReminder,
+): Promise<ReminderProcessingResult> {
+  const { db } = deps;
+  const { monitor } = due;
+  const now = deps.now?.() ?? new Date();
+  if (isSnoozeActive(monitor.snoozedUntil, now)) {
+    // The SQL claim already excludes snoozed monitors; this guards the tiny
+    // race where a snooze is applied between the claim and the send.
+    deps.logger?.debug(
+      { monitorId: monitor.id, incidentId: due.incidentId },
+      "alert reminder suppressed: monitor is snoozed",
+    );
+    return { suppressed: true, reminderNumber: due.reminderNumber, escalated: false };
+  }
+
+  const email = deps.emailNotifier ?? null;
+  const slack = deps.slackNotifier ?? notifySlack;
+  const telegram = deps.telegramNotifier ?? null;
+  const link = deps.dashboardUrl ? `${deps.dashboardUrl}/monitors/${monitor.id}` : undefined;
+  const info: MonitorInfo = {
+    id: monitor.id,
+    name: monitor.name,
+    target: monitor.target,
+    type: monitor.type,
+  };
+  const performance = due.incidentKind === "performance";
+  const outcome: NotifyOutcome = {
+    responseTimeMs: null,
+    error: due.incidentMessage,
+    ...(performance ? { kind: "performance" as const } : {}),
+  };
+  const event: IncidentEvent = "reminder";
+  const eventType = deliveryEventType(event);
+  const recording = Boolean(deps.deliveryRecorder);
+
+  const escalationChannelId =
+    shouldEscalateReminder(due.reminderNumber) ? monitor.escalationChannelId : null;
+  let escalationChannel: ChannelConfig | null = null;
+  if (escalationChannelId && deps.escalationChannelLookup) {
+    try {
+      escalationChannel = await deps.escalationChannelLookup(monitor, escalationChannelId);
+      if (!escalationChannel) {
+        deps.logger?.warn(
+          { monitorId: monitor.id, channelId: escalationChannelId },
+          "escalation channel not found; skipping escalation",
+        );
+      }
+    } catch (err) {
+      deps.logger?.warn(
+        {
+          monitorId: monitor.id,
+          channelId: escalationChannelId,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        "escalation channel lookup failed",
+      );
+    }
+  }
+  const reminder: ReminderInfo = {
+    number: due.reminderNumber,
+    max: monitor.maxReminders,
+    intervalMinutes: monitor.alertReminderMinutes ?? 0,
+    escalated: Boolean(escalationChannel),
+  };
+  const payload = buildIncidentDeliveryPayload({
+    event: eventType,
+    monitor: info,
+    outcome,
+    link,
+    reminder,
+  });
+
+  // Legacy flat fields keep working for reminders too, with delivery logging.
+  const slackCapture = captureDeliveryReport(recording);
+  const slackStartedAt = Date.now();
+  const telegramCapture = captureDeliveryReport(recording);
+  const telegramStartedAt = Date.now();
+  const [slackSent, telegramSent] = await Promise.all([
+    monitor.slackWebhookUrl
+      ? slack(
+          monitor.slackWebhookUrl, info, event, outcome, slackCapture.options, link, reminder,
+        ).then(async (sent) => {
+          await recordDeliveryAttempt({
+            deps,
+            workspaceId: monitor.workspaceId,
+            channelId: null,
+            channelName: "Legacy Slack",
+            channelType: "slack",
+            monitorId: monitor.id,
+            incidentId: due.incidentId,
+            eventType,
+            payload,
+            sent,
+            report: slackCapture.getReport(),
+            startedAt: slackStartedAt,
+          });
+          return sent;
+        })
+      : Promise.resolve(true),
+    monitor.telegramChatId && telegram
+      ? (recording
+          ? telegram(
+              monitor.telegramChatId, info, event, outcome, link, telegramCapture.options, reminder,
+            )
+          : telegram(
+              monitor.telegramChatId, info, event, outcome, link, undefined, reminder,
+            )
+        ).then(async (sent) => {
+          await recordDeliveryAttempt({
+            deps,
+            workspaceId: monitor.workspaceId,
+            channelId: null,
+            channelName: "Legacy Telegram",
+            channelType: "telegram",
+            monitorId: monitor.id,
+            incidentId: due.incidentId,
+            eventType,
+            payload,
+            sent,
+            report: telegramCapture.getReport(),
+            startedAt: telegramStartedAt,
+          });
+          return sent;
+        })
+      : Promise.resolve(true),
+  ]);
+  if (monitor.slackWebhookUrl && !slackSent) {
+    deps.logger?.warn({ monitorId: monitor.id }, "slack reminder could not be delivered");
+  }
+  if (monitor.telegramChatId && !telegramSent) {
+    deps.logger?.warn(
+      { monitorId: monitor.id, tokenConfigured: Boolean(deps.telegramNotifier) },
+      "telegram reminder could not be delivered",
+    );
+  }
+  if (monitor.notifyEmail && email) {
+    const emailCapture = captureDeliveryReport(recording);
+    const emailStartedAt = Date.now();
+    const sent = await email(
+      monitor.notifyEmail,
+      info,
+      event,
+      due.incidentMessage,
+      outcome.kind,
+      emailCapture.options,
+      reminder,
+    );
+    await recordDeliveryAttempt({
+      deps,
+      workspaceId: monitor.workspaceId,
+      channelId: null,
+      channelName: "Legacy e-mail",
+      channelType: "email",
+      monitorId: monitor.id,
+      incidentId: due.incidentId,
+      eventType,
+      payload,
+      sent,
+      report: emailCapture.getReport(),
+      startedAt: emailStartedAt,
+    });
+    if (!sent) {
+      deps.logger?.warn(
+        { monitorId: monitor.id, to: monitor.notifyEmail },
+        "reminder e-mail could not be sent",
+      );
+    }
+  }
+
+  // Linked relational channels + the escalation channel on reminder #1.
+  if (deps.channelLookup || escalationChannel) {
+    const linked = deps.channelLookup ? await deps.channelLookup(monitor) : [];
+    const channels = [...linked];
+    if (escalationChannel) {
+      const alreadyNotified = linked.some(
+        (channel) =>
+          channel.id === escalationChannel!.id && shouldNotifyFor(channel.notifyOn, event),
+      );
+      if (!alreadyNotified) {
+        // Escalation is an explicit routing choice — deliver even if the
+        // channel's general notify_on preference is recovery_only.
+        channels.push({ ...escalationChannel, notifyOn: "all" });
+      }
+    }
+    await Promise.all(
+      channels.map((channel) =>
+        dispatchChannel(deps, channel, info, event, outcome, link, due.incidentId, reminder),
+      ),
+    );
+  }
+
+  try {
+    await insertUserEventsForWorkspace(db, {
+      workspaceId: monitor.workspaceId,
+      type: "incident.reminder",
+      title: `Reminder: ${monitor.name} is still ${performance ? "degraded" : "down"}`,
+      body: `Reminder ${due.reminderNumber} of ${monitor.maxReminders}${
+        reminder.escalated ? " · escalated" : ""
+      }${due.incidentMessage ? ` · ${due.incidentMessage}` : ""}`,
+      link: `/monitors/${monitor.id}`,
+    });
+  } catch (err) {
+    deps.logger?.warn({ err, monitorId: monitor.id }, "in-app reminder fan-out failed");
+  }
+
+  return {
+    suppressed: false,
+    reminderNumber: due.reminderNumber,
+    escalated: Boolean(escalationChannel),
+  };
 }

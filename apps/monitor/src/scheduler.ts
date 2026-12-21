@@ -5,7 +5,9 @@
  */
 import {
   claimDueMonitors,
+  claimDueReminders,
   claimLatePushMonitors,
+  getNotificationChannelConfig,
   insertNotificationDelivery,
   isMonitorInMaintenance,
   listMonitorNotificationChannels,
@@ -24,7 +26,7 @@ import { createDeliveryRecorder, type DeliveryRecorder } from "@staysgreen/notif
 import pino from "pino";
 import type { Mailer } from "@staysgreen/mailer";
 import { runCheck } from "./check";
-import { processCheck } from "./processor";
+import { processCheck, processReminder } from "./processor";
 import { pushExpiryOutcome } from "./push";
 import type { EmailSender } from "./notify-email";
 import { createTelegramSender, type TelegramSender } from "./notify-telegram";
@@ -200,26 +202,29 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
       // push (heartbeat) monitors are not executed — silence is evaluated
       // against last_pushed_at and flows through the same processCheck path
       const latePush = await claimLatePushMonitors(opts.db, batchSize);
+      // atomically claimed alert reminders (FOR UPDATE SKIP LOCKED; next
+      // reminder already advanced / reminders_sent incremented)
+      const reminders = await claimDueReminders(opts.db, batchSize);
+      const checkDeps = {
+        db: opts.db,
+        emailNotifier: opts.emailNotifier ?? null,
+        // one indexed query per check: active maintenance windows
+        maintenanceLookup: (m: (typeof due)[number]) => isMonitorInMaintenance(opts.db, m),
+        // relational notification channels, resolved in one joined query
+        channelLookup: (m: (typeof due)[number]) =>
+          listMonitorNotificationChannels(opts.db, m.id),
+        escalationChannelLookup: (m: (typeof due)[number], channelId: string) =>
+          getNotificationChannelConfig(opts.db, m.workspaceId, channelId),
+        telegramNotifier,
+        subscriberNotifier,
+        deliveryRecorder,
+        logger,
+      };
       await Promise.all([
         ...due.map(async (monitor) => {
           const startedAt = Date.now();
           try {
-            const outcome = await processCheck(
-              {
-                db: opts.db,
-                emailNotifier: opts.emailNotifier ?? null,
-                // one indexed query per check: active maintenance windows
-                maintenanceLookup: (m) => isMonitorInMaintenance(opts.db, m),
-                // relational notification channels, resolved in one joined query
-                channelLookup: (m) => listMonitorNotificationChannels(opts.db, m.id),
-                telegramNotifier,
-                subscriberNotifier,
-                deliveryRecorder,
-                logger,
-              },
-              monitor,
-              runCheck,
-            );
+            const outcome = await processCheck(checkDeps, monitor, runCheck);
             logger.info(
               {
                 monitorId: monitor.id,
@@ -242,16 +247,7 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
           const now = new Date();
           try {
             const outcome = await processCheck(
-              {
-                db: opts.db,
-                emailNotifier: opts.emailNotifier ?? null,
-                maintenanceLookup: (m) => isMonitorInMaintenance(opts.db, m),
-                channelLookup: (m) => listMonitorNotificationChannels(opts.db, m.id),
-                telegramNotifier,
-                subscriberNotifier,
-                deliveryRecorder,
-                logger,
-              },
+              checkDeps,
               monitor,
               // synthetic outcome from the monitor row + injected clock — no
               // network I/O for push monitors
@@ -270,6 +266,30 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
             logger.error(
               { monitorId: monitor.id, err: err instanceof Error ? err.message : String(err) },
               "push expiry evaluation failed",
+            );
+          }
+        }),
+        ...reminders.map(async (reminder) => {
+          try {
+            const result = await processReminder(checkDeps, reminder);
+            logger.info(
+              {
+                monitorId: reminder.monitor.id,
+                incidentId: reminder.incidentId,
+                reminderNumber: reminder.reminderNumber,
+                suppressed: result.suppressed,
+                escalated: result.escalated,
+              },
+              "alert reminder processed",
+            );
+          } catch (err) {
+            logger.error(
+              {
+                monitorId: reminder.monitor.id,
+                incidentId: reminder.incidentId,
+                err: err instanceof Error ? err.message : String(err),
+              },
+              "alert reminder failed",
             );
           }
         }),

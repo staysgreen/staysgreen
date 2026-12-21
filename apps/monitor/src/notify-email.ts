@@ -11,6 +11,8 @@ import {
   incidentEmailMessage,
   sanitizeDeliveryError,
   type DeliveryAttemptReport,
+  type IncidentEvent,
+  type ReminderInfo,
 } from "@staysgreen/notifications";
 
 export { incidentEmailMessage };
@@ -54,10 +56,11 @@ export interface EmailSendOptions {
 export type EmailSender = (
   to: string,
   monitor: { name: string; target: string; type: string },
-  event: "opened" | "resolved",
+  event: IncidentEvent,
   outcomeError: string | null,
   kind?: "availability" | "performance",
   options?: EmailSendOptions,
+  reminder?: ReminderInfo | null,
 ) => Promise<boolean>;
 
 function reportEmailResult(
@@ -73,9 +76,9 @@ function reportEmailResult(
 
 export function createEmailSender(config: EmailConfig): EmailSender {
   const transport = createTransport(config);
-  return async (to, monitor, event, outcomeError, kind, options) => {
+  return async (to, monitor, event, outcomeError, kind, options, reminder) => {
     const startedAt = Date.now();
-    const { subject, text } = incidentEmailMessage(monitor, event, outcomeError, kind);
+    const { subject, text } = incidentEmailMessage(monitor, event, outcomeError, kind, reminder);
     try {
       await transport.sendMail({ from: config.from, to, subject, text });
       reportEmailResult(options, {

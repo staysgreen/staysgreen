@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { dispatchChannel, processCheck, shouldNotifyFor } from "./processor";
+import { dispatchChannel, processCheck, processReminder, shouldNotifyFor } from "./processor";
+import type { DueReminder } from "@staysgreen/db";
 import { insertUserEventsForWorkspace } from "@staysgreen/db";
 import type { Db, Monitor } from "@staysgreen/db";
 import type pino from "pino";
@@ -51,6 +52,13 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    snoozedBy: null,
+    snoozeReason: null,
+    alertReminderMinutes: null,
+    maxReminders: 3,
+    escalationChannelId: null,
     lastCheckedAt: null,
     createdAt: new Date(),
     ...overrides,
@@ -668,20 +676,361 @@ describe("processCheck — relational notification channels", () => {
   });
 });
 
-describe("shouldNotifyFor — notify_on filter matrix (3 preferences × 2 events)", () => {
-  it("all channels receive both events", () => {
+describe("shouldNotifyFor — notify_on filter matrix (3 preferences × 3 events)", () => {
+  it("all channels receive all events", () => {
     expect(shouldNotifyFor("all", "opened")).toBe(true);
     expect(shouldNotifyFor("all", "resolved")).toBe(true);
+    expect(shouldNotifyFor("all", "reminder")).toBe(true);
   });
 
-  it("down_only channels receive only openings", () => {
+  it("down_only channels receive openings and reminders", () => {
     expect(shouldNotifyFor("down_only", "opened")).toBe(true);
+    expect(shouldNotifyFor("down_only", "reminder")).toBe(true);
     expect(shouldNotifyFor("down_only", "resolved")).toBe(false);
   });
 
   it("recovery_only channels receive only resolutions", () => {
     expect(shouldNotifyFor("recovery_only", "opened")).toBe(false);
+    expect(shouldNotifyFor("recovery_only", "reminder")).toBe(false);
     expect(shouldNotifyFor("recovery_only", "resolved")).toBe(true);
+  });
+});
+
+describe("processCheck — snooze suppression and automatic expiry", () => {
+  const NOW = new Date("2026-06-01T12:00:00Z");
+  const failing = async () => ({ ok: false, responseTimeMs: null, error: "HTTP 503" });
+  const succeeding = async () => ({ ok: true, responseTimeMs: 10, error: null });
+
+  it("suppresses notifications while snoozed but still records check, status and incident", async () => {
+    const { db, set, insert } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+    const subscriberNotifier = vi.fn().mockResolvedValue(undefined);
+
+    await processCheck(
+      {
+        db,
+        now: () => NOW,
+        slackNotifier,
+        emailNotifier,
+        channelLookup,
+        subscriberNotifier,
+      },
+      makeMonitor({
+        status: "up",
+        notifyEmail: "ops@example.com",
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+        snoozedUntil: new Date("2026-06-01T13:00:00Z"),
+      }),
+      failing,
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "down", consecutiveFailures: 1, consecutiveSlow: 0 });
+    expect(insert).toHaveBeenCalledTimes(2); // check row + incident row
+    expect(slackNotifier).not.toHaveBeenCalled();
+    expect(emailNotifier).not.toHaveBeenCalled();
+    expect(channelLookup).not.toHaveBeenCalled();
+    expect(subscriberNotifier).not.toHaveBeenCalled();
+    expect(insertUserEventsForWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("suppresses recovery notifications while snoozed but resolves the incident", async () => {
+    const { db, set, insert } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+
+    await processCheck(
+      { db, now: () => NOW, slackNotifier },
+      makeMonitor({
+        status: "down",
+        snoozedUntil: new Date("2026-06-01T13:00:00Z"),
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      }),
+      succeeding,
+    );
+
+    expect(set).toHaveBeenCalledWith({ status: "up", consecutiveFailures: 0, consecutiveSlow: 0 });
+    expect(insert).toHaveBeenCalledTimes(1); // check row; resolve uses update
+    expect(slackNotifier).not.toHaveBeenCalled();
+  });
+
+  it("resumes notifications automatically once snoozedUntil has passed", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+
+    await processCheck(
+      { db, now: () => NOW, slackNotifier },
+      makeMonitor({
+        status: "up",
+        snoozedUntil: new Date("2026-06-01T11:59:59Z"),
+        slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      }),
+      failing,
+    );
+
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+  });
+
+  it("schedules the first alert reminder when an incident opens with a reminder policy", async () => {
+    const { db, values } = makeDb();
+    await processCheck(
+      {
+        db,
+        now: () => NOW,
+        channelLookup: undefined,
+      },
+      makeMonitor({ status: "up", alertReminderMinutes: 15, maxReminders: 3 }),
+      failing,
+    );
+    // 2nd insert is the incident row (1st is the check row)
+    expect(values).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        monitorId: "11111111-1111-1111-1111-111111111111",
+        nextReminderAt: new Date("2026-06-01T12:15:00Z"),
+      }),
+    );
+  });
+
+  it("does not schedule reminders when the policy is off", async () => {
+    const { db, values } = makeDb();
+    await processCheck(
+      { db, now: () => NOW },
+      makeMonitor({ status: "up", alertReminderMinutes: null, maxReminders: 3 }),
+      failing,
+    );
+    expect(values).toHaveBeenNthCalledWith(2, expect.objectContaining({ nextReminderAt: null }));
+  });
+});
+
+describe("processReminder — reminder notifications and escalation", () => {
+  const monitor = makeMonitor({
+    status: "down",
+    alertReminderMinutes: 15,
+    maxReminders: 3,
+    escalationChannelId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+  });
+
+  function due(overrides: Partial<DueReminder> = {}): DueReminder {
+    return {
+      incidentId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      monitor,
+      reminderNumber: 1,
+      incidentKind: "availability",
+      incidentMessage: "HTTP 500",
+      incidentStartedAt: new Date("2026-06-01T11:45:00Z"),
+      nextReminderAt: new Date("2026-06-01T12:30:00Z"),
+      ...overrides,
+    };
+  }
+
+  function escalationChannel() {
+    return makeChannel({
+      id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+      name: "Escalation",
+      type: "discord",
+      slackWebhookUrl: null,
+      discordWebhookUrl: "https://discord.com/api/webhooks/1/esc",
+      notifyOn: "recovery_only",
+    });
+  }
+
+  it("re-notifies channels with reminder metadata and notifies the escalation channel with reminder #1", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+    const escalationChannelLookup = vi.fn().mockResolvedValue(escalationChannel());
+
+    const result = await processReminder(
+      { db, slackNotifier, discordNotifier, channelLookup, escalationChannelLookup },
+      due({ reminderNumber: 1 }),
+    );
+
+    expect(result).toMatchObject({ suppressed: false, reminderNumber: 1, escalated: true });
+    expect(escalationChannelLookup).toHaveBeenCalledWith(
+      expect.objectContaining({ id: monitor.id }),
+      monitor.escalationChannelId,
+    );
+    // linked Slack channel receives event "reminder" + reminder metadata
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    const [url, info, event, outcome, options, link, reminder] = slackNotifier.mock.calls[0]!;
+    expect(url).toBe("https://hooks.slack.com/services/T/B/X");
+    expect(info).toMatchObject({ name: "example", type: "http" });
+    expect(event).toBe("reminder");
+    expect(outcome).toEqual({ responseTimeMs: null, error: "HTTP 500" });
+    expect(options).toEqual({});
+    expect(link).toBeUndefined();
+    expect(reminder).toEqual({ number: 1, max: 3, intervalMinutes: 15, escalated: true });
+    // escalation channel delivered even though its notify_on is recovery_only
+    expect(discordNotifier).toHaveBeenCalledTimes(1);
+    expect(discordNotifier.mock.calls[0]![0]).toBe("https://discord.com/api/webhooks/1/esc");
+    expect(discordNotifier.mock.calls[0]![2]).toBe("reminder");
+    expect(discordNotifier.mock.calls[0]![6]).toEqual({
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: true,
+    });
+    // in-app bell reminder event
+    expect(insertUserEventsForWorkspace).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ type: "incident.reminder", title: "Reminder: example is still down" }),
+    );
+  });
+
+  it("does not escalate again on later reminders", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const escalationChannelLookup = vi.fn().mockResolvedValue(escalationChannel());
+    const channelLookup = vi.fn().mockResolvedValue([makeChannel()]);
+
+    const result = await processReminder(
+      { db, slackNotifier, discordNotifier, channelLookup, escalationChannelLookup },
+      due({ reminderNumber: 2 }),
+    );
+
+    expect(result).toMatchObject({ suppressed: false, reminderNumber: 2, escalated: false });
+    expect(escalationChannelLookup).not.toHaveBeenCalled();
+    expect(discordNotifier).not.toHaveBeenCalled();
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![6]).toEqual({
+      number: 2,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: false,
+    });
+  });
+
+  it("dedupes when the escalation channel is already a linked alerting channel", async () => {
+    const { db } = makeDb();
+    const discordNotifier = vi.fn().mockResolvedValue(true);
+    const linked = await escalationChannel();
+    const result = await processReminder(
+      {
+        db,
+        discordNotifier,
+        channelLookup: vi.fn().mockResolvedValue([{ ...linked, notifyOn: "down_only" }]),
+        escalationChannelLookup: vi.fn().mockResolvedValue(linked),
+      },
+      due({ reminderNumber: 1 }),
+    );
+    expect(result.escalated).toBe(true);
+    expect(discordNotifier).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips all notifications when the monitor was snoozed after the claim", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const result = await processReminder(
+      {
+        db,
+        slackNotifier,
+        now: () => new Date("2026-06-01T12:00:00Z"),
+        channelLookup: vi.fn().mockResolvedValue([makeChannel()]),
+      },
+      due({
+        monitor: {
+          ...monitor,
+          snoozedUntil: new Date("2026-06-01T13:00:00Z"),
+        },
+      }),
+    );
+    expect(result).toEqual({ suppressed: true, reminderNumber: 1, escalated: false });
+    expect(slackNotifier).not.toHaveBeenCalled();
+    expect(insertUserEventsForWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("sends legacy flat fields + email reminders with reminder metadata", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const telegramNotifier = vi.fn().mockResolvedValue(true);
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    await processReminder(
+      { db, slackNotifier, telegramNotifier, emailNotifier },
+      due({
+        reminderNumber: 1,
+        monitor: {
+          ...monitor,
+          escalationChannelId: null,
+          slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+          telegramChatId: "-100123",
+          notifyEmail: "ops@example.com",
+        },
+      }),
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(telegramNotifier).toHaveBeenCalledTimes(1);
+    expect(telegramNotifier.mock.calls[0]![2]).toBe("reminder");
+    expect(telegramNotifier.mock.calls[0]![6]).toEqual({
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: false,
+    });
+    expect(emailNotifier).toHaveBeenCalledTimes(1);
+    expect(emailNotifier.mock.calls[0]![2]).toBe("reminder");
+    expect(emailNotifier.mock.calls[0]![3]).toBe("HTTP 500");
+    expect(emailNotifier.mock.calls[0]![6]).toEqual({
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: false,
+    });
+  });
+
+  it("handles escalation channel lookup failures gracefully", async () => {
+    const { db } = makeDb();
+    const slackNotifier = vi.fn().mockResolvedValue(true);
+    const warn = vi.fn();
+    const result = await processReminder(
+      {
+        db,
+        slackNotifier,
+        logger: { warn, debug: vi.fn() } as never,
+        channelLookup: vi.fn().mockResolvedValue([makeChannel()]),
+        escalationChannelLookup: vi.fn().mockRejectedValue(new Error("db down")),
+      },
+      due(),
+    );
+    expect(result).toMatchObject({ suppressed: false, escalated: false });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: monitor.id }),
+      "escalation channel lookup failed",
+    );
+    expect(slackNotifier).toHaveBeenCalledTimes(1);
+    expect(slackNotifier.mock.calls[0]![6]).toMatchObject({ escalated: false });
+  });
+
+  it("passes reminder metadata through webhook channel dispatch", async () => {
+    const webhookChannelNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, webhookChannelNotifier },
+      makeChannel({
+        type: "webhook",
+        slackWebhookUrl: null,
+        webhookUrl: "https://hooks.example/x",
+        webhookSecret: "s3cret",
+      }),
+      { id: "m1", name: "example", target: "https://example.com", type: "http" },
+      "reminder",
+      { responseTimeMs: null, error: "HTTP 500" },
+      undefined,
+      null,
+      { number: 2, max: 3, intervalMinutes: 15, escalated: false },
+    );
+    expect(sent).toBe(true);
+    expect(webhookChannelNotifier).toHaveBeenCalledWith(
+      "https://hooks.example/x",
+      { id: "m1", name: "example", target: "https://example.com", type: "http" },
+      "reminder",
+      { responseTimeMs: null, error: "HTTP 500" },
+      {
+        secret: "s3cret",
+        reminder: { number: 2, max: 3, intervalMinutes: 15, escalated: false },
+      },
+    );
   });
 });
 
@@ -1106,7 +1455,7 @@ describe("processCheck — response-time degraded state", () => {
       consecutiveFailures: 0,
       consecutiveSlow: 0,
     });
-    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date) });
+    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date), nextReminderAt: null });
     expect(insert).toHaveBeenCalledTimes(1); // check row only — resolution updates, no new incident
     expect(slackNotifier).toHaveBeenCalledTimes(1);
     expect(slackNotifier.mock.calls[0]![2]).toBe("resolved");
@@ -1139,7 +1488,7 @@ describe("processCheck — response-time degraded state", () => {
       consecutiveFailures: 2,
       consecutiveSlow: 0,
     });
-    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date) });
+    expect(db.setCalls).toContainEqual({ resolvedAt: expect.any(Date), nextReminderAt: null });
     expect(insert).toHaveBeenCalledTimes(2); // check row + availability incident row
     expect(values).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "availability", message: "HTTP 500" }),

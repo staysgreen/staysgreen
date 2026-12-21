@@ -22,6 +22,7 @@ import {
 } from "@staysgreen/ui";
 import { toast } from "sonner";
 import type { Monitor, NotificationChannel } from "@/lib/api";
+import { NO_ESCALATION_CHANNEL, parseReminderPolicy } from "@/lib/alert-policy";
 
 export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const editing = Boolean(monitor);
@@ -97,6 +98,16 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [channelIds, setChannelIds] = useState<string[]>(
     monitor?.notificationChannelIds ?? [],
   );
+  // Alert reminder + escalation policy
+  const [alertReminderMinutes, setAlertReminderMinutes] = useState(
+    monitor?.alertReminderMinutes != null ? String(monitor.alertReminderMinutes) : "",
+  );
+  const [maxReminders, setMaxReminders] = useState(
+    String(monitor?.maxReminders ?? 3),
+  );
+  const [escalationChannelId, setEscalationChannelId] = useState(
+    monitor?.escalationChannelId ?? NO_ESCALATION_CHANNEL,
+  );
 
   useEffect(() => {
     fetch("/api/notification-channels")
@@ -134,6 +145,15 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const reminder = parseReminderPolicy({
+      alertReminderMinutes,
+      maxReminders,
+      escalationChannelId,
+    });
+    if (!reminder.ok) {
+      toast.error(reminder.error);
+      return;
+    }
     setBusy(true);
 
     const parsedThresholdMs = Number(responseTimeThresholdMs);
@@ -190,6 +210,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           httpBody: type === "http" && httpBody ? httpBody : null,
           httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
           graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
+          ...reminder.payload,
         }
       : {
           name,
@@ -223,6 +244,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           httpBody: type === "http" && httpBody ? httpBody : null,
           httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
           graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
+          ...reminder.payload,
         };
 
     const res = await fetch(
@@ -720,6 +742,78 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           </p>
         )}
       </fieldset>
+
+      <div className="mb-6 rounded-lg border border-border p-4">
+        <p className="text-[13px] font-medium">Alert reminders &amp; escalation</p>
+        <p className="mt-1 mb-3 text-[12px] text-muted-foreground">
+          Re-notify unacknowledged incidents at a fixed interval; stops immediately on acknowledge or resolve.
+          The escalation channel is notified with the first reminder. Snoozed monitors skip reminders until
+          the snooze expires.
+        </p>
+        <div className="mb-4 flex flex-wrap gap-3">
+          <div className="min-w-[150px] flex-1">
+            <Label htmlFor="m-alert-reminder" className="text-[13px]">
+              Reminder interval (minutes)
+            </Label>
+            <Input
+              id="m-alert-reminder"
+              data-testid="reminder-minutes-input"
+              type="number"
+              min={1}
+              max={1440}
+              value={alertReminderMinutes}
+              onChange={(e) => setAlertReminderMinutes(e.target.value)}
+              placeholder="Off"
+              className="mt-1.5 w-full font-mono text-[13px]"
+            />
+            <p className="mt-1 text-[11.5px] text-muted-foreground">
+              Leave empty = off (1–1440 minutes).
+            </p>
+          </div>
+          <div className="min-w-[120px] flex-1">
+            <Label htmlFor="m-max-reminders" className="text-[13px]">
+              Max reminders
+            </Label>
+            <Input
+              id="m-max-reminders"
+              data-testid="max-reminders-input"
+              type="number"
+              min={1}
+              max={10}
+              value={maxReminders}
+              onChange={(e) => setMaxReminders(e.target.value)}
+              className="mt-1.5 w-full font-mono text-[13px]"
+            />
+            <p className="mt-1 text-[11.5px] text-muted-foreground">1–10 (default 3).</p>
+          </div>
+        </div>
+        <div>
+          <Label htmlFor="m-escalation-channel" className="text-[13px]">
+            Escalation channel <span className="text-muted-foreground">(optional)</span>
+          </Label>
+          <Select value={escalationChannelId} onValueChange={setEscalationChannelId}>
+            <SelectTrigger
+              id="m-escalation-channel"
+              data-testid="escalation-channel-select"
+              className="mt-1.5 w-full"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NO_ESCALATION_CHANNEL}>No escalation channel</SelectItem>
+              {channels.map((channel) => (
+                <SelectItem key={channel.id} value={channel.id}>
+                  <span className="mr-1.5 text-[10.5px] uppercase text-muted-foreground">{channel.type}</span>
+                  {channel.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-[11.5px] text-muted-foreground">
+            Notified in addition to the monitor&apos;s channels with the first reminder (requires a reminder interval).
+          </p>
+        </div>
+      </div>
 
       <p className="mb-4 text-[13px] font-medium">Notifications</p>
       <p className="-mt-2 mb-4 text-[12px] text-muted-foreground">

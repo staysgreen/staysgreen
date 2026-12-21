@@ -8,7 +8,11 @@ import type {
   User,
   Workspace,
 } from "@staysgreen/db";
-import { backfillLegacyNotificationChannels, isWindowActive } from "@staysgreen/db";
+import {
+  backfillLegacyNotificationChannels,
+  isWindowActive,
+  snoozedUntilFrom,
+} from "@staysgreen/db";
 import { getPublicMonitorStatus } from "@staysgreen/db";
 import type { Mailer } from "@staysgreen/mailer";
 import {
@@ -116,6 +120,7 @@ import {
   registerSchema,
   reorderStatusPageGroupsSchema,
   twoFactorVerifySchema,
+  snoozeMonitorSchema,
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
   updateIncidentSchema,
@@ -1211,9 +1216,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!body.success) {
       return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     }
+    const requestedChannels = [
+      ...(body.data.notificationChannelIds ?? []),
+      ...(body.data.escalationChannelId ? [body.data.escalationChannelId] : []),
+    ];
     if (
-      body.data.notificationChannelIds?.length &&
-      !(await repos.ownsNotificationChannels(c.get("workspaceId"), body.data.notificationChannelIds))
+      requestedChannels.length &&
+      !(await repos.ownsNotificationChannels(c.get("workspaceId"), requestedChannels))
     ) {
       return c.json({ error: "channel_not_owned" }, 403);
     }
@@ -1308,6 +1317,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       // concern); validate it as a plain boolean-or-absent flag.
       const wantsPaused =
         raw !== null && typeof raw === "object" && (raw as { paused?: unknown }).paused === true;
+      // An imported escalation channel id references a workspace-scoped FK;
+      // never let a row bind to another workspace's channel.
+      if (
+        parsed.data.escalationChannelId &&
+        !(await repos.ownsNotificationChannels(c.get("workspaceId"), [parsed.data.escalationChannelId]))
+      ) {
+        failed.push({ index, error: "channel_not_owned" });
+        continue;
+      }
       try {
         const monitor = await repos.insertMonitor(c.get("workspaceId"), c.get("userId"), parsed.data);
         if (wantsPaused) {
@@ -1394,6 +1412,54 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       windows: await repos.getMonitorUptimeWindows(monitor.id),
       buckets: await repos.getUptimeBuckets(monitor.id, windowParam as "24h" | "7d" | "30d"),
     });
+  });
+
+  /**
+   * Starts/replaces a notification snooze for a monitor. While active
+   * (snoozedUntil > now) checks/status/incidents keep updating but every
+   * notification (channels, legacy fields, subscribers, bell, reminders) is
+   * suppressed. Bounded 15 minutes .. 30 days.
+   */
+  monitorRoutes.post("/snooze", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const body = snoozeMonitorSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const now = new Date();
+    const snoozedUntil = snoozedUntilFrom(body.data.durationMinutes, now);
+    const reason = body.data.reason?.trim() ? body.data.reason.trim() : null;
+    const updated = await repos.snoozeMonitor(id, c.get("workspaceId"), {
+      snoozedUntil,
+      snoozedAt: now,
+      snoozedBy: c.get("userId"),
+      snoozeReason: reason,
+    });
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "monitor.snoozed", { type: "monitor", id }, {
+      name: updated.name,
+      durationMinutes: body.data.durationMinutes,
+      snoozedUntil: snoozedUntil.toISOString(),
+      reason,
+    });
+    return c.json(await withChannelIds(updated, repos));
+  });
+
+  /** Clears an active snooze immediately; notifications resume on the next event. */
+  monitorRoutes.delete("/snooze", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const existing = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const updated = await repos.unsnoozeMonitor(id, c.get("workspaceId"));
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await audit(c, repos, "monitor.unsnoozed", { type: "monitor", id }, { name: updated.name });
+    return c.json(await withChannelIds(updated, repos));
   });
 
   monitorRoutes.patch("/", async (c) => {
@@ -1497,9 +1563,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         );
       }
     }
+    const requestedChannels = [
+      ...(body.data.notificationChannelIds ?? []),
+      ...(body.data.escalationChannelId ? [body.data.escalationChannelId] : []),
+    ];
     if (
-      body.data.notificationChannelIds?.length &&
-      !(await repos.ownsNotificationChannels(c.get("workspaceId"), body.data.notificationChannelIds))
+      requestedChannels.length &&
+      !(await repos.ownsNotificationChannels(c.get("workspaceId"), requestedChannels))
     ) {
       return c.json({ error: "channel_not_owned" }, 403);
     }
@@ -1509,6 +1579,14 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     // present (even empty) = replace the channel selection
     if (notificationChannelIds !== undefined) {
       await repos.setMonitorNotificationChannels(id, notificationChannelIds);
+    }
+    // Reminder policy edits apply to already-open unacknowledged incidents too
+    // (disabling clears pending reminders; changing the interval reschedules).
+    if (body.data.alertReminderMinutes !== undefined || body.data.maxReminders !== undefined) {
+      await repos.rescheduleOpenIncidentReminders(updated.id, {
+        alertReminderMinutes: updated.alertReminderMinutes,
+        maxReminders: updated.maxReminders,
+      });
     }
     // pause/resume get their own actions; other patches are generic updates
     let action = "monitor.updated";
