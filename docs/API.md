@@ -159,9 +159,14 @@ curl -sS -X POST http://localhost:3000/v1/monitors \
     "target": "https://example.com/health",
     "intervalSeconds": 60,
     "httpExpectedStatus": "200-299",
-    "keyword": "ok"
+    "keyword": "ok",
+    "httpAssertions": [
+      { "type": "json_path", "path": "$.status", "operator": "equals", "value": "ok" }
+    ]
   }'
 ```
+
+HTTP monitors also accept `httpAssertions` (JSON path, response header, body regex, body size). See [http-checks.md](http-checks.md) for operators, path subset and safety limits.
 
 Other common calls:
 

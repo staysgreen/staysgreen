@@ -12,6 +12,7 @@ import {
   getMonitorUptimeWindows,
   getUptimeBuckets,
   listHoursToRollup,
+  recordCheck,
   recordPushPing,
   pruneOldAuditLogs,
   pruneOldChecks,
@@ -191,6 +192,7 @@ const snakeRow = {
   notify_email: null,
   slack_webhook_url: null,
   telegram_chat_id: null,
+  http_assertions: [{ type: "header", name: "content-type", operator: "contains", value: "json" }],
   last_checked_at: new Date("2026-01-01T00:00:00Z"),
   created_at: new Date("2026-01-01T00:00:00Z"),
 };
@@ -212,6 +214,9 @@ describe("claimDueMonitors", () => {
     expect(m.responseTimeThresholdMs).toBe(750);
     expect(m.responseTimeThresholdConsecutive).toBe(4);
     expect(m.consecutiveSlow).toBe(2);
+    expect(m.httpAssertions).toEqual([
+      { type: "header", name: "content-type", operator: "contains", value: "json" },
+    ]);
   });
 
   it("never yields a NaN timeout even when a column is missing", async () => {
@@ -425,6 +430,69 @@ describe("recordPushPing", () => {
     await recordPushPing(fake.db, MONITOR_ID, null);
     expect(fake.values).toHaveBeenCalledWith(
       expect.objectContaining({ monitorId: MONITOR_ID, ok: true, message: null }),
+    );
+  });
+});
+
+describe("recordCheck", () => {
+  function fakeRecordDb() {
+    const values = vi.fn().mockResolvedValue(undefined);
+    const insert = vi.fn(() => ({ values }));
+    return { db: { insert } as unknown as Database["db"], insert, values };
+  }
+
+  it("stores the failure reason in message for failed checks", async () => {
+    const fake = fakeRecordDb();
+    await recordCheck(fake.db, MONITOR_ID, {
+      ok: false,
+      responseTimeMs: 123,
+      error: 'assertion 1 (json_path $.status): expected value "ok", got "down"',
+      message: null,
+    });
+    expect(fake.values).toHaveBeenCalledWith({
+      monitorId: MONITOR_ID,
+      ok: false,
+      responseTimeMs: 123,
+      slow: false,
+      message: 'assertion 1 (json_path $.status): expected value "ok", got "down"',
+    });
+  });
+
+  it("keeps the optional message for successful checks and never stores error", async () => {
+    const fake = fakeRecordDb();
+    await recordCheck(fake.db, MONITOR_ID, {
+      ok: true,
+      responseTimeMs: 12,
+      slow: true,
+      error: "ignored",
+      message: "certificate expires in 12 days",
+    });
+    expect(fake.values).toHaveBeenCalledWith({
+      monitorId: MONITOR_ID,
+      ok: true,
+      responseTimeMs: 12,
+      slow: true,
+      message: "certificate expires in 12 days",
+    });
+  });
+
+  it("falls back to error only when the failed check has no message", async () => {
+    const fake = fakeRecordDb();
+    await recordCheck(fake.db, MONITOR_ID, {
+      ok: false,
+      responseTimeMs: null,
+      error: "expected 2xx, got 500",
+    });
+    expect(fake.values).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "expected 2xx, got 500" }),
+    );
+  });
+
+  it("stores null when a successful check has no message", async () => {
+    const fake = fakeRecordDb();
+    await recordCheck(fake.db, MONITOR_ID, { ok: true, responseTimeMs: 5 });
+    expect(fake.values).toHaveBeenCalledWith(
+      expect.objectContaining({ message: null }),
     );
   });
 });

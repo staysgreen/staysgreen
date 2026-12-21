@@ -6933,6 +6933,130 @@
           }
         }
       },
+      "HttpAssertion": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "path",
+              "operator"
+            ],
+            "properties": {
+              "type": {
+                "const": "json_path"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Bounded JSONPath subset: $, .key, [0], ['key'] / [\"key\"]."
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "not_equals",
+                  "contains",
+                  "exists",
+                  "not_exists"
+                ]
+              },
+              "value": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ],
+                "description": "Required for equals/not_equals/contains; not allowed for exists/not_exists."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "operator"
+            ],
+            "properties": {
+              "type": {
+                "const": "header"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "HTTP header name (case-insensitive match)."
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "contains",
+                  "exists",
+                  "not_exists"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 512,
+                "description": "Required for equals/contains; not allowed for exists/not_exists."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "pattern"
+            ],
+            "properties": {
+              "type": {
+                "const": "body_regex"
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Valid JS regex; rejects backreferences, lookarounds, nested quantifiers and quantified alternation groups. Evaluated against the first 1 MiB with a 100 ms timeout."
+              },
+              "ignoreCase": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "body_size"
+              },
+              "minBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000
+              },
+              "maxBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000
+              }
+            }
+          }
+        ]
+      },
       "Monitor": {
         "type": "object",
         "required": [
@@ -7063,6 +7187,17 @@
               "string",
               "null"
             ]
+          },
+          "httpAssertions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/HttpAssertion"
+            },
+            "description": "HTTP monitors only. Structured response assertions evaluated after status/keyword assertions on the final response after redirects; max 10 entries / 8192 chars serialized. See docs/http-checks.md."
           },
           "pushToken": {
             "type": [
@@ -7317,6 +7452,17 @@
             "maxLength": 200,
             "description": "Comma-separated codes/classes/ranges, e.g. `200,301,2xx`."
           },
+          "httpAssertions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/HttpAssertion"
+            },
+            "description": "HTTP monitors only. Structured response assertions evaluated after status/keyword assertions on the final response after redirects; max 10 entries / 8192 chars serialized. See docs/http-checks.md."
+          },
           "dnsRecordType": {
             "type": [
               "string",
@@ -7476,6 +7622,17 @@
               "string",
               "null"
             ]
+          },
+          "httpAssertions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/HttpAssertion"
+            },
+            "description": "HTTP monitors only. Structured response assertions evaluated after status/keyword assertions on the final response after redirects; max 10 entries / 8192 chars serialized. See docs/http-checks.md."
           },
           "dnsRecordType": {
             "type": [

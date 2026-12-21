@@ -47,6 +47,7 @@ import {
   workspaceInvites,
   workspaceMembers,
   workspaces,
+  type HttpAssertion,
   type MaintenanceWindow,
   type Monitor,
   type Incident,
@@ -133,6 +134,7 @@ interface MonitorInsertInput {
   httpHeaders?: Record<string, string> | null;
   httpBody?: string | null;
   httpExpectedStatus?: string | null;
+  httpAssertions?: HttpAssertion[] | null;
   alertReminderMinutes?: number | null;
   maxReminders?: number;
   escalationChannelId?: string | null;
@@ -184,6 +186,7 @@ function monitorInsertValues(
     httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
     httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
     httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
+    httpAssertions: body.type === "http" ? (body.httpAssertions ?? null) : null,
     alertReminderMinutes: body.alertReminderMinutes ?? null,
     maxReminders: body.maxReminders ?? 3,
     escalationChannelId:

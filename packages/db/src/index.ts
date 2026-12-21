@@ -31,4 +31,5 @@ export * from "./config";
 export * from "./rate-limit";
 export * from "./system";
 export * from "./alerts";
+export * from "./http-assertions";
 export { migrateDb } from "./migrate";

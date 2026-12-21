@@ -199,6 +199,58 @@ describe("core MCP tools", () => {
     expect(update.inputSchema.safeParse({ id: ID, responseTimeThresholdMs: 10 }).success).toBe(false);
   });
 
+  it("exposes structured HTTP response assertion schemas and docs", async () => {
+    const { runtime } = makeRuntime();
+    const tools = createCoreTools(runtime);
+    const create = tools.find((t) => t.name === "monitors_create")!;
+    expect(
+      create.inputSchema.safeParse({
+        name: "api",
+        type: "http",
+        target: "https://example.com",
+        httpAssertions: [
+          { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+          { type: "body_regex", pattern: "\\bok\\b", ignoreCase: true },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      create.inputSchema.safeParse({
+        name: "api",
+        type: "http",
+        target: "https://example.com",
+        httpAssertions: [{ type: "body_regex", pattern: "(a+)+" }],
+      }).success,
+    ).toBe(false);
+    expect(create.description).toContain("structured HTTP response assertions");
+    const update = tools.find((t) => t.name === "monitors_update")!;
+    expect(
+      update.inputSchema.safeParse({
+        id: ID,
+        httpAssertions: [{ type: "body_size", maxBytes: 1000 }],
+      }).success,
+    ).toBe(true);
+    expect(update.description).toContain("httpAssertions");
+
+    const resources = createCoreResources(runtime);
+    const doc = resources.find((r) => r.uri === "staysgreen://docs/monitor-types")!;
+    const ctx = makeCtx();
+    const out = await doc.read({
+      userId: ctx.userId,
+      workspaceId: ctx.workspaceId,
+      role: ctx.role,
+      tokenId: ctx.tokenId,
+      tokenKind: ctx.tokenKind,
+      tokenScopes: ctx.tokenScopes,
+      tokenWorkspaceId: ctx.tokenWorkspaceId,
+      clientId: ctx.clientId,
+      requestId: ctx.requestId,
+    });
+    expect(out.text).toContain("httpAssertions");
+    expect(out.text).toContain("json_path");
+    expect(out.text).toContain("body_regex");
+  });
+
   it("formats push URLs and handles API errors", async () => {
     expect(formatPushUrl({ id: ID, type: "push", pushToken: "tok" }, "https://api.example.com/")).toEqual({
       monitorId: ID,

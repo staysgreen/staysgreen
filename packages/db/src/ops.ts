@@ -254,6 +254,7 @@ function mapMonitorRow(r: Record<string, unknown>): Monitor {
     httpHeaders: (r.http_headers as Record<string, string> | null) ?? null,
     httpBody: (r.http_body as string | null) ?? null,
     httpExpectedStatus: (r.http_expected_status as string | null) ?? null,
+    httpAssertions: (r.http_assertions as Monitor["httpAssertions"] | null) ?? null,
     snoozedUntil: r.snoozed_until ? new Date(r.snoozed_until as string) : null,
     snoozedAt: r.snoozed_at ? new Date(r.snoozed_at as string) : null,
     snoozedBy: (r.snoozed_by as string | null) ?? null,
@@ -442,12 +443,19 @@ export async function recordPushPing(
 }
 
 export async function recordCheck(db: Db, monitorId: string, outcome: CheckOutcome): Promise<void> {
+  // Failed checks persist their human-readable failure reason in `message`
+  // (e.g. "expected 2xx, got 500" or an assertion failure) so the dashboard
+  // check history can show why the check failed. Successful checks keep their
+  // optional info/warning message (e.g. certificate expiry).
+  const message = outcome.ok
+    ? (outcome.message ?? null)
+    : (outcome.error ?? outcome.message ?? null);
   const row: NewCheck = {
     monitorId,
     ok: outcome.ok,
     responseTimeMs: outcome.responseTimeMs,
     slow: outcome.slow ?? false,
-    message: outcome.message ?? null,
+    message,
   };
   await db.insert(checks).values(row);
 }

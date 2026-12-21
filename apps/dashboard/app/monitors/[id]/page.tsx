@@ -253,6 +253,9 @@ async function MonitorDetailContent({
         {monitor.type === "http" && monitor.httpExpectedStatus
           ? ` · expect ${monitor.httpExpectedStatus}`
           : ""}
+        {monitor.type === "http" && monitor.httpAssertions && monitor.httpAssertions.length > 0
+          ? ` · ${monitor.httpAssertions.length} response assertion${monitor.httpAssertions.length === 1 ? "" : "s"}`
+          : ""}
       </p>
 
       {/* Active snooze: countdown + unsnooze (expired snoozes hide automatically) */}
@@ -425,7 +428,7 @@ async function MonitorDetailContent({
                     <TableCell className="py-2 pl-4 font-mono text-[12.5px] text-muted-foreground">
                       {new Date(c.checkedAt).toLocaleTimeString()}
                     </TableCell>
-                    <TableCell className="py-2">
+                    <TableCell className="whitespace-normal break-words py-2">
                       <span
                         className={`inline-flex items-center gap-1.5 text-[12.5px] ${
                           !c.ok ? "text-down-text" : c.slow ? "text-degraded-text" : "text-up-text"
@@ -441,7 +444,13 @@ async function MonitorDetailContent({
                         {!c.ok ? "FAIL" : c.slow ? "SLOW" : "OK"}
                       </span>
                       {c.message && (
-                        <span className="ml-2 text-[12px] text-pending-text">{c.message}</span>
+                        <span
+                          className={`ml-2 text-[12px] ${
+                            c.ok ? "text-pending-text" : "text-down-text"
+                          }`}
+                        >
+                          {c.message}
+                        </span>
                       )}
                     </TableCell>
                     <TableCell className="py-2 pr-4 text-right font-mono text-[12.5px] text-muted-foreground">

@@ -83,6 +83,7 @@ function monitorRow(overrides: Record<string, unknown> = {}): Monitor {
     httpHeaders: { Authorization: "Bearer secret", Accept: "application/json" },
     httpBody: '{"secret":"body"}',
     httpExpectedStatus: "2xx",
+    httpAssertions: null,
     lastCheckedAt: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
@@ -168,6 +169,7 @@ function fixtureSource(): WorkspaceConfigExportSource {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     createdAt: new Date("2026-01-02T00:00:00Z"),
   });
   const channel = channelRow();

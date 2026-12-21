@@ -32,7 +32,7 @@ self-host-friendly deployment.
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. BullMQ repeatable jobs proved unreliable in development and were removed. |
-| Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
+| Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
@@ -123,7 +123,20 @@ self-host-friendly deployment.
   If a body is present and no content type is set, JSON bodies are sent as
   `application/json`, otherwise `text/plain; charset=utf-8`. GET/HEAD bodies
   are rejected. Keyword assertions run after the status assertion and require
-  a text-like body.
+  a text-like body. **Structured response assertions** live in the nullable
+  `http_assertions` jsonb column (≤ 10 assertions, serialized ≤ 8192 chars,
+  per-type limits; shared contract in `packages/db/src/http-assertions.ts`).
+  They run after the keyword assertion, in order, on the final response after
+  redirects: `json_path` (bounded JSONPath subset `$`, `.key`, `[0]`,
+  `['key']`; equals/not_equals/contains/exists/not_exists; string/number/
+  boolean expected values; safe parser, no eval), `header` (case-insensitive
+  name; equals/contains/exists/not_exists), `body_regex` (≤ 512 chars; invalid,
+  backreference, lookaround, nested-quantifier and quantified-alternation
+  patterns rejected; scanned against the first 1 MiB with a 100 ms vm timeout)
+  and `body_size` (minBytes/maxBytes on exact response bytes). The first
+  failure's human-readable reason (e.g. `assertion 2 (json_path $.status):
+  expected value "ok", got "down"`) is stored on the failed check row and
+  shown in dashboard check details. See `docs/http-checks.md`.
 - **Snooze / mute:** each monitor carries `snoozed_until`, `snoozed_at`,
   `snoozed_by` and `snooze_reason`; `POST /v1/monitors/:id/snooze` sets a
   bounded duration (15 minutes – 30 days) with an optional reason and
@@ -553,6 +566,7 @@ staysgreen/
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── API.md                  # REST API guide (quickstart, scopes, curl)
+    ├── http-checks.md          # HTTP check + structured response assertion reference
     ├── openapi.json            # OpenAPI 3.1 source, served at /openapi.json
     ├── self-hosting.md
     ├── performance.md

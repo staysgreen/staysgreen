@@ -1,0 +1,1 @@
+ALTER TABLE "monitors" ADD COLUMN "http_assertions" jsonb;

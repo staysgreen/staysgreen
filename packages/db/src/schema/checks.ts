@@ -14,8 +14,9 @@ export const checks = pgTable(
     // true when the check succeeded but exceeded the monitor's configured
     // responseTimeThresholdMs. Slow checks still count as availability OK.
     slow: boolean("slow").notNull().default(false),
-    // warning/info message for OK checks (e.g. "certificate expires in 12 days").
-    // null for plain checks — the column stays small in practice.
+    // warning/info message for OK checks (e.g. "certificate expires in 12 days")
+    // or the failure reason for failed checks (e.g. "expected 2xx, got 500",
+    // structured assertion failure). null when there is nothing to report.
     message: text("message"),
     checkedAt: timestamp("checked_at", { withTimezone: true })
       .defaultNow()

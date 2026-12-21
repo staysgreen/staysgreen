@@ -1,5 +1,6 @@
-import type { CheckOutcome } from "@staysgreen/db";
+import type { CheckOutcome, HttpAssertion } from "@staysgreen/db";
 import { parseExpectedStatus } from "@staysgreen/db";
+import { evaluateHttpAssertions } from "./http-assertions";
 
 export interface KeywordOptions {
   keyword: string;
@@ -24,6 +25,12 @@ export interface HttpCheckOptions {
    * null/undefined = "2xx" (success 200–299, ≥400 down).
    */
   expectedStatus?: string | null;
+  /**
+   * Structured response assertions (json_path/header/body_regex/body_size),
+   * evaluated after the status assertion on the final response. The first
+   * failing assertion produces the check error reason.
+   */
+  assertions?: readonly HttpAssertion[] | null;
 }
 
 /**
@@ -46,6 +53,12 @@ export interface HttpCheckOptions {
  *   it is text-ish (text/*, JSON, XML, HTML, JavaScript); a binary
  *   content-type (image, octet-stream, ...) makes the check fail with a
  *   descriptive reason instead of a meaningless byte-level match.
+ * - Structured response assertions (optional, run after the keyword assertion):
+ *   json_path / header / body_regex / body_size, evaluated in listed order on
+ *   the FINAL response after redirects. The first failure is returned with a
+ *   human-readable reason (e.g. `assertion 2 (json_path $.status): ...`).
+ *   The response body is read lazily and at most once; header-only assertions
+ *   never read the body. See checks/http-assertions.ts for limits.
  * - Content-Type defaulting: when a body is set and the user did not supply a
  *   `content-type` header (case-insensitive), the body is sent as
  *   `application/json` when it parses as JSON, otherwise as `text/plain`
@@ -98,8 +111,27 @@ export async function runHttpCheck(
         error: `expected ${expected.matcher.spec}, got ${res.status}`,
       };
     }
+    // Lazy shared body reader: keyword and structured assertions can both
+    // inspect the body, and fetch responses can only be consumed once.
+    let bytesPromise: Promise<Uint8Array> | null = null;
+    let textPromise: Promise<string> | null = null;
+    const loadBodyBytes = () =>
+      (bytesPromise ??= res.arrayBuffer().then((buffer) => new Uint8Array(buffer)));
+    const loadBodyText = () =>
+      (textPromise ??= loadBodyBytes().then((bytes) => new TextDecoder().decode(bytes)));
+
     if (options.keyword) {
-      return await evaluateKeyword(res, options.keyword, responseTimeMs);
+      const keywordOutcome = await evaluateKeyword(res, options.keyword, responseTimeMs, loadBodyText);
+      if (!keywordOutcome.ok) return keywordOutcome;
+    }
+    if (options.assertions && options.assertions.length > 0) {
+      const assertionError = await evaluateHttpAssertions(options.assertions, {
+        headers: res.headers,
+        bodyBytes: loadBodyBytes,
+      });
+      if (assertionError) {
+        return { ok: false, responseTimeMs, error: assertionError };
+      }
     }
     return { ok: true, responseTimeMs, error: null };
   } catch (err) {
@@ -132,6 +164,7 @@ async function evaluateKeyword(
   res: Response,
   keyword: KeywordOptions,
   responseTimeMs: number,
+  readBodyText: () => Promise<string>,
 ): Promise<CheckOutcome> {
   const contentType = res.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
   if (contentType && !TEXTUAL_CONTENT_TYPES.test(contentType)) {
@@ -143,27 +176,25 @@ async function evaluateKeyword(
   }
 
   const quoted = keyword.keyword.length > 100 ? `${keyword.keyword.slice(0, 100)}…` : keyword.keyword;
-
-  return res.text().then((body): CheckOutcome => {
-    // Case-sensitive containment, see the function-level comment.
-    const found = body.includes(keyword.keyword);
-    if (keyword.invert) {
-      if (found) {
-        return {
-          ok: false,
-          responseTimeMs,
-          error: `keyword "${quoted}" found in response body but invert match is enabled`,
-        };
-      }
-      return { ok: true, responseTimeMs, error: null };
-    }
-    if (!found) {
+  const body = await readBodyText();
+  // Case-sensitive containment, see the function-level comment.
+  const found = body.includes(keyword.keyword);
+  if (keyword.invert) {
+    if (found) {
       return {
         ok: false,
         responseTimeMs,
-        error: `keyword "${quoted}" not found in response body`,
+        error: `keyword "${quoted}" found in response body but invert match is enabled`,
       };
     }
     return { ok: true, responseTimeMs, error: null };
-  });
+  }
+  if (!found) {
+    return {
+      ok: false,
+      responseTimeMs,
+      error: `keyword "${quoted}" not found in response body`,
+    };
+  }
+  return { ok: true, responseTimeMs, error: null };
 }

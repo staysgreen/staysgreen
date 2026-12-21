@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createMaintenanceWindowSchema,
   createMonitorSchema,
+  httpAssertionsSchema,
   createNotificationChannelSchema,
   loginSchema,
   registerSchema,
@@ -279,6 +280,175 @@ describe("createMonitorSchema — push (heartbeat) monitors", () => {
   });
 });
 
+describe("httpAssertionsSchema", () => {
+  it("accepts each assertion type and applies defaults", () => {
+    const parsed = httpAssertionsSchema.parse([
+      { type: "json_path", path: "$.data.items[0].status", operator: "equals", value: "ok" },
+      { type: "json_path", path: "$.count", operator: "not_equals", value: 0 },
+      { type: "json_path", path: "$.flag", operator: "contains", value: true },
+      { type: "json_path", path: "$.name", operator: "exists" },
+      { type: "json_path", path: "$.missing", operator: "not_exists" },
+      { type: "header", name: "Content-Type", operator: "contains", value: "json" },
+      { type: "header", name: "x-version", operator: "equals", value: "2" },
+      { type: "header", name: "Server", operator: "exists" },
+      { type: "header", name: "X-Debug", operator: "not_exists" },
+      { type: "body_regex", pattern: "ok\\d+", ignoreCase: true },
+    ]);
+    expect(parsed).toHaveLength(10);
+    expect(parsed[0]).toEqual({
+      type: "json_path",
+      path: "$.data.items[0].status",
+      operator: "equals",
+      value: "ok",
+    });
+    expect(parsed[9]).toEqual({ type: "body_regex", pattern: "ok\\d+", ignoreCase: true });
+
+    const defaultRegex = httpAssertionsSchema.parse([{ type: "body_regex", pattern: "ok" }]);
+    expect(defaultRegex[0]).toEqual({ type: "body_regex", pattern: "ok", ignoreCase: false });
+
+    const size = httpAssertionsSchema.parse([
+      { type: "body_size", minBytes: 10, maxBytes: 100 },
+      { type: "body_size", minBytes: 0 },
+      { type: "body_size", maxBytes: 100_000 },
+    ]);
+    expect(size).toEqual([
+      { type: "body_size", minBytes: 10, maxBytes: 100 },
+      { type: "body_size", minBytes: 0 },
+      { type: "body_size", maxBytes: 100_000 },
+    ]);
+  });
+
+  it("rejects more than 10 assertions", () => {
+    const many = Array.from({ length: 11 }, () => ({ type: "header", name: "X-Ok", operator: "exists" }));
+    const result = httpAssertionsSchema.safeParse(many);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(JSON.stringify(result.error.issues)).toContain("too many assertions (max 10)");
+    }
+  });
+
+  it("rejects an overly large serialized assertions payload", () => {
+    const key = "a".repeat(250);
+    const value = "x".repeat(512);
+    const ten = Array.from({ length: 10 }, () => ({
+      type: "json_path",
+      path: `$.${key}`,
+      operator: "equals",
+      value,
+    }));
+    const result = httpAssertionsSchema.safeParse(ten);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(JSON.stringify(result.error.issues)).toContain("too large");
+    }
+  });
+
+  it("rejects unknown assertion types and missing fields", () => {
+    expect(httpAssertionsSchema.safeParse([{ type: "nope" }]).success).toBe(false);
+    expect(httpAssertionsSchema.safeParse([{ type: "header", operator: "exists" }]).success).toBe(false);
+    expect(httpAssertionsSchema.safeParse([{ type: "body_regex" }]).success).toBe(false);
+    expect(httpAssertionsSchema.safeParse([{ type: "body_size" }]).success).toBe(false);
+  });
+
+  it("validates json_path paths and value rules", () => {
+    const badPaths = ["", "a.b", "$.", "$..a", "$[", "$['a]", "$.a b", `$.${"a".repeat(260)}`, `$${".a".repeat(17)}`];
+    for (const path of badPaths) {
+      const result = httpAssertionsSchema.safeParse([
+        { type: "json_path", path, operator: "exists" },
+      ]);
+      expect(result.success, path).toBe(false);
+    }
+    expect(
+      httpAssertionsSchema.safeParse([
+        { type: "json_path", path: "['a']", operator: "exists" },
+      ]).success,
+    ).toBe(false);
+    const missingValue = httpAssertionsSchema.safeParse([
+      { type: "json_path", path: "$.a", operator: "equals" },
+    ]);
+    expect(missingValue.success).toBe(false);
+    if (!missingValue.success) {
+      expect(missingValue.error.issues.map((i) => i.message).join(" ")).toContain(
+        'value is required for the "equals" operator',
+      );
+    }
+    const extraValue = httpAssertionsSchema.safeParse([
+      { type: "json_path", path: "$.a", operator: "exists", value: "x" },
+    ]);
+    expect(extraValue.success).toBe(false);
+    if (!extraValue.success) {
+      expect(extraValue.error.issues.map((i) => i.message).join(" ")).toContain(
+        'value is not allowed for the "exists" operator',
+      );
+    }
+    expect(
+      httpAssertionsSchema.safeParse([
+        { type: "json_path", path: "$.a", operator: "equals", value: "x".repeat(513) },
+      ]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([
+        { type: "json_path", path: "$.a", operator: "equals", value: Number.POSITIVE_INFINITY },
+      ]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([
+        { type: "json_path", path: "$.a", operator: "contains", value: 3 },
+      ]).success,
+    ).toBe(true);
+  });
+
+  it("validates header names, values and operators", () => {
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "bad header", operator: "exists" }]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "x".repeat(65), operator: "exists" }]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "X", operator: "equals" }]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "X", operator: "contains" }]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "X", operator: "not_exists", value: "v" }]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([
+        { type: "header", name: "X", operator: "equals", value: "v".repeat(513) },
+      ]).success,
+    ).toBe(false);
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "header", name: "X", operator: "equals", value: "" }]).success,
+    ).toBe(true);
+  });
+
+  it("validates regex syntax/safety and length", () => {
+    for (const pattern of ["(", "[a-", "a".repeat(513), "(a+)+", "(a|b)+", "(a)\\1", "(?=a)b", "a{1001}"]) {
+      const result = httpAssertionsSchema.safeParse([{ type: "body_regex", pattern }]);
+      expect(result.success, pattern).toBe(false);
+    }
+    expect(
+      httpAssertionsSchema.safeParse([{ type: "body_regex", pattern: "^ok\\s+\\d+$", ignoreCase: true }]).success,
+    ).toBe(true);
+  });
+
+  it("validates body_size bounds", () => {
+    for (const assertion of [
+      { type: "body_size", minBytes: -1 },
+      { type: "body_size", maxBytes: -1 },
+      { type: "body_size", minBytes: 1.5 },
+      { type: "body_size", maxBytes: "10" },
+      { type: "body_size", minBytes: 0, maxBytes: 1_000_000_001 },
+      { type: "body_size", minBytes: 100, maxBytes: 10 },
+    ]) {
+      expect(httpAssertionsSchema.safeParse([assertion]).success, JSON.stringify(assertion)).toBe(false);
+    }
+    expect(httpAssertionsSchema.safeParse([{ type: "body_size", minBytes: 0, maxBytes: 0 }]).success).toBe(true);
+  });
+});
+
 describe("updateMonitorSchema", () => {
   it("rejects empty patches", () => {
     expect(updateMonitorSchema.safeParse({}).success).toBe(false);
@@ -446,6 +616,49 @@ describe("createMonitorSchema — advanced http options", () => {
   it("bounds the body length", () => {
     expect(createMonitorSchema.safeParse({ ...base, httpMethod: "POST", httpBody: "x".repeat(8193) }).success).toBe(false);
     expect(createMonitorSchema.safeParse({ ...base, httpMethod: "POST", httpBody: "x".repeat(8192) }).success).toBe(true);
+  });
+
+  it("defaults httpAssertions to null and accepts structured assertions", () => {
+    expect(createMonitorSchema.parse(base).httpAssertions).toBeNull();
+    const parsed = createMonitorSchema.parse({
+      ...base,
+      httpAssertions: [
+        { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+        { type: "body_regex", pattern: "\\bok\\b" },
+      ],
+    });
+    expect(parsed.httpAssertions).toEqual([
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "body_regex", pattern: "\\bok\\b", ignoreCase: false },
+    ]);
+  });
+
+  it("rejects assertions on non-http monitors", () => {
+    const result = createMonitorSchema.safeParse({
+      name: "x",
+      type: "tcp",
+      target: "db.internal",
+      port: 5432,
+      httpAssertions: [{ type: "header", name: "X", operator: "exists" }],
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(JSON.stringify(result.error.issues)).toContain("http fields are only valid for http monitors");
+    }
+  });
+
+  it("validates assertions on update and allows clearing with null", () => {
+    expect(updateMonitorSchema.safeParse({ httpAssertions: null }).success).toBe(true);
+    expect(
+      updateMonitorSchema.safeParse({
+        httpAssertions: [{ type: "body_size", minBytes: 1, maxBytes: 2 }],
+      }).success,
+    ).toBe(true);
+    expect(
+      updateMonitorSchema.safeParse({
+        httpAssertions: [{ type: "json_path", path: "bad", operator: "exists" }],
+      }).success,
+    ).toBe(false);
   });
 });
 
