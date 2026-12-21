@@ -116,7 +116,7 @@ async function StatusPagesContent() {
                 <TableHead>URL</TableHead>
                 <TableHead className="hidden w-[90px] sm:table-cell">Monitors</TableHead>
                 <TableHead className="hidden w-[110px] sm:table-cell">Created</TableHead>
-                <TableHead className="w-[200px] pr-4 text-right">
+                <TableHead className="w-[380px] pr-4 text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>

@@ -115,7 +115,7 @@ describe("createSubscriberNotifier", () => {
     await notify(MONITOR, "opened", null);
     expect(mailer.send).toHaveBeenCalledTimes(2);
     expect(logger.warn).toHaveBeenCalledWith(
-      { to: "a@example.com", slug: "api", monitorId: MONITOR.id },
+      { to: "a@example.com", slug: "api", monitorId: MONITOR.id, error: "delivery_failed" },
       "subscriber incident e-mail could not be sent",
     );
   });
@@ -124,5 +124,59 @@ describe("createSubscriberNotifier", () => {
     const { lookup, notify } = notifier();
     await notify(MONITOR, "opened", null);
     expect(lookup).toHaveBeenCalledWith(MONITOR.id);
+  });
+
+  it("skips suppressed targets without calling the mailer", async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const lookup = vi.fn().mockResolvedValue(
+      TARGETS.map((t) => ({ ...t, workspaceId: "77777777-7777-7777-7777-777777777777" })),
+    );
+    const isSuppressed = vi
+      .fn()
+      .mockImplementation((_ws: string, email: string) => Promise.resolve(email === "a@example.com"));
+    const addSuppression = vi.fn();
+    const { notify } = notifier({
+      mailer: { send, sendDetailed: send } as unknown as Mailer,
+      lookup,
+      isSuppressed,
+      addSuppression,
+    });
+    await notify(MONITOR, "opened", null);
+    expect(isSuppressed).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toBe("b@example.com");
+  });
+
+  it("sends List-Unsubscribe headers and auto-suppresses after a hard bounce", async () => {
+    const sendDetailed = vi
+      .fn()
+      .mockResolvedValue({ ok: false, error: "hard_bounce", hardBounce: true });
+    const lookup = vi.fn().mockResolvedValue([
+      { ...TARGETS[0]!, workspaceId: "77777777-7777-7777-7777-777777777777" },
+    ]);
+    const addSuppression = vi.fn().mockResolvedValue(undefined);
+    const { notify } = notifier({
+      mailer: { send: vi.fn(), sendDetailed } as unknown as Mailer,
+      lookup,
+      isSuppressed: vi.fn().mockResolvedValue(false),
+      addSuppression,
+    });
+    await notify(MONITOR, "opened", "err");
+    expect(sendDetailed).toHaveBeenCalledWith(
+      "a@example.com",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "List-Unsubscribe": expect.stringContaining(
+            "https://status.example.com/unsubscribe/11111111-1111-1111-1111-111111111111",
+          ),
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }),
+      }),
+    );
+    expect(addSuppression).toHaveBeenCalledWith(
+      "77777777-7777-7777-7777-777777777777",
+      "a@example.com",
+      "hard_bounce",
+    );
   });
 });

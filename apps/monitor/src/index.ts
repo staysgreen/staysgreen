@@ -1,7 +1,7 @@
 /**
  * Bootstrap: connect DB → run scheduler loop.
  */
-import { createDb, parseDbPoolMax } from "@staysgreen/db";
+import { addEmailSuppression, createDb, parseDbPoolMax } from "@staysgreen/db";
 import { createMailer, loadMailerConfig } from "@staysgreen/mailer";
 import pino from "pino";
 import { createEmailSender, loadEmailConfig } from "./notify-email";
@@ -42,7 +42,15 @@ async function main(): Promise<void> {
     Number.isFinite(deliveryRetentionRaw) && deliveryRetentionRaw >= 0 ? deliveryRetentionRaw : 30;
 
   const emailConfig = loadEmailConfig(process.env);
-  const emailNotifier = emailConfig ? createEmailSender(emailConfig) : null;
+  const emailNotifier = emailConfig
+    ? createEmailSender(emailConfig, {
+        onHardBounce: async (workspaceId, to) => {
+          if (!workspaceId) return;
+          await addEmailSuppression(db, { workspaceId, email: to, reason: "hard_bounce", createdBy: null });
+          logger.warn({ workspaceId, to }, "recipient auto-suppressed after SMTP hard bounce");
+        },
+      })
+    : null;
   if (emailConfig) logger.info({ host: emailConfig.host }, "e-mail notifications enabled");
 
   const telegramToken = loadTelegramToken(process.env);

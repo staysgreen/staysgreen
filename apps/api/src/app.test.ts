@@ -4771,7 +4771,12 @@ describe("workspaces & invites", () => {
     });
     expect(res.status).toBe(201);
     expect(((await res.json()) as { emailed: boolean }).emailed).toBe(true);
-    expect(mailer.send).toHaveBeenCalledWith("new@example.com", expect.stringContaining("invited"), expect.anything());
+    expect(mailer.send).toHaveBeenCalledWith(
+      "new@example.com",
+      expect.stringContaining("invited"),
+      expect.anything(),
+      expect.stringContaining("StaysGreen"),
+    );
   });
 
   it("409s inviting an existing member", async () => {

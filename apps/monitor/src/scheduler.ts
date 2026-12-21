@@ -10,6 +10,7 @@ import {
   claimLatePushMonitors,
   getNotificationChannelConfig,
   insertNotificationDelivery,
+  isEmailSuppressed,
   isMonitorInMaintenance,
   listMonitorNotificationChannels,
   pruneOldAuditLogs,
@@ -234,6 +235,8 @@ export function startScheduler(opts: SchedulerOptions): { stop(): void } {
         telegramNotifier,
         subscriberNotifier,
         deliveryRecorder,
+        isEmailSuppressed: (workspaceId: string, email: string) =>
+          isEmailSuppressed(opts.db, workspaceId, email),
         logger,
       };
       await Promise.all([

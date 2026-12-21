@@ -106,14 +106,17 @@ async function runWithResult(
 async function sendEmail(
   mailer: Mailer | null,
   channel: NotificationChannel,
-  message: { subject: string; text: string },
+  message: { subject: string; text: string; html?: string },
 ): Promise<ChannelSendResult> {
   const to = channel.emailTo;
   if (!to) return failed("missing_config");
   if (!mailer) return failed("smtp_not_configured");
   const startedAt = Date.now();
   try {
-    const ok = await mailer.send(to, message.subject, message.text);
+    const ok =
+      message.html !== undefined
+        ? await mailer.send(to, message.subject, message.text, message.html)
+        : await mailer.send(to, message.subject, message.text);
     return {
       ok,
       ...(ok ? {} : { error: "delivery_failed" }),

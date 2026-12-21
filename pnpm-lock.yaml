@@ -408,6 +408,10 @@ importers:
         version: 7.0.2
 
   packages/notifications:
+    dependencies:
+      '@staysgreen/mailer':
+        specifier: workspace:*
+        version: link:../mailer
     devDependencies:
       '@types/node':
         specifier: ^26.6.11

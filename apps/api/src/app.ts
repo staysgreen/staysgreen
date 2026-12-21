@@ -18,6 +18,7 @@ import {
 } from "@staysgreen/db";
 import { getPublicMonitorStatus } from "@staysgreen/db";
 import type { Mailer } from "@staysgreen/mailer";
+import { channelTestEmailMessage, sendEmail } from "@staysgreen/mailer";
 import {
   SIGNATURE_HEADER,
   buildTestDeliveryPayload,
@@ -104,6 +105,8 @@ import {
 } from "./badge";
 import { createWorkspaceRoutes } from "./workspace-routes";
 import { createWorkspaceConfigRoutes } from "./workspace-config-routes";
+import { createSubscriberRoutes } from "./subscriber-routes";
+import { createEmailRoutes, createEmailSuppressionRoutes } from "./email-routes";
 import type { RetentionPolicy } from "./retention-policy";
 import type { McpConfig } from "./mcp/config";
 import type { AppExtensions } from "./mcp/extension";
@@ -231,6 +234,8 @@ export interface AppDeps {
   /** HSTS max-age in seconds on HTTPS responses; 0 disables (default 180 days). */
   hstsMaxAgeSeconds?: number;
   hstsIncludeSubDomains?: boolean;
+  /** Resend-confirmation throttler; injectable in tests (defaults to 3 / 10 min / subscriber). */
+  resendLimiter?: RateLimiter;
   /** Optional deployment policy that can lock workspace retention. */
   retentionPolicy?: RetentionPolicy | null;
   /** Fallback retention for workspaces without an explicit override (days). */
@@ -361,12 +366,8 @@ export function createChannelTestSender(
     const to = channel.emailTo;
     if (!to) return { ok: false, error: "missing_config" };
     if (!mailer) return { ok: false, error: "smtp_not_configured" };
-    const sent = await mailer.send(
-      to,
-      `Test notification — ${channel.name}`,
-      `This is a test notification from monitoring via the "${channel.name}" channel.`,
-    );
-    return sent ? { ok: true } : { ok: false, error: "delivery_failed" };
+    const result = await sendEmail(mailer, to, channelTestEmailMessage(channel.name));
+    return result.ok ? { ok: true } : { ok: false, error: "delivery_failed" };
   };
 }
 
@@ -455,6 +456,14 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       limit: rateLimitConfig.authPerMinute,
       windowSeconds: 60,
       prefix: "rl:auth",
+      store: rateLimitStore,
+    });
+  const resendLimiter =
+    deps.resendLimiter ??
+    createFixedWindowRateLimiter({
+      limit: 3,
+      windowSeconds: 10 * 60,
+      prefix: "rl:resend",
       store: rateLimitStore,
     });
   const loginThrottle =
@@ -1188,6 +1197,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       },
     });
   });
+
+  // ---- e-mail deliverability (test-send + workspace suppression list) ----
+  app.route("/v1/email", createEmailRoutes(repos, mailer));
+  app.route("/v1/email-suppressions", createEmailSuppressionRoutes(repos));
 
   // ---- workspaces & invites ----
 
@@ -2699,6 +2712,16 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   app.route("/v1/status-pages/:id/domains", domainRoutes);
 
+  // ---- status page subscribers (dashboard administration; no tokens exposed) ----
+  app.route(
+    "/v1/status-pages/:id/subscribers",
+    createSubscriberRoutes(repos, {
+      mailer,
+      statuspagePublicUrl: deps.statuspagePublicUrl ?? null,
+      resendLimiter,
+    }),
+  );
+
   // ---- component groups for status pages ----
 
   const groupRoutes = new Hono<AppEnv>();
@@ -3016,6 +3039,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!body.success) return c.json({ error: "invalid_body" }, 400);
     const page = await repos.getStatusPageBySlug(c.req.param("slug") ?? "");
     if (!page) return c.json({ error: "not_found" }, 404);
+    // Suppressed addresses still get the same generic 202 — never reveal state.
+    if (await repos.isEmailSuppressed?.(page.workspaceId, body.data.email)) {
+      return c.json({ ok: true }, 202);
+    }
     const token = crypto.randomUUID();
     await repos.upsertSubscriber({ statusPageId: page.id, email: body.data.email, token });
     const base = deps.statuspagePublicUrl ?? null;
@@ -3029,7 +3056,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         confirmUrl,
         unsubscribeUrl,
       });
-      const sent = await sendSubscriptionConfirmation(deps.mailer ?? null, body.data.email, message);
+      const sent = await sendSubscriptionConfirmation(deps.mailer ?? null, body.data.email, message, async () => {
+        if (!repos.addEmailSuppression) return;
+        await repos.addEmailSuppression({
+          workspaceId: page.workspaceId,
+          email: body.data.email,
+          reason: "hard_bounce",
+          createdBy: null,
+        });
+      });
       if (!sent && deps.mailer) routeLogger.warn({ ip, slug: page.slug }, "subscriber confirmation e-mail failed to send");
     }
     // Generic response: identical whether the e-mail is new, already

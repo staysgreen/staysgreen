@@ -103,6 +103,24 @@ import {
   unsubscribeSubscriberByToken,
   upsertSubscriber,
   type SubscriberConfirmState,
+  countStatusPageSubscribers,
+  countStatusPageSubscribersFiltered,
+  deleteStatusPageSubscriber,
+  getStatusPageSubscriber,
+  listStatusPageSubscribers,
+  listStatusPageSubscribersForExport,
+  unsubscribeStatusPageSubscriber,
+  type StatusPageSubscriberAdminRow,
+  type StatusPageSubscriberStatusFilter,
+  type SubscriberCounts,
+  addEmailSuppression,
+  deleteEmailSuppression,
+  findSuppressedEmails,
+  getEmailSuppression,
+  isEmailSuppressed,
+  listEmailSuppressions,
+  type EmailSuppression,
+  type EmailSuppressionView,
 } from "@staysgreen/db";
 import {
   WORKER_LIVENESS_ALERT_KEY,
@@ -1737,6 +1755,87 @@ export function createRepositories(db: Database["db"]) {
 
     async unsubscribeSubscriberByToken(token: string): Promise<StatusPageSubscriber | null> {
       return unsubscribeSubscriberByToken(db, token);
+    },
+
+    // ---- status page subscriber administration (dashboard) ----
+
+    async listStatusPageSubscribers(
+      statusPageId: string,
+      options: {
+        status?: StatusPageSubscriberStatusFilter;
+        q?: string;
+        limit?: number;
+        offset?: number;
+      } = {},
+    ): Promise<StatusPageSubscriberAdminRow[]> {
+      return listStatusPageSubscribers(db, statusPageId, options);
+    },
+
+    async listStatusPageSubscribersForExport(
+      statusPageId: string,
+      options: { status?: StatusPageSubscriberStatusFilter; q?: string } = {},
+    ): Promise<StatusPageSubscriberAdminRow[]> {
+      return listStatusPageSubscribersForExport(db, statusPageId, options);
+    },
+
+    async countStatusPageSubscribersFiltered(
+      statusPageId: string,
+      options: { status?: StatusPageSubscriberStatusFilter; q?: string } = {},
+    ): Promise<number> {
+      return countStatusPageSubscribersFiltered(db, statusPageId, options);
+    },
+
+    async countStatusPageSubscribers(statusPageId: string): Promise<SubscriberCounts> {
+      return countStatusPageSubscribers(db, statusPageId);
+    },
+
+    async getStatusPageSubscriber(statusPageId: string, id: string): Promise<StatusPageSubscriber | null> {
+      return getStatusPageSubscriber(db, statusPageId, id);
+    },
+
+    async unsubscribeStatusPageSubscriber(
+      statusPageId: string,
+      id: string,
+    ): Promise<StatusPageSubscriberAdminRow | null> {
+      return unsubscribeStatusPageSubscriber(db, statusPageId, id);
+    },
+
+    async deleteStatusPageSubscriber(statusPageId: string, id: string): Promise<boolean> {
+      return deleteStatusPageSubscriber(db, statusPageId, id);
+    },
+
+    // ---- workspace e-mail suppression list ----
+
+    async isEmailSuppressed(workspaceId: string, email: string): Promise<boolean> {
+      return isEmailSuppressed(db, workspaceId, email);
+    },
+
+    async findSuppressedEmails(workspaceId: string, emails: string[]): Promise<string[]> {
+      return [...(await findSuppressedEmails(db, workspaceId, emails))];
+    },
+
+    async listEmailSuppressions(
+      workspaceId: string,
+      options: { q?: string; limit?: number; offset?: number } = {},
+    ): Promise<{ items: EmailSuppressionView[]; total: number }> {
+      return listEmailSuppressions(db, workspaceId, options);
+    },
+
+    async getEmailSuppression(workspaceId: string, id: string): Promise<EmailSuppressionView | null> {
+      return getEmailSuppression(db, workspaceId, id);
+    },
+
+    async addEmailSuppression(values: {
+      workspaceId: string;
+      email: string;
+      reason?: string;
+      createdBy?: string | null;
+    }): Promise<{ suppression: EmailSuppression; created: boolean }> {
+      return addEmailSuppression(db, values);
+    },
+
+    async deleteEmailSuppression(workspaceId: string, id: string): Promise<boolean> {
+      return deleteEmailSuppression(db, workspaceId, id);
     },
 
     // ---- audit logs ----

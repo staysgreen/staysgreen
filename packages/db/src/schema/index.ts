@@ -15,6 +15,7 @@ export * from "./workspaces";
 export * from "./maintenance-windows";
 export * from "./notification-channels";
 export * from "./notification-deliveries";
+export * from "./email-suppressions";
 export * from "./digests";
 export * from "./mcp";
 export * from "./rate-limits";

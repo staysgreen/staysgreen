@@ -623,7 +623,12 @@ describe("processCheck — relational notification channels", () => {
 
     expect(slackNotifier).toHaveBeenCalledTimes(1);
     expect(telegramNotifier).toHaveBeenCalledWith("12345", expect.objectContaining({ name: "example" }), "opened", { responseTimeMs: null, error: "HTTP 500" }, undefined);
-    expect(emailNotifier).toHaveBeenCalledWith("ops@example.com", expect.anything(), "opened", "HTTP 500");
+    expect(emailNotifier).toHaveBeenCalledWith(
+      "ops@example.com",
+      expect.anything(),
+      "opened",
+      "HTTP 500",
+    );
   });
 
   it("dispatches a resolved event to channels on incident close", async () => {
@@ -708,6 +713,41 @@ describe("processCheck — relational notification channels", () => {
     const urls = slackNotifier.mock.calls.map((call) => call[0]);
     expect(urls).toContain("https://hooks.slack.com/services/LEGACY/X");
     expect(urls).toContain("https://hooks.slack.com/services/T/B/X");
+  });
+
+  it("suppresses monitor e-mail alerts for suppressed addresses", async () => {
+    const { db } = makeDb();
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const isEmailSuppressed = vi.fn().mockResolvedValue(true);
+    await processCheck(
+      { db, emailNotifier, isEmailSuppressed },
+      makeMonitor({ status: "up", notifyEmail: "bounced@example.com" }),
+      async () => fail("HTTP 500"),
+    );
+    expect(isEmailSuppressed).toHaveBeenCalledWith(
+      "44444444-4444-4444-4444-444444444444",
+      "bounced@example.com",
+    );
+    expect(emailNotifier).not.toHaveBeenCalled();
+  });
+
+  it("suppresses email channel delivery for suppressed addresses", async () => {
+    const { db } = makeDb();
+    const emailNotifier = vi.fn().mockResolvedValue(true);
+    const isEmailSuppressed = vi.fn().mockResolvedValue(true);
+    const channelLookup = vi
+      .fn()
+      .mockResolvedValue([makeChannel({ type: "email", slackWebhookUrl: null, emailTo: "ops@example.com" })]);
+    await processCheck(
+      { db, emailNotifier, isEmailSuppressed, channelLookup },
+      makeMonitor({ status: "up" }),
+      async () => fail("HTTP 500"),
+    );
+    expect(isEmailSuppressed).toHaveBeenCalledWith(
+      "44444444-4444-4444-4444-444444444444",
+      "ops@example.com",
+    );
+    expect(emailNotifier).not.toHaveBeenCalled();
   });
 
   it("runs without a channel lookup (backwards compatible)", async () => {

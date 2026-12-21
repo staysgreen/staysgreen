@@ -18,7 +18,7 @@ describe("loadEmailConfig", () => {
       secure: false,
       user: "u",
       pass: "p",
-      from: "monitoring <no-reply@smtp.example.com>",
+      from: "StaysGreen <no-reply@smtp.example.com>",
     });
   });
 

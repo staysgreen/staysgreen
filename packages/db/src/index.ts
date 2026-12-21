@@ -28,6 +28,7 @@ export * from "./analytics";
 export * from "./maintenance";
 export * from "./digest";
 export * from "./subscribers";
+export * from "./suppressions";
 export * from "./http-status";
 export * from "./config";
 export * from "./rate-limit";

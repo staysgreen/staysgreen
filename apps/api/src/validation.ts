@@ -1152,6 +1152,12 @@ export const subscribeSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(255),
 });
 
+/** POST /v1/email-suppressions — workspace-scoped suppression entry. */
+export const createEmailSuppressionSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(255),
+  reason: z.string().trim().min(1).max(100).optional(),
+});
+
 function isValidHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);

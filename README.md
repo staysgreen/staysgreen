@@ -67,6 +67,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 - Alert reminders for unacknowledged incidents plus a per-monitor escalation
   channel notified with the first reminder
 - E-mail, Slack, Telegram, Discord, generic webhook, ntfy, Gotify, Microsoft Teams and PagerDuty channels
+- Branded HTML + plain-text e-mails, SMTP test-send, and a workspace suppression list (manual + automatic on hard bounces)
 - Per-channel delivery preference (`all`, `down_only`, `recovery_only`)
 - HMAC-SHA256 signed webhooks (`X-Monitoring-Signature`)
 - Bounded exponential-backoff retries with jitter, 429 `Retry-After` handling and no retry on permanent 4xx
@@ -82,6 +83,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 - Logo and colour branding
 - RSS feeds for incident updates
 - E-mail subscriptions with double opt-in and one-click unsubscribe
+- Dashboard subscriber administration per status page: search/filter/pagination, counts, CSV export, resend confirmation, manual unsubscribe and delete
 - Degraded-state banner, row/group badges and amber slow-check bars
 - Embeddable status badges (operational, degraded, down, maintenance)
 

@@ -22,7 +22,7 @@ import {
   type Monitor,
 } from "@staysgreen/db";
 import { decideWithThreshold, isSlowCheck, type ThresholdDecision } from "./incident";
-import { type EmailSender } from "./notify-email";
+import { type EmailSendOptions, type EmailSender } from "./notify-email";
 import { notifySlack } from "./notify-slack";
 import { notifyDiscord } from "./notify-discord";
 import { notifyNtfy } from "./notify-ntfy";
@@ -89,6 +89,8 @@ export interface ProcessDeps {
   teamsNotifier?: typeof notifyTeams;
   /** PagerDuty Events API v2 notifications; injectable for tests. */
   pagerdutyNotifier?: typeof notifyPagerDuty;
+  /** Workspace suppression lookup; suppressed addresses are skipped before sending. */
+  isEmailSuppressed?: (workspaceId: string, email: string) => Promise<boolean>;
   /** Optional base dashboard URL, added as a link in Slack/Telegram messages. */
   dashboardUrl?: string | null;
   /**
@@ -115,8 +117,11 @@ export interface ProcessDeps {
 }
 
 /** Captures the detailed result of one sender call when recording is enabled. */
-function captureDeliveryReport(enabled: boolean): {
-  options: { onResult?: (report: DeliveryAttemptReport) => void };
+function captureDeliveryReport(
+  enabled: boolean,
+  workspaceId?: string,
+): {
+  options: EmailSendOptions;
   getReport: () => DeliveryAttemptReport | null;
 } {
   let report: DeliveryAttemptReport | null = null;
@@ -126,6 +131,7 @@ function captureDeliveryReport(enabled: boolean): {
           onResult: (next: DeliveryAttemptReport) => {
             report = next;
           },
+          ...(workspaceId ? { workspaceId } : {}),
         }
       : {},
     getReport: () => report,
@@ -450,41 +456,51 @@ export async function processCheck(
     }
 
     if (monitor.notifyEmail && email) {
-      const emailCapture = captureDeliveryReport(recording);
-      const emailStartedAt = Date.now();
-      let sent: boolean;
-      if (kind === "performance") {
-        sent = recording
-          ? await email(monitor.notifyEmail, info, event, incidentMessage, kind, emailCapture.options)
-          : await email(monitor.notifyEmail, info, event, incidentMessage, kind);
-      } else if (recording) {
-        sent = await email(
-          monitor.notifyEmail,
-          info,
-          event,
-          outcome.error ?? null,
-          undefined,
-          emailCapture.options,
+      const suppressed = deps.isEmailSuppressed
+        ? await deps.isEmailSuppressed(monitor.workspaceId, monitor.notifyEmail)
+        : false;
+      if (suppressed) {
+        deps.logger?.debug?.(
+          { monitorId: monitor.id, to: monitor.notifyEmail },
+          "notification e-mail skipped (suppressed)",
         );
       } else {
-        sent = await email(monitor.notifyEmail, info, event, outcome.error ?? null);
-      }
-      await recordDeliveryAttempt({
-        deps,
-        workspaceId: monitor.workspaceId,
-        channelId: null,
-        channelName: "Legacy e-mail",
-        channelType: "email",
-        monitorId: monitor.id,
-        incidentId,
-        eventType,
-        payload,
-        sent,
-        report: emailCapture.getReport(),
-        startedAt: emailStartedAt,
-      });
-      if (!sent) {
-        deps.logger?.warn({ monitorId: monitor.id, to: monitor.notifyEmail }, "notification e-mail could not be sent");
+        const emailCapture = captureDeliveryReport(recording, monitor.workspaceId);
+        const emailStartedAt = Date.now();
+        let sent: boolean;
+        if (kind === "performance") {
+          sent = recording
+            ? await email(monitor.notifyEmail, info, event, incidentMessage, kind, emailCapture.options)
+            : await email(monitor.notifyEmail, info, event, incidentMessage, kind);
+        } else if (recording) {
+          sent = await email(
+            monitor.notifyEmail,
+            info,
+            event,
+            outcome.error ?? null,
+            undefined,
+            emailCapture.options,
+          );
+        } else {
+          sent = await email(monitor.notifyEmail, info, event, outcome.error ?? null);
+        }
+        await recordDeliveryAttempt({
+          deps,
+          workspaceId: monitor.workspaceId,
+          channelId: null,
+          channelName: "Legacy e-mail",
+          channelType: "email",
+          monitorId: monitor.id,
+          incidentId,
+          eventType,
+          payload,
+          sent,
+          report: emailCapture.getReport(),
+          startedAt: emailStartedAt,
+        });
+        if (!sent) {
+          deps.logger?.warn({ monitorId: monitor.id, to: monitor.notifyEmail }, "notification e-mail could not be sent");
+        }
       }
     }
 
@@ -794,7 +810,17 @@ export async function dispatchChannel(
     );
     return false;
   }
-  const capture = captureDeliveryReport(recording);
+  if (deps.isEmailSuppressed) {
+    const suppressed = await deps.isEmailSuppressed(workspaceId, channel.emailTo);
+    if (suppressed) {
+      logger?.debug?.(
+        { monitorId: info.id, channelId: channel.id },
+        "email channel notification skipped (suppressed)",
+      );
+      return false;
+    }
+  }
+  const capture = captureDeliveryReport(recording, workspaceId);
   const startedAt = Date.now();
   let sent: boolean;
   if (reminder) {
@@ -980,36 +1006,46 @@ export async function processReminder(
     );
   }
   if (monitor.notifyEmail && email) {
-    const emailCapture = captureDeliveryReport(recording);
-    const emailStartedAt = Date.now();
-    const sent = await email(
-      monitor.notifyEmail,
-      info,
-      event,
-      due.incidentMessage,
-      outcome.kind,
-      emailCapture.options,
-      reminder,
-    );
-    await recordDeliveryAttempt({
-      deps,
-      workspaceId: monitor.workspaceId,
-      channelId: null,
-      channelName: "Legacy e-mail",
-      channelType: "email",
-      monitorId: monitor.id,
-      incidentId: due.incidentId,
-      eventType,
-      payload,
-      sent,
-      report: emailCapture.getReport(),
-      startedAt: emailStartedAt,
-    });
-    if (!sent) {
-      deps.logger?.warn(
+    const suppressed = deps.isEmailSuppressed
+      ? await deps.isEmailSuppressed(monitor.workspaceId, monitor.notifyEmail)
+      : false;
+    if (suppressed) {
+      deps.logger?.debug?.(
         { monitorId: monitor.id, to: monitor.notifyEmail },
-        "reminder e-mail could not be sent",
+        "reminder e-mail skipped (suppressed)",
       );
+    } else {
+      const emailCapture = captureDeliveryReport(recording, monitor.workspaceId);
+      const emailStartedAt = Date.now();
+      const sent = await email(
+        monitor.notifyEmail,
+        info,
+        event,
+        due.incidentMessage,
+        outcome.kind,
+        emailCapture.options,
+        reminder,
+      );
+      await recordDeliveryAttempt({
+        deps,
+        workspaceId: monitor.workspaceId,
+        channelId: null,
+        channelName: "Legacy e-mail",
+        channelType: "email",
+        monitorId: monitor.id,
+        incidentId: due.incidentId,
+        eventType,
+        payload,
+        sent,
+        report: emailCapture.getReport(),
+        startedAt: emailStartedAt,
+      });
+      if (!sent) {
+        deps.logger?.warn(
+          { monitorId: monitor.id, to: monitor.notifyEmail },
+          "reminder e-mail could not be sent",
+        );
+      }
     }
   }
 

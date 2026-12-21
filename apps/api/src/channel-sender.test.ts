@@ -220,6 +220,7 @@ describe("createChannelSender — test payloads", () => {
       "ops@example.com",
       "Test notification — Ops",
       expect.stringContaining("test notification"),
+      expect.stringContaining("StaysGreen"),
     );
 
     mailer.send.mockResolvedValueOnce(false);
@@ -300,6 +301,7 @@ describe("createChannelSender — incident payloads (manual retry)", () => {
     expect(mailer.send).toHaveBeenCalledWith(
       "ops@example.com",
       "[DOWN] example is down",
+      expect.stringContaining("HTTP 500"),
       expect.stringContaining("HTTP 500"),
     );
   });

@@ -14,16 +14,20 @@
  */
 import pino from "pino";
 import type { Mailer } from "@staysgreen/mailer";
+import { sendEmail } from "@staysgreen/mailer";
 import {
+  addEmailSuppression,
   claimDigest,
   deleteStaleDigestClaims,
   digestPeriodStart,
+  findSuppressedEmails,
   getMonitorUptime7d,
   isDigestDue,
   listDueDigestWorkspaces,
   listWorkspaceIncidentsSince,
   listWorkspaceMemberEmails,
   listWorkspaceMonitors,
+  normalizeEmailAddress,
   releaseDigestClaim,
   setDigestSentAt,
   type Db,
@@ -55,6 +59,10 @@ export interface DigestOps {
   uptime7d(db: Db, monitorId: string): Promise<number | null>;
   incidentsSince(db: Db, workspaceId: string, since: Date): Promise<DigestIncidentRow[]>;
   recipientEmails(db: Db, workspaceId: string): Promise<string[]>;
+  /** Which of the recipients are suppressed in the workspace (normalized). */
+  suppressedEmails?: (db: Db, workspaceId: string, emails: string[]) => Promise<string[]>;
+  /** Auto-suppression hook for clear SMTP hard bounces. */
+  addSuppression?: (db: Db, workspaceId: string, email: string, reason: string) => Promise<void>;
 }
 
 export const realDigestOps: DigestOps = {
@@ -67,6 +75,12 @@ export const realDigestOps: DigestOps = {
   uptime7d: (db, monitorId) => getMonitorUptime7d(db, monitorId),
   incidentsSince: (db, workspaceId, since) => listWorkspaceIncidentsSince(db, workspaceId, since),
   recipientEmails: (db, workspaceId) => listWorkspaceMemberEmails(db, workspaceId),
+  suppressedEmails: async (db, workspaceId, emails) => [
+    ...(await findSuppressedEmails(db, workspaceId, emails)),
+  ],
+  addSuppression: async (db, workspaceId, email, reason) => {
+    await addEmailSuppression(db, { workspaceId, email, reason, createdBy: null });
+  },
 };
 
 export interface DigestDeps {
@@ -141,7 +155,19 @@ async function sendWorkspaceDigest(
     })),
   );
   const incidents = await ops.incidentsSince(deps.db, workspace.id, periodStart);
-  const recipients = await ops.recipientEmails(deps.db, workspace.id);
+  const allRecipients = await ops.recipientEmails(deps.db, workspace.id);
+  const suppressed = new Set(
+    ops.suppressedEmails
+      ? (await ops.suppressedEmails(deps.db, workspace.id, allRecipients)).map(normalizeEmailAddress)
+      : [],
+  );
+  const recipients = allRecipients.filter((email) => !suppressed.has(normalizeEmailAddress(email)));
+  if (suppressed.size > 0) {
+    log.info(
+      { workspaceId: workspace.id, suppressed: allRecipients.length - recipients.length },
+      "digest skipped suppressed recipients",
+    );
+  }
 
   const message = digestEmailMessage({
     workspaceName: workspace.name,
@@ -157,11 +183,24 @@ async function sendWorkspaceDigest(
 
   let failures = 0;
   for (const to of recipients) {
-    // send() never throws; false = SMTP failure (logged, digest still marked)
-    const ok = await deps.mailer!.send(to, message.subject, message.text, message.html);
-    if (!ok) {
+    // sendEmail never throws; !ok = SMTP failure (logged, digest still marked)
+    const result = await sendEmail(deps.mailer!, to, message);
+    if (!result.ok) {
       failures++;
-      log.warn({ to, workspaceId: workspace.id }, "digest e-mail could not be sent");
+      log.warn(
+        { to, workspaceId: workspace.id, error: result.error },
+        "digest e-mail could not be sent",
+      );
+      if (result.hardBounce && ops.addSuppression) {
+        try {
+          await ops.addSuppression(deps.db, workspace.id, normalizeEmailAddress(to), "hard_bounce");
+        } catch (err) {
+          log.warn(
+            { to, workspaceId: workspace.id, err: err instanceof Error ? err.message : String(err) },
+            "digest hard-bounce auto-suppression failed",
+          );
+        }
+      }
     }
   }
   if (failures > 0) {
