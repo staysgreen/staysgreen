@@ -35,8 +35,17 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     insertUser: vi
       .fn()
       .mockImplementation((values: Record<string, unknown>) =>
-        Promise.resolve({ id: USER_ID, email: values.email, name: values.name ?? null, passwordHash: values.passwordHash ?? null, createdAt: new Date() }) as never,
+        Promise.resolve({
+          id: USER_ID,
+          email: values.email,
+          name: values.name ?? null,
+          passwordHash: values.passwordHash ?? null,
+          emailVerifiedAt: values.emailVerifiedAt ?? null,
+          createdAt: new Date(),
+        }) as never,
       ),
+    markEmailVerified: vi.fn().mockResolvedValue(true),
+    createEmailVerificationToken: vi.fn().mockResolvedValue(undefined),
     createWorkspace: vi
       .fn()
       .mockImplementation((values: Record<string, unknown>) =>
@@ -164,12 +173,20 @@ describe("oauth config & urls", () => {
         { email: "octo@example.com", primary: true, verified: true },
       ],
     );
-    expect(await fetchGithubAccount("t")).toEqual({ email: "octo@example.com", name: "Octo Cat" });
+    expect(await fetchGithubAccount("t")).toEqual({
+      email: "octo@example.com",
+      name: "Octo Cat",
+      emailVerified: true,
+    });
   });
 
-  it("fetchGithubAccount falls back to the profile email, null without any", async () => {
+  it("fetchGithubAccount falls back to the profile email (untrusted), null without any", async () => {
     stubGithub({ access_token: "t" }, { name: "Octo", email: "fallback@example.com" }, []);
-    expect(await fetchGithubAccount("t")).toEqual({ email: "fallback@example.com", name: "Octo" });
+    expect(await fetchGithubAccount("t")).toEqual({
+      email: "fallback@example.com",
+      name: "Octo",
+      emailVerified: false,
+    });
 
     stubGithub({ access_token: "t" }, { name: "Octo", email: null }, []);
     expect(await fetchGithubAccount("t")).toBeNull();
@@ -285,10 +302,59 @@ describe("oauth routes", () => {
     expect(userId).toBe(USER_ID);
 
     expect(repos.insertUser).toHaveBeenCalledWith(
-      expect.objectContaining({ email: "octo@example.com", passwordHash: null, name: "Octo Cat" }),
+      expect.objectContaining({
+        email: "octo@example.com",
+        passwordHash: null,
+        name: "Octo Cat",
+        // primary+verified GitHub e-mail is trusted → marked verified
+        emailVerifiedAt: expect.any(Date),
+      }),
     );
     expect(repos.createWorkspace).toHaveBeenCalledWith({ name: "Octo Cat's workspace" });
     expect(repos.addMember).toHaveBeenCalledWith({ workspaceId: WS_ID, userId: USER_ID, role: "owner" });
+    expect(repos.createEmailVerificationToken).not.toHaveBeenCalled();
+  });
+
+  it("callback leaves new users unverified and sends a link when only the untrusted fallback e-mail exists", async () => {
+    stubGithub({ access_token: "t" }, { name: "Octo", email: "fallback@example.com" }, []);
+    const repos = fakeRepos();
+    const mailer = { send: vi.fn().mockResolvedValue(true) };
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, mailer, oauth: enabledConfig });
+    const state = createState(JWT_SECRET);
+    const res = await app.request(`/v1/auth/oauth/github/callback?code=c&state=${state}`, {
+      headers: { cookie: `${OAUTH_STATE_COOKIE}=${state}` },
+    });
+    expect(res.status).toBe(302);
+    expect(repos.insertUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: "fallback@example.com",
+        emailVerifiedAt: null,
+      }),
+    );
+    expect(repos.createEmailVerificationToken).toHaveBeenCalledTimes(1);
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+    const text = String(mailer.send.mock.calls[0]![2]);
+    expect(text).toContain(`${DASHBOARD}/verify-email?token=`);
+  });
+
+  it("callback marks an existing unverified account verified when GitHub supplies a trusted e-mail", async () => {
+    stubGithub({ access_token: "t" }, { name: "Octo Cat", email: "existing@example.com" });
+    const repos = fakeRepos({
+      getUserByEmail: vi.fn().mockResolvedValue({
+        id: USER_ID,
+        email: "existing@example.com",
+        passwordHash: "scrypt$old",
+        emailVerifiedAt: null,
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, oauth: enabledConfig });
+    const state = createState(JWT_SECRET);
+    const res = await app.request(`/v1/auth/oauth/github/callback?code=c&state=${state}`, {
+      headers: { cookie: `${OAUTH_STATE_COOKIE}=${state}` },
+    });
+    expect(res.status).toBe(302);
+    expect(repos.markEmailVerified).toHaveBeenCalledWith(USER_ID);
+    expect(repos.insertUser).not.toHaveBeenCalled();
   });
 
   it("callback logs into an existing account without touching its password", async () => {

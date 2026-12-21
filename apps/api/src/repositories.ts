@@ -32,6 +32,8 @@ import {
   type NewMcpClient,
   type NewMcpToken,
   type NewMcpToolCall,
+  emailVerificationTokens,
+  passwordResetTokens,
   userEvents,
   userSessions,
   users,
@@ -46,6 +48,8 @@ import {
   type StatusPageDomain,
   type StatusPageSubscriber,
   type StatusPageGroup,
+  type EmailVerificationToken,
+  type PasswordResetToken,
   type User,
   type UserEvent,
   type UserSession,
@@ -118,7 +122,12 @@ export function createRepositories(db: Database["db"]) {
       return rows[0] ?? null;
     },
 
-    async insertUser(values: { email: string; passwordHash: string | null; name?: string | null }): Promise<User> {
+    async insertUser(values: {
+      email: string;
+      passwordHash: string | null;
+      name?: string | null;
+      emailVerifiedAt?: Date | null;
+    }): Promise<User> {
       const rows = await db.insert(users).values(values).returning();
       return rows[0]!;
     },
@@ -131,6 +140,92 @@ export function createRepositories(db: Database["db"]) {
     async updateUserPassword(id: string, passwordHash: string): Promise<boolean> {
       const rows = await db.update(users).set({ passwordHash }).where(eq(users.id, id)).returning();
       return rows.length > 0;
+    },
+
+    /** Stamps email_verified_at once; idempotent (already verified stays unchanged). */
+    async markEmailVerified(id: string): Promise<boolean> {
+      const rows = await db
+        .update(users)
+        .set({ emailVerifiedAt: new Date() })
+        .where(and(eq(users.id, id), isNull(users.emailVerifiedAt)))
+        .returning({ id: users.id });
+      return rows.length > 0;
+    },
+
+    // ---- account security tokens (password reset / e-mail verification) ----
+
+    /**
+     * Issues a password-reset token, replacing any previous token for the
+     * user and pruning expired rows opportunistically.
+     */
+    async createPasswordResetToken(values: {
+      userId: string;
+      tokenHash: string;
+      expiresAt: Date;
+    }): Promise<void> {
+      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, values.userId));
+      await db.delete(passwordResetTokens).where(lt(passwordResetTokens.expiresAt, new Date()));
+      await db.insert(passwordResetTokens).values(values);
+    },
+
+    async getPasswordResetTokenByHash(tokenHash: string): Promise<PasswordResetToken | null> {
+      const rows = await db
+        .select()
+        .from(passwordResetTokens)
+        .where(eq(passwordResetTokens.tokenHash, tokenHash))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /** Atomically marks a reset token used; false when already used or missing. */
+    async consumePasswordResetToken(id: string): Promise<boolean> {
+      const rows = await db
+        .update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(and(eq(passwordResetTokens.id, id), isNull(passwordResetTokens.usedAt)))
+        .returning({ id: passwordResetTokens.id });
+      return rows.length > 0;
+    },
+
+    async deletePasswordResetTokensForUser(userId: string): Promise<void> {
+      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
+    },
+
+    /**
+     * Issues an e-mail-verification token, replacing any previous token for
+     * the user and pruning expired rows opportunistically.
+     */
+    async createEmailVerificationToken(values: {
+      userId: string;
+      tokenHash: string;
+      expiresAt: Date;
+    }): Promise<void> {
+      await db.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, values.userId));
+      await db.delete(emailVerificationTokens).where(lt(emailVerificationTokens.expiresAt, new Date()));
+      await db.insert(emailVerificationTokens).values(values);
+    },
+
+    async getEmailVerificationTokenByHash(tokenHash: string): Promise<EmailVerificationToken | null> {
+      const rows = await db
+        .select()
+        .from(emailVerificationTokens)
+        .where(eq(emailVerificationTokens.tokenHash, tokenHash))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /** Atomically marks a verification token used; false when already used or missing. */
+    async consumeEmailVerificationToken(id: string): Promise<boolean> {
+      const rows = await db
+        .update(emailVerificationTokens)
+        .set({ usedAt: new Date() })
+        .where(and(eq(emailVerificationTokens.id, id), isNull(emailVerificationTokens.usedAt)))
+        .returning({ id: emailVerificationTokens.id });
+      return rows.length > 0;
+    },
+
+    async deleteEmailVerificationTokensForUser(userId: string): Promise<void> {
+      await db.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, userId));
     },
 
     // ---- login sessions ----
@@ -186,6 +281,16 @@ export function createRepositories(db: Database["db"]) {
           ),
         )
         .returning();
+      return rows.length;
+    },
+
+    /** Revokes every active session for the user (password reset). */
+    async revokeAllSessions(userId: string): Promise<number> {
+      const rows = await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)))
+        .returning({ id: userSessions.id });
       return rows.length;
     },
 

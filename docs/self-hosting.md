@@ -171,8 +171,10 @@ Only DNS-verified domains are served. The API resolves custom hosts via
 ## 5. E-mail (recommended)
 
 Without SMTP, everything still works except outbound e-mail: invites, weekly
-digests, incident notifications and status-page subscription e-mails are
-skipped (with a warning in the worker log).
+digests, incident notifications, password-reset links, e-mail verification
+links and status-page subscription e-mails are skipped (with a warning in the
+logs). Password-reset requests still answer with the same generic response and
+the dashboard explains that e-mail delivery is not configured.
 
 ```dotenv
 SMTP_HOST=smtp.example.com
@@ -181,11 +183,33 @@ SMTP_SECURE=false
 SMTP_USER=apikey
 SMTP_PASS=secret
 SMTP_FROM="StaysGreen <no-reply@example.com>"
+DASHBOARD_URL=https://app.example.com
 STATUSPAGE_PUBLIC_URL=https://status.example.com
 ```
 
+`DASHBOARD_URL` is the public base URL of the dashboard and is used for
+password-reset and e-mail-verification links (as well as the post-OAuth
+redirect); set it to your public dashboard URL so links are clickable.
 `STATUSPAGE_PUBLIC_URL` is required for clickable confirm/unsubscribe links in
 subscriber e-mails. Restart the API and worker after changing SMTP settings.
+
+### Password reset and e-mail verification
+
+- **Password reset:** the dashboard login page links to **Forgot password?**
+  (`/forgot-password`). Requesting a reset always returns the same generic
+  response, whether or not the address exists. Reset links point at
+  `/reset-password?token=…`, are valid for 60 minutes, single-use and stored
+  only as SHA-256 hashes. Confirming a new password revokes every existing
+  session for the account and records an `account.password_reset` audit event
+  in the user's workspaces.
+- **E-mail verification:** new password registrations and untrusted OAuth
+  signups start unverified and receive a 24-hour single-use link when SMTP is
+  configured; signed-in users can resend it from `/verify-email`. Verification
+  is informational and **never blocks login or features**. While unverified the
+  dashboard shows a non-blocking banner and an account-page badge. The
+  migration marks existing accounts as verified, and OAuth signups are marked
+  verified when GitHub supplies a primary verified e-mail address (the
+  public-profile e-mail fallback stays unverified).
 
 ## 6. GitHub OAuth (optional)
 
@@ -206,7 +230,10 @@ DASHBOARD_URL=https://app.example.com
 
 The API must be reachable at `OAUTH_REDIRECT_BASE` from the browser for the
 callback to work. Existing accounts are matched by e-mail; passwords are not
-changed.
+changed. New OAuth accounts are marked e-mail-verified when GitHub returns a
+primary *verified* address; if only the unverified profile e-mail fallback is
+available, the account stays unverified and receives a verification link when
+SMTP is configured.
 
 ## 7. Telegram and R2 (optional)
 
@@ -577,6 +604,8 @@ previous version) if `up -d` fails.
 | Dashboard shows API errors | `docker compose -f docker-compose.prod.yml logs api`; `curl -fsS http://localhost:3000/health` and `/ready` |
 | Status page links are relative | Set `STATUSPAGE_PUBLIC_URL` |
 | Subscriber e-mails not sent | `SMTP_HOST`, `STATUSPAGE_PUBLIC_URL`, worker logs |
+| Password reset / verification e-mails not sent | `SMTP_HOST`, `DASHBOARD_URL`, API logs |
+| Reset / verification link points to `localhost` | Set `DASHBOARD_URL` to the public dashboard URL and restart the API |
 | Custom domain 404 | TXT record verified; proxy forwards the Host to port 3002 |
 | Worker does not check | API healthy first; `docker compose -f docker-compose.prod.yml logs monitor`; monitor not paused |
 | `JWT_SECRET is required` | Set it in `.env` and restart |

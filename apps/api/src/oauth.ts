@@ -20,6 +20,12 @@
  * logged into directly — no silent password change, the stored passwordHash is
  * left untouched. New GitHub users get passwordHash = null and the same
  * self-healing personal workspace as password registrations.
+ *
+ * E-mail trust: the primary *verified* address from GitHub's `/user/emails`
+ * endpoint is trusted (`emailVerified: true`) and new OAuth signups are marked
+ * verified without a confirmation round-trip. The profile `email` fallback is
+ * not proven verified (`emailVerified: false`), so those signups stay
+ * unverified and receive a verification e-mail when SMTP is configured.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
@@ -93,6 +99,8 @@ export function buildAuthorizeUrl(cfg: OAuthConfig, state: string): string {
 export interface GithubAccount {
   email: string;
   name: string | null;
+  /** True when the address came from GitHub's primary+verified list. */
+  emailVerified: boolean;
 }
 
 /**
@@ -145,9 +153,13 @@ export async function fetchGithubAccount(accessToken: string): Promise<GithubAcc
       const primary = Array.isArray(emails)
         ? emails.find((e) => e.primary === true && e.verified === true && typeof e.email === "string")
         : undefined;
-      if (primary && typeof primary.email === "string") return { email: primary.email, name };
+      if (primary && typeof primary.email === "string") {
+        return { email: primary.email, name, emailVerified: true };
+      }
     }
-    if (typeof user.email === "string" && user.email) return { email: user.email, name };
+    if (typeof user.email === "string" && user.email) {
+      return { email: user.email, name, emailVerified: false };
+    }
     return null;
   } catch {
     return null;

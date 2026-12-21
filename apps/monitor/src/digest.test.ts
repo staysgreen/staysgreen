@@ -269,6 +269,9 @@ describe("digest tick (fake ops + fake mailer)", () => {
 
   it("startDigestScheduler scans immediately and on the interval, then stops", async () => {
     vi.useFakeTimers();
+    // Pin the clock to a Monday after DIGEST_HOUR_UTC: the runner skips scans
+    // before the send hour, so leaving the wall clock unpinned made this test
+    // fail whenever CI ran between 00:00 and 09:00 UTC.
     vi.setSystemTime(MONDAY_905);
     try {
       const listDue = vi.fn().mockResolvedValue([]);

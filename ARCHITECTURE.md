@@ -26,17 +26,49 @@ self-host-friendly deployment.
 | Backend | **Hono on Node.js** | Web-standard `Request`/`Response`; no Express. Routes are unit-tested with `app.request()`. |
 | Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
 | UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
-| Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. |
+| Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change/reset and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. Password reset and e-mail verification use hashed, single-use, time-limited tokens; verification is non-blocking (see Account security below). |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
 | Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
-| E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests and status-page subscriptions still work in-app/API-only. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
+| E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
 | Runtime | **Node.js ≥ 26 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
 | Logging | **pino** | Structured logs only; no `console.log`. |
 | Tests | **Vitest + Playwright** | Coverage thresholds enforced in CI. Playwright covers dashboard/status-page flows against a live stack. |
+
+### Account security (password reset & e-mail verification)
+
+- **Password reset:** `POST /v1/auth/forgot-password` always answers `202 {ok:true}`
+  after input validation, whether the e-mail exists, SMTP is configured or
+  delivery succeeds (no account enumeration, self-host safe). Tokens are
+  256-bit random values stored only as SHA-256 hashes in
+  `password_reset_tokens`, single-use, valid for 60 minutes; each request
+  replaces the user's previous token and prunes expired rows.
+  `POST /v1/auth/reset-password` validates the token and password rules
+  (min 8 chars), atomically consumes the token, updates `password_hash`,
+  revokes every active `user_sessions` row for the user, invalidates all of
+  the user's reset tokens and writes an `account.password_reset` audit entry
+  (fanned out to the user's workspaces). Expired tokens return `410
+  token_expired`; unknown/used tokens return `400 invalid_token`.
+- **E-mail verification:** `users.email_verified_at` is informational and
+  never gates login or any feature. New password registrations start
+  unverified and get a 24-hour single-use verification link when SMTP is
+  configured; `POST /v1/auth/resend-verification` (authenticated) replaces
+  and re-sends it; `POST /v1/auth/verify-email` consumes the token (stored
+  hashed in `email_verification_tokens`) and stamps `email_verified_at`.
+  OAuth signups are marked verified when the provider supplies a trusted
+  (primary + verified) e-mail; the profile-email fallback stays unverified.
+  The migration grandfathers existing accounts as verified. While unverified
+  the dashboard shows a non-blocking banner and an account-page badge; the
+  `verify-email` page reports when SMTP is unavailable.
+- **Public feature probe:** `GET /v1/features` is public so unauthenticated
+  auth screens can read `{ telegram, email }` and explain disabled e-mail.
+  Dashboard pages: `/forgot-password`, `/reset-password?token=…`,
+  `/verify-email` (with distinct loading/success/expired/invalid states).
+  `DASHBOARD_URL` (default `http://localhost:3001`) is the base URL used in
+  e-mailed links.
 
 ### Monitoring behavior
 

@@ -1,6 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import type { Mailer } from "@staysgreen/mailer";
 import { hashPassword, verifyPassword } from "./auth";
+import { sendVerificationEmail } from "./account-security";
+import { auditAccountEvent } from "./audit";
 import type { AppEnv } from "./app";
 import type { Repos } from "./repositories";
 
@@ -18,8 +21,20 @@ const changePasswordSchema = z.object({
  * and revocable login sessions. Mounted under /v1/auth after the auth
  * middleware, next to the existing GET /v1/auth/me.
  */
-export function createAccountRoutes(repos: Repos): Hono<AppEnv> {
+export interface AccountRouteOptions {
+  /** Optional SMTP mailer for resend-verification. */
+  mailer?: Mailer | null;
+  /** Public dashboard base URL used for e-mail links. */
+  dashboardUrl?: string;
+}
+
+export function createAccountRoutes(
+  repos: Repos,
+  options: AccountRouteOptions = {},
+): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
+  const mailer = options.mailer ?? null;
+  const dashboardUrl = options.dashboardUrl ?? "http://localhost:3001";
 
   app.patch("/me", async (c) => {
     const body = updateProfileSchema.safeParse(await c.req.json().catch(() => null));
@@ -33,6 +48,7 @@ export function createAccountRoutes(repos: Repos): Hono<AppEnv> {
       email: updated.email,
       name: updated.name,
       hasPassword: Boolean(updated.passwordHash),
+      emailVerified: Boolean(updated.emailVerifiedAt),
     });
   });
 
@@ -58,8 +74,33 @@ export function createAccountRoutes(repos: Repos): Hono<AppEnv> {
 
     await repos.updateUserPassword(user.id, await hashPassword(body.data.newPassword));
     // A password change invalidates every other device; the current one stays.
-    await repos.revokeOtherSessions(user.id, c.get("sessionId") ?? null);
+    const revoked = await repos.revokeOtherSessions(user.id, c.get("sessionId") ?? null);
+    await auditAccountEvent(
+      repos,
+      user.id,
+      user.passwordHash ? "account.password_changed" : "account.password_set",
+      { otherSessionsRevoked: revoked },
+    );
     return c.json({ ok: true });
+  });
+
+  /**
+   * Re-sends the e-mail verification link to the signed-in user. Already
+   * verified accounts are a no-op; with SMTP disabled this still answers 202
+   * (the UI reads /v1/features.email to explain that no message can be sent).
+   * Issuing a new token replaces the previous one.
+   */
+  app.post("/resend-verification", async (c) => {
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    if (user.emailVerifiedAt) return c.json({ ok: true, alreadyVerified: true });
+    if (mailer) {
+      await sendVerificationEmail(repos, mailer, user, dashboardUrl);
+      await auditAccountEvent(repos, user.id, "account.verification_resent", {
+        email: user.email,
+      });
+    }
+    return c.json({ ok: true }, 202);
   });
 
   /** Active sessions for the account, newest activity first. */

@@ -6,6 +6,13 @@ export const users = pgTable("users", {
   name: text("name"),
   // null when the account was created via OAuth only
   passwordHash: text("password_hash"),
+  /**
+   * E-mail verification timestamp. Null = not verified yet (non-blocking:
+   * login and every feature remain available). Existing accounts are
+   * grandfathered as verified by the migration; OAuth signups are marked
+   * verified when the provider supplies a trusted e-mail.
+   */
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),

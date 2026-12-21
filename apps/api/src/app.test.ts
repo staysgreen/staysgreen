@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { hashPassword, signSession } from "./auth";
+import { hashPassword, signSession, verifyPassword } from "./auth";
 import { createApp } from "./app";
+import {
+  EMAIL_VERIFICATION_TTL_MS,
+  PASSWORD_RESET_TTL_MS,
+  hashAccountToken,
+} from "./account-security";
 import type { Database } from "@staysgreen/db";
 import type { Repos } from "./repositories";
 
@@ -56,13 +61,33 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
   return {
     getUserByEmail: vi.fn().mockResolvedValue(null),
     getUserById: vi.fn().mockResolvedValue(null),
-    insertUser: vi.fn().mockResolvedValue({ id: USER_ID, email: "a@b.co", name: "A" }),
+    insertUser: vi
+      .fn()
+      .mockImplementation((values: Record<string, unknown>) =>
+        Promise.resolve({
+          id: USER_ID,
+          email: values.email,
+          name: values.name ?? "A",
+          passwordHash: values.passwordHash ?? null,
+          emailVerifiedAt: values.emailVerifiedAt ?? null,
+          createdAt: new Date(),
+        }) as never,
+      ),
     updateUser: vi
       .fn()
       .mockImplementation((id: string, patch: Record<string, unknown>) =>
-        Promise.resolve({ id, email: "a@b.co", name: patch.name ?? "A", passwordHash: null, createdAt: new Date() }) as never,
+        Promise.resolve({ id, email: "a@b.co", name: patch.name ?? "A", passwordHash: null, emailVerifiedAt: null, createdAt: new Date() }) as never,
       ),
     updateUserPassword: vi.fn().mockResolvedValue(true),
+    markEmailVerified: vi.fn().mockResolvedValue(true),
+    createPasswordResetToken: vi.fn().mockResolvedValue(undefined),
+    getPasswordResetTokenByHash: vi.fn().mockResolvedValue(null),
+    consumePasswordResetToken: vi.fn().mockResolvedValue(true),
+    deletePasswordResetTokensForUser: vi.fn().mockResolvedValue(undefined),
+    createEmailVerificationToken: vi.fn().mockResolvedValue(undefined),
+    getEmailVerificationTokenByHash: vi.fn().mockResolvedValue(null),
+    consumeEmailVerificationToken: vi.fn().mockResolvedValue(true),
+    deleteEmailVerificationTokensForUser: vi.fn().mockResolvedValue(undefined),
     createSession: vi
       .fn()
       .mockImplementation((values: Record<string, unknown>) =>
@@ -78,6 +103,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     listActiveSessions: vi.fn().mockResolvedValue([]),
     revokeSession: vi.fn().mockResolvedValue(true),
     revokeOtherSessions: vi.fn().mockResolvedValue(0),
+    revokeAllSessions: vi.fn().mockResolvedValue(0),
     touchSession: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(true),
     transferOwnership: vi
@@ -546,6 +572,487 @@ describe("account routes", () => {
   });
 });
 
+describe("password reset and e-mail verification", () => {
+  const DASHBOARD = "https://app.example.test";
+  const oauthConfig = {
+    github: null,
+    redirectBase: "https://api.example.test",
+    dashboardUrl: DASHBOARD,
+  };
+  const RESET_TOKEN = "reset-token-0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+  const VERIFY_TOKEN = "verify-token-0123456789abcdef0123456789abcdef0123456789abcdef012345678";
+  const TOKEN_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  const resetRow = (overrides: Record<string, unknown> = {}) => ({
+    id: TOKEN_ID,
+    userId: USER_ID,
+    tokenHash: hashAccountToken(RESET_TOKEN),
+    expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS),
+    usedAt: null,
+    createdAt: new Date(),
+    ...overrides,
+  });
+  const verifyRow = (overrides: Record<string, unknown> = {}) => ({
+    id: TOKEN_ID,
+    userId: USER_ID,
+    tokenHash: hashAccountToken(VERIFY_TOKEN),
+    expiresAt: new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS),
+    usedAt: null,
+    createdAt: new Date(),
+    ...overrides,
+  });
+  const mailer = () => ({ send: vi.fn().mockResolvedValue(true) });
+  const jsonHeaders = { "content-type": "application/json" };
+  const post = (app: ReturnType<typeof createApp>, path: string, body: unknown, headers: Record<string, string> = {}) =>
+    app.request(path, {
+      method: "POST",
+      headers: { ...jsonHeaders, ...headers },
+      body: JSON.stringify(body),
+    });
+  /** Extracts the token query parameter from the link in the first sent e-mail. */
+  function tokenFromMail(send: ReturnType<typeof vi.fn>, page: "reset-password" | "verify-email"): string {
+    const text = String(send.mock.calls[0]?.[2] ?? "");
+    const match = new RegExp(`${page}\\?token=([0-9a-f]+)`).exec(text);
+    expect(match, `expected a ${page} link in the e-mail body`).not.toBeNull();
+    return match![1]!;
+  }
+
+  describe("forgot-password", () => {
+    it("always returns the same generic 202 for unknown e-mail addresses", async () => {
+      const repos = fakeRepos({ getUserByEmail: vi.fn().mockResolvedValue(null) });
+      const mail = mailer();
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, mailer: mail, oauth: oauthConfig });
+      const res = await post(app, "/v1/auth/forgot-password", { email: "nobody@example.com" });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(repos.createPasswordResetToken).not.toHaveBeenCalled();
+      expect(mail.send).not.toHaveBeenCalled();
+    });
+
+    it("issues a hashed 60-minute token and mails a dashboard reset link for existing users", async () => {
+      const repos = fakeRepos({
+        getUserByEmail: vi.fn().mockResolvedValue({ id: USER_ID, email: "ada@example.com" }),
+      });
+      const mail = mailer();
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, mailer: mail, oauth: oauthConfig });
+      const res = await post(app, "/v1/auth/forgot-password", { email: "ada@example.com" });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+
+      expect(repos.createPasswordResetToken).toHaveBeenCalledTimes(1);
+      const values = vi.mocked(repos.createPasswordResetToken).mock.calls[0]![0];
+      expect(values.userId).toBe(USER_ID);
+      expect(values.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+      const expiresIn = values.expiresAt.getTime() - Date.now();
+      expect(expiresIn).toBeGreaterThan(PASSWORD_RESET_TTL_MS - 5000);
+      expect(expiresIn).toBeLessThanOrEqual(PASSWORD_RESET_TTL_MS);
+
+      const sentToken = tokenFromMail(mail.send, "reset-password");
+      expect(values.tokenHash).toBe(hashAccountToken(sentToken));
+      const [to, subject, text, html] = mail.send.mock.calls[0]!;
+      expect(to).toBe("ada@example.com");
+      expect(subject).toContain("Reset");
+      expect(text).toContain(`${DASHBOARD}/reset-password?token=${sentToken}`);
+      expect(html).toContain(`${DASHBOARD}/reset-password?token=${sentToken}`);
+      expect(text).not.toContain(values.tokenHash);
+    });
+
+    it("answers the same generic 202 without touching the database when SMTP is disabled", async () => {
+      const repos = fakeRepos({
+        getUserByEmail: vi.fn().mockResolvedValue({ id: USER_ID, email: "ada@example.com" }),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/forgot-password", { email: "ada@example.com" });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(repos.getUserByEmail).not.toHaveBeenCalled();
+      expect(repos.createPasswordResetToken).not.toHaveBeenCalled();
+    });
+
+    it("stays generic when the mailer or database fails", async () => {
+      const failingMail = { send: vi.fn().mockRejectedValue(new Error("smtp down")) };
+      const repos = fakeRepos({
+        getUserByEmail: vi.fn().mockResolvedValue({ id: USER_ID, email: "ada@example.com" }),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, mailer: failingMail });
+      let res = await post(app, "/v1/auth/forgot-password", { email: "ada@example.com" });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+
+      const dbDownRepos = fakeRepos({ getUserByEmail: vi.fn().mockRejectedValue(new Error("db down")) });
+      const app2 = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: dbDownRepos, mailer: mailer() });
+      res = await post(app2, "/v1/auth/forgot-password", { email: "ada@example.com" });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+    });
+
+    it("rejects malformed e-mail input with 400 (before any lookup)", async () => {
+      const repos = fakeRepos();
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/forgot-password", { email: "not-an-email" });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "invalid_body" });
+      expect(repos.getUserByEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reset-password", () => {
+    it("updates the password hash, revokes every session, invalidates tokens and audits", async () => {
+      const repos = fakeRepos({
+        getPasswordResetTokenByHash: vi.fn().mockResolvedValue(resetRow()),
+        consumePasswordResetToken: vi.fn().mockResolvedValue(true),
+        updateUserPassword: vi.fn().mockResolvedValue(true),
+        revokeAllSessions: vi.fn().mockResolvedValue(3),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+
+      expect(repos.getPasswordResetTokenByHash).toHaveBeenCalledWith(hashAccountToken(RESET_TOKEN));
+      expect(repos.consumePasswordResetToken).toHaveBeenCalledWith(TOKEN_ID);
+      expect(repos.updateUserPassword).toHaveBeenCalledTimes(1);
+      const [userId, passwordHash] = vi.mocked(repos.updateUserPassword).mock.calls[0]!;
+      expect(userId).toBe(USER_ID);
+      expect(passwordHash).toMatch(/^scrypt\$/);
+      expect(await verifyPassword("new-password-123", passwordHash)).toBe(true);
+      expect(repos.revokeAllSessions).toHaveBeenCalledWith(USER_ID);
+      expect(repos.deletePasswordResetTokensForUser).toHaveBeenCalledWith(USER_ID);
+      expect(repos.insertAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: WS_ID,
+          userId: USER_ID,
+          action: "account.password_reset",
+          targetType: "account",
+          targetId: USER_ID,
+          metadata: { sessionsRevoked: 3 },
+        }),
+      );
+    });
+
+    it("rejects an unknown token without touching the account", async () => {
+      const repos = fakeRepos({ getPasswordResetTokenByHash: vi.fn().mockResolvedValue(null) });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+      expect(repos.updateUserPassword).not.toHaveBeenCalled();
+      expect(repos.revokeAllSessions).not.toHaveBeenCalled();
+    });
+
+    it("rejects a token that was already used (single-use)", async () => {
+      const repos = fakeRepos({
+        getPasswordResetTokenByHash: vi.fn().mockResolvedValue(resetRow({ usedAt: new Date() })),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+      expect(repos.consumePasswordResetToken).not.toHaveBeenCalled();
+      expect(repos.updateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("returns 410 token_expired for an expired token", async () => {
+      const repos = fakeRepos({
+        getPasswordResetTokenByHash: vi
+          .fn()
+          .mockResolvedValue(resetRow({ expiresAt: new Date(Date.now() - 1000) })),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(410);
+      expect(await res.json()).toEqual({ error: "token_expired" });
+      expect(repos.consumePasswordResetToken).not.toHaveBeenCalled();
+      expect(repos.updateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("returns invalid_token when a concurrent request consumes the token first", async () => {
+      const repos = fakeRepos({
+        getPasswordResetTokenByHash: vi.fn().mockResolvedValue(resetRow()),
+        consumePasswordResetToken: vi.fn().mockResolvedValue(false),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+      expect(repos.updateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("validates the password rules before consuming the token", async () => {
+      const repos = fakeRepos({ getPasswordResetTokenByHash: vi.fn().mockResolvedValue(resetRow()) });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", { token: RESET_TOKEN, password: "short" });
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: string; details: unknown };
+      expect(body.error).toBe("invalid_body");
+      expect(repos.getPasswordResetTokenByHash).not.toHaveBeenCalled();
+      expect(repos.consumePasswordResetToken).not.toHaveBeenCalled();
+    });
+
+    it("returns invalid_token if the user row disappeared after token consumption", async () => {
+      const repos = fakeRepos({
+        getPasswordResetTokenByHash: vi.fn().mockResolvedValue(resetRow()),
+        updateUserPassword: vi.fn().mockResolvedValue(false),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/reset-password", {
+        token: RESET_TOKEN,
+        password: "new-password-123",
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+      expect(repos.revokeAllSessions).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("e-mail verification", () => {
+    it("consumes the token, marks the e-mail verified, clears tokens and audits", async () => {
+      const repos = fakeRepos({
+        getEmailVerificationTokenByHash: vi.fn().mockResolvedValue(verifyRow()),
+        consumeEmailVerificationToken: vi.fn().mockResolvedValue(true),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/verify-email", { token: VERIFY_TOKEN });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, emailVerified: true });
+      expect(repos.getEmailVerificationTokenByHash).toHaveBeenCalledWith(hashAccountToken(VERIFY_TOKEN));
+      expect(repos.consumeEmailVerificationToken).toHaveBeenCalledWith(TOKEN_ID);
+      expect(repos.markEmailVerified).toHaveBeenCalledWith(USER_ID);
+      expect(repos.deleteEmailVerificationTokensForUser).toHaveBeenCalledWith(USER_ID);
+      expect(repos.insertAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: WS_ID,
+          userId: USER_ID,
+          action: "account.email_verified",
+          targetType: "account",
+        }),
+      );
+    });
+
+    it("rejects unknown, used and expired verification tokens", async () => {
+      const unknown = createApp({
+        db: fakeDb,
+        jwtSecret: JWT_SECRET,
+        repos: fakeRepos({ getEmailVerificationTokenByHash: vi.fn().mockResolvedValue(null) }),
+      });
+      let res = await post(unknown, "/v1/auth/verify-email", { token: VERIFY_TOKEN });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+
+      const usedRepos = fakeRepos({
+        getEmailVerificationTokenByHash: vi.fn().mockResolvedValue(verifyRow({ usedAt: new Date() })),
+      });
+      res = await post(
+        createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: usedRepos }),
+        "/v1/auth/verify-email",
+        { token: VERIFY_TOKEN },
+      );
+      expect(res.status).toBe(400);
+      expect(usedRepos.consumeEmailVerificationToken).not.toHaveBeenCalled();
+      expect(usedRepos.markEmailVerified).not.toHaveBeenCalled();
+
+      const expiredRepos = fakeRepos({
+        getEmailVerificationTokenByHash: vi
+          .fn()
+          .mockResolvedValue(verifyRow({ expiresAt: new Date(Date.now() - 1000) })),
+      });
+      res = await post(
+        createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: expiredRepos }),
+        "/v1/auth/verify-email",
+        { token: VERIFY_TOKEN },
+      );
+      expect(res.status).toBe(410);
+      expect(await res.json()).toEqual({ error: "token_expired" });
+      expect(expiredRepos.markEmailVerified).not.toHaveBeenCalled();
+    });
+
+    it("returns invalid_token when the token was consumed concurrently", async () => {
+      const repos = fakeRepos({
+        getEmailVerificationTokenByHash: vi.fn().mockResolvedValue(verifyRow()),
+        consumeEmailVerificationToken: vi.fn().mockResolvedValue(false),
+      });
+      const res = await post(
+        createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos }),
+        "/v1/auth/verify-email",
+        { token: VERIFY_TOKEN },
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_token" });
+      expect(repos.markEmailVerified).not.toHaveBeenCalled();
+    });
+
+    it("rejects a malformed verify body with 400", async () => {
+      const res = await post(
+        createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() }),
+        "/v1/auth/verify-email",
+        {},
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("sends a verification e-mail on registration when SMTP is configured", async () => {
+      const repos = fakeRepos();
+      const mail = mailer();
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos, mailer: mail, oauth: oauthConfig });
+      const res = await post(app, "/v1/auth/register", {
+        email: "new@example.com",
+        password: "longenough1",
+        name: "New",
+      });
+      expect(res.status).toBe(201);
+      expect(repos.createEmailVerificationToken).toHaveBeenCalledTimes(1);
+      const values = vi.mocked(repos.createEmailVerificationToken).mock.calls[0]![0];
+      expect(values.userId).toBe(USER_ID);
+      const sentToken = tokenFromMail(mail.send, "verify-email");
+      expect(values.tokenHash).toBe(hashAccountToken(sentToken));
+      expect(mail.send.mock.calls[0]![0]).toBe("new@example.com");
+      expect(String(mail.send.mock.calls[0]![2])).toContain(
+        `${DASHBOARD}/verify-email?token=${sentToken}`,
+      );
+    });
+
+    it("does not create verification tokens when SMTP is disabled on registration", async () => {
+      const repos = fakeRepos();
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await post(app, "/v1/auth/register", {
+        email: "new@example.com",
+        password: "longenough1",
+      });
+      expect(res.status).toBe(201);
+      expect(repos.createEmailVerificationToken).not.toHaveBeenCalled();
+    });
+
+    it("resends verification: requires auth, sends for unverified users, no-ops when verified", async () => {
+      const unauth = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+      let res = await unauth.request("/v1/auth/resend-verification", { method: "POST" });
+      expect(res.status).toBe(401);
+
+      const repos = fakeRepos({
+        getUserById: vi.fn().mockResolvedValue({
+          id: USER_ID,
+          email: "ada@example.com",
+          emailVerifiedAt: null,
+        }),
+      });
+      const mail = mailer();
+      const app = createApp({
+        db: fakeDb,
+        jwtSecret: JWT_SECRET,
+        repos,
+        mailer: mail,
+        oauth: oauthConfig,
+      });
+      res = await app.request("/v1/auth/resend-verification", {
+        method: "POST",
+        headers: authed(await authedToken()),
+      });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(repos.createEmailVerificationToken).toHaveBeenCalledTimes(1);
+      expect(mail.send).toHaveBeenCalledTimes(1);
+      const sentToken = tokenFromMail(mail.send, "verify-email");
+      expect(String(mail.send.mock.calls[0]![2])).toContain(
+        `${DASHBOARD}/verify-email?token=${sentToken}`,
+      );
+      expect(repos.insertAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "account.verification_resent" }),
+      );
+
+      const verifiedRepos = fakeRepos({
+        getUserById: vi.fn().mockResolvedValue({
+          id: USER_ID,
+          email: "ada@example.com",
+          emailVerifiedAt: new Date(),
+        }),
+      });
+      const verifiedMail = mailer();
+      res = await createApp({
+        db: fakeDb,
+        jwtSecret: JWT_SECRET,
+        repos: verifiedRepos,
+        mailer: verifiedMail,
+      }).request("/v1/auth/resend-verification", {
+        method: "POST",
+        headers: authed(await authedToken()),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, alreadyVerified: true });
+      expect(verifiedRepos.createEmailVerificationToken).not.toHaveBeenCalled();
+      expect(verifiedMail.send).not.toHaveBeenCalled();
+    });
+
+    it("resend-verification is safe and generic when SMTP is disabled", async () => {
+      const repos = fakeRepos({
+        getUserById: vi.fn().mockResolvedValue({
+          id: USER_ID,
+          email: "ada@example.com",
+          emailVerifiedAt: null,
+        }),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await app.request("/v1/auth/resend-verification", {
+        method: "POST",
+        headers: authed(await authedToken()),
+      });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(repos.createEmailVerificationToken).not.toHaveBeenCalled();
+      expect(repos.insertAuditLog).not.toHaveBeenCalled();
+    });
+
+    it("reports emailVerified on /v1/auth/me", async () => {
+      const unverified = createApp({
+        db: fakeDb,
+        jwtSecret: JWT_SECRET,
+        repos: fakeRepos({
+          getUserById: vi.fn().mockResolvedValue({
+            id: USER_ID,
+            email: "ada@example.com",
+            name: "Ada",
+            createdAt: new Date(),
+            passwordHash: null,
+            emailVerifiedAt: null,
+          }),
+        }),
+      });
+      let res = await unverified.request("/v1/auth/me", { headers: authed(await authedToken()) });
+      expect(await res.json()).toMatchObject({ emailVerified: false, emailVerifiedAt: null });
+
+      const verifiedAt = new Date("2026-01-02T03:04:05Z");
+      const verified = createApp({
+        db: fakeDb,
+        jwtSecret: JWT_SECRET,
+        repos: fakeRepos({
+          getUserById: vi.fn().mockResolvedValue({
+            id: USER_ID,
+            email: "ada@example.com",
+            name: "Ada",
+            createdAt: new Date(),
+            passwordHash: null,
+            emailVerifiedAt: verifiedAt,
+          }),
+        }),
+      });
+      res = await verified.request("/v1/auth/me", { headers: authed(await authedToken()) });
+      expect(await res.json()).toMatchObject({ emailVerified: true, emailVerifiedAt: verifiedAt.toISOString() });
+    });
+  });
+});
+
 describe("feature flags", () => {
   it("reports telegram as available when the bot token is set", async () => {
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), telegramBotToken: "123:abc" });
@@ -564,6 +1071,13 @@ describe("feature flags", () => {
   it("reports e-mail as available when a mailer is configured", async () => {
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), mailer: { send: vi.fn() } as never });
     const res = await app.request("/v1/features", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ telegram: false, email: true });
+  });
+
+  it("is publicly readable so unauthenticated auth screens can explain disabled e-mail", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos(), mailer: { send: vi.fn() } as never });
+    const res = await app.request("/v1/features");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ telegram: false, email: true });
   });
