@@ -1,10 +1,13 @@
 import { loadR2Config, type R2Config } from "./storage";
 import type { OAuthConfig } from "./oauth";
 import { loadMcpConfig, type McpConfig } from "./mcp/config";
+import { parseDbPoolMax } from "@staysgreen/db";
 
 export interface Env {
   port: number;
   databaseUrl: string;
+  /** Max PostgreSQL connections in this process's pool (DB_POOL_MAX, default 10). */
+  dbPoolMax: number;
   redisUrl: string | null;
   jwtSecret: string;
   logLevel: "trace" | "debug" | "info" | "warn" | "error";
@@ -57,6 +60,7 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
   return {
     port,
     databaseUrl,
+    dbPoolMax: parseDbPoolMax(source.DB_POOL_MAX),
     jwtSecret,
     redisUrl: source.REDIS_URL ?? null,
     logLevel: logLevelRaw as Env["logLevel"],

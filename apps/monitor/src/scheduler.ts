@@ -13,7 +13,8 @@ import {
   pruneOldMcpToolCalls,
   runHourlyRollup,
   type Db,
-} from "@staysgreen/db";import pino from "pino";
+} from "@staysgreen/db";
+import pino from "pino";
 import type { Mailer } from "@staysgreen/mailer";
 import { runCheck } from "./check";
 import { processCheck } from "./processor";
@@ -24,6 +25,59 @@ import { startDigestScheduler } from "./digest";
 import { createSubscriberNotifier } from "./notify-subscribers";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
+
+export const DEFAULT_SCAN_INTERVAL_MS = 5000;
+export const MIN_SCAN_INTERVAL_MS = 1000;
+export const MAX_SCAN_INTERVAL_MS = 60_000;
+export const DEFAULT_BATCH_SIZE = 50;
+export const MAX_BATCH_SIZE = 500;
+
+export interface SchedulerConfig {
+  /** How often to scan for due monitors, in ms. */
+  scanIntervalMs: number;
+  /** Max monitors claimed per scan. */
+  batchSize: number;
+}
+
+function parseBoundedInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  name: string,
+): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}: ${JSON.stringify(raw)} (expected an integer between ${min} and ${max})`);
+  }
+  return value;
+}
+
+/**
+ * Worker scan tuning from the environment. SCHEDULER_SCAN_INTERVAL_MS trades
+ * idle DB polling for check-start latency (default 5s); SCHEDULER_BATCH_SIZE
+ * caps concurrent checks per scan (default 50). Invalid values throw so a
+ * typo cannot silently starve or flood the worker.
+ */
+export function loadSchedulerConfig(source: Record<string, string | undefined>): SchedulerConfig {
+  return {
+    scanIntervalMs: parseBoundedInt(
+      source.SCHEDULER_SCAN_INTERVAL_MS,
+      DEFAULT_SCAN_INTERVAL_MS,
+      MIN_SCAN_INTERVAL_MS,
+      MAX_SCAN_INTERVAL_MS,
+      "SCHEDULER_SCAN_INTERVAL_MS",
+    ),
+    batchSize: parseBoundedInt(
+      source.SCHEDULER_BATCH_SIZE,
+      DEFAULT_BATCH_SIZE,
+      1,
+      MAX_BATCH_SIZE,
+      "SCHEDULER_BATCH_SIZE",
+    ),
+  };
+}
 
 export interface SchedulerOptions {
   db: Db;

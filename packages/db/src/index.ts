@@ -27,4 +27,5 @@ export * from "./maintenance";
 export * from "./digest";
 export * from "./subscribers";
 export * from "./http-status";
+export * from "./config";
 export { migrateDb } from "./migrate";

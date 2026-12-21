@@ -34,7 +34,7 @@ self-host-friendly deployment.
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests and status-page subscriptions still work in-app/API-only. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
-| Runtime | **Node.js ≥ 22 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
+| Runtime | **Node.js ≥ 26 + pnpm 12** | pnpm workspace monorepo. Apps run TypeScript directly with `tsx` in development and in the current Docker images. |
 | Logging | **pino** | Structured logs only; no `console.log`. |
 | Tests | **Vitest + Playwright** | Coverage thresholds enforced in CI. Playwright covers dashboard/status-page flows against a live stack. |
 
@@ -204,6 +204,12 @@ staysgreen/
 │   ├── dashboard/              # Next.js authenticated dashboard
 │   ├── statuspage/             # Next.js public status pages
 │   └── monitor/                # check worker + DB-driven scheduler
+├── scripts/
+│   ├── backup.sh               # pg_dump wrapper (Compose or direct DATABASE_URL)
+│   ├── restore.sh              # psql restore with confirmation + single transaction
+│   ├── upgrade.sh              # backup → pull → pin → up --wait upgrade helper
+│   ├── loadtest.js             # k6 load test (health/public/auth scenarios + thresholds)
+│   └── scripts.test.mjs        # node:test coverage for the shell scripts
 ├── packages/
 │   ├── db/                     # Drizzle schema, client, migrations, SQL helpers
 │   ├── mailer/                 # shared nodemailer wrapper
@@ -211,6 +217,7 @@ staysgreen/
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── self-hosting.md
+    ├── performance.md
     └── screenshots/
 ```
 
@@ -239,6 +246,10 @@ not used by the apps.
   - Check results are persisted and pruned; no unbounded in-memory history.
   - Images use `node:26-alpine` and `NODE_ENV=production`.
   - Workers are separate processes from the API and scale independently.
+  - Runtime tuning: `DB_POOL_MAX` (default 10 per API/worker process),
+    `SCHEDULER_SCAN_INTERVAL_MS` (default 5000) and `SCHEDULER_BATCH_SIZE`
+    (default 50). See `docs/performance.md` for budgets, measurement and the
+    `scripts/loadtest.js` k6 load test.
 - Target: an idle API process stays well under ~60 MB RSS.
 
 ## 6. Testing strategy
@@ -293,8 +304,12 @@ GitHub Container Registry (`ghcr.io/staysgreen/*`, amd64 + arm64) by the
 tag-triggered `Release` workflow, and the Compose stack pulls them using the
 `STAYSGREEN_VERSION` tag from `.env`; `docker-compose.build.yml` is an optional
 override for building from source. The API applies migrations on startup; the
-worker waits for the API to become healthy. See
-[docs/self-hosting.md](docs/self-hosting.md) for the full guide and
+worker waits for the API to become healthy. Operational helpers in `scripts/`
+cover timestamped gzip backups (`backup.sh`), confirmed transactional restores
+(`restore.sh`) and guided upgrades with pre-upgrade backups and pinned
+`STAYSGREEN_VERSION` (`upgrade.sh`). See
+[docs/self-hosting.md](docs/self-hosting.md) for the full guide,
+[docs/performance.md](docs/performance.md) for performance/load testing, and
 [docs/releasing.md](docs/releasing.md) for the release process.
 
 Deployment-specific infrastructure (host names, credentials, the commercial

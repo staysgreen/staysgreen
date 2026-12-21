@@ -22,10 +22,50 @@ vi.mock("@staysgreen/db", () => ({
 }));
 
 import { claimDueMonitors, pruneOldAuditLogs, pruneOldMcpToolCalls } from "@staysgreen/db";
-import { startScheduler } from "./scheduler";
+import {
+  DEFAULT_BATCH_SIZE,
+  DEFAULT_SCAN_INTERVAL_MS,
+  loadSchedulerConfig,
+  startScheduler,
+} from "./scheduler";
 
 const DAY_MS = 24 * 60 * 60_000;
 const db = { execute: vi.fn() } as never;
+
+describe("loadSchedulerConfig", () => {
+  it("uses defaults when unset or blank", () => {
+    expect(loadSchedulerConfig({})).toEqual({
+      scanIntervalMs: DEFAULT_SCAN_INTERVAL_MS,
+      batchSize: DEFAULT_BATCH_SIZE,
+    });
+    expect(loadSchedulerConfig({ SCHEDULER_SCAN_INTERVAL_MS: "", SCHEDULER_BATCH_SIZE: "  " })).toEqual({
+      scanIntervalMs: DEFAULT_SCAN_INTERVAL_MS,
+      batchSize: DEFAULT_BATCH_SIZE,
+    });
+  });
+
+  it("reads valid bounds", () => {
+    expect(loadSchedulerConfig({ SCHEDULER_SCAN_INTERVAL_MS: "1000", SCHEDULER_BATCH_SIZE: "1" })).toEqual({
+      scanIntervalMs: 1000,
+      batchSize: 1,
+    });
+    expect(loadSchedulerConfig({ SCHEDULER_SCAN_INTERVAL_MS: "60000", SCHEDULER_BATCH_SIZE: "500" })).toEqual({
+      scanIntervalMs: 60000,
+      batchSize: 500,
+    });
+  });
+
+  it("rejects out-of-range or non-integer values", () => {
+    for (const value of ["999", "60001", "abc", "5000.5", "-1"]) {
+      expect(() => loadSchedulerConfig({ SCHEDULER_SCAN_INTERVAL_MS: value })).toThrow(
+        /Invalid SCHEDULER_SCAN_INTERVAL_MS/,
+      );
+    }
+    for (const value of ["0", "501", "abc", "1.5"]) {
+      expect(() => loadSchedulerConfig({ SCHEDULER_BATCH_SIZE: value })).toThrow(/Invalid SCHEDULER_BATCH_SIZE/);
+    }
+  });
+});
 
 describe("scheduler audit-log retention", () => {
   beforeEach(() => {
