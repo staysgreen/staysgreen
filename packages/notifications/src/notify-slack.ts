@@ -20,16 +20,27 @@ export function incidentSlackPayload(
   link?: string,
 ): Record<string, unknown> {
   const down = event === "opened";
-  const title = down ? `🔴 ${monitor.name} is DOWN` : `🟢 ${monitor.name} is back UP`;
-  const color = down ? "#dc2626" : "#16a34a";
+  const performance = outcome.kind === "performance";
+  const title = performance
+    ? down
+      ? `🟡 ${monitor.name} is DEGRADED`
+      : `🟢 ${monitor.name} is back to normal`
+    : down
+      ? `🔴 ${monitor.name} is DOWN`
+      : `🟢 ${monitor.name} is back UP`;
+  const color = performance ? (down ? "#d97706" : "#16a34a") : down ? "#dc2626" : "#16a34a";
 
   const fields: Array<{ type: string; text: string }> = [
     { type: "mrkdwn", text: `*Monitor*\n${escapeSlackMrkdwn(monitor.name)}` },
     { type: "mrkdwn", text: `*Target*\n${escapeSlackMrkdwn(monitor.target)} (${monitor.type})` },
   ];
   if (down) {
-    fields.push({ type: "mrkdwn", text: `*Error*\n${escapeSlackMrkdwn(outcome.error ?? "unknown")}` });
-  } else {
+    fields.push({
+      type: "mrkdwn",
+      text: `*${performance ? "Issue" : "Error"}*\n${escapeSlackMrkdwn(outcome.error ?? "unknown")}`,
+    });
+  }
+  if (!down || performance) {
     fields.push({
       type: "mrkdwn",
       text: `*Response time*\n${outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–"}`,

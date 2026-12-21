@@ -31,6 +31,15 @@ describe("deriveGroupStatus", () => {
     expect(deriveGroupStatus([monitor("a", "up"), monitor("b", "pending")])).toBe("degraded");
   });
 
+  it("is degraded when any member has status degraded, but down still wins", () => {
+    expect(deriveGroupStatus([monitor("a", "up"), monitor("b", "degraded")])).toBe("degraded");
+    expect(deriveGroupStatus([monitor("a", "degraded"), monitor("b", "down")])).toBe("down");
+  });
+
+  it("counts a degraded monitor inside maintenance as silenced/up", () => {
+    expect(deriveGroupStatus([monitor("a", "up"), monitor("b", "degraded", true)])).toBe("operational");
+  });
+
   it("counts maintenance members as up (silenced, not failing)", () => {
     expect(deriveGroupStatus([monitor("a", "up"), monitor("b", "down", true)])).toBe("operational");
     expect(deriveGroupStatus([monitor("a", "down", true), monitor("b", "pending")])).toBe("degraded");

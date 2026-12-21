@@ -213,6 +213,9 @@ async function MonitorDetailContent({
         · every {monitor.intervalSeconds}s
         {monitor.type !== "push" ? ` · timeout ${monitor.timeoutSeconds}s` : ""}
         · down after {monitor.failureThreshold} consecutive failure{monitor.failureThreshold === 1 ? "" : "s"}
+        {monitor.responseTimeThresholdMs != null
+          ? ` · degraded above ${monitor.responseTimeThresholdMs} ms for ${monitor.responseTimeThresholdConsecutive} slow check${monitor.responseTimeThresholdConsecutive === 1 ? "" : "s"}`
+          : ""}
         {monitor.type === "push"
           ? ` · grace ${monitor.graceSeconds ?? `${monitor.intervalSeconds}s (default)`}`
           : ""}
@@ -273,6 +276,19 @@ async function MonitorDetailContent({
             }
             value={`${monitor.consecutiveFailures}/${monitor.failureThreshold}`}
             className={monitor.status === "down" ? undefined : "text-amber-600 dark:text-amber-400"}
+          />
+        )}
+        {monitor.responseTimeThresholdMs != null && (monitor.consecutiveSlow ?? 0) > 0 && (
+          <Stat
+            label={
+              monitor.status === "degraded"
+                ? `slow checks (threshold ${monitor.responseTimeThresholdConsecutive})`
+                : "slow checks before degraded"
+            }
+            value={`${monitor.consecutiveSlow}/${monitor.responseTimeThresholdConsecutive}`}
+            className={
+              monitor.status === "degraded" ? "text-degraded-text" : "text-amber-600 dark:text-amber-400"
+            }
           />
         )}
         <div className="col-span-2 flex flex-col gap-1 sm:col-auto sm:ml-auto">
@@ -344,7 +360,11 @@ async function MonitorDetailContent({
       </Card>
 
       {/* Response time chart */}
-      <ResponseTimePanel monitorId={monitor.id} windows={windows} />
+      <ResponseTimePanel
+        monitorId={monitor.id}
+        windows={windows}
+        thresholdMs={monitor.responseTimeThresholdMs}
+      />
 
       {/* Recent checks */}
       <Card className="mb-4 py-0">
@@ -376,16 +396,17 @@ async function MonitorDetailContent({
                     <TableCell className="py-2">
                       <span
                         className={`inline-flex items-center gap-1.5 text-[12.5px] ${
-                          c.ok ? "text-up-text" : "text-down-text"
+                          !c.ok ? "text-down-text" : c.slow ? "text-degraded-text" : "text-up-text"
                         }`}
+                        title={c.ok && c.slow ? "Reachable, but slower than the response-time threshold" : undefined}
                       >
                         <span
                           aria-hidden="true"
                           className={`size-1.5 rounded-full ${
-                            c.ok ? "bg-up" : "bg-down"
+                            !c.ok ? "bg-down" : c.slow ? "bg-degraded" : "bg-up"
                           }`}
                         />
-                        {c.ok ? "OK" : "FAIL"}
+                        {!c.ok ? "FAIL" : c.slow ? "SLOW" : "OK"}
                       </span>
                       {c.message && (
                         <span className="ml-2 text-[12px] text-pending-text">{c.message}</span>

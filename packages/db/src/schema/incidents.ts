@@ -1,6 +1,15 @@
-import { index, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { index, pgEnum, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { monitors } from "./monitors";
 import { users } from "./users";
+
+/**
+ * Incident cause. Existing incidents and all availability failures are
+ * `availability`; latency degradation opens a `performance` incident.
+ */
+export const incidentKind = pgEnum("incident_kind", [
+  "availability",
+  "performance",
+]);
 
 export const incidents = pgTable(
   "incidents",
@@ -9,6 +18,7 @@ export const incidents = pgTable(
     monitorId: uuid("monitor_id")
       .notNull()
       .references(() => monitors.id, { onDelete: "cascade" }),
+    kind: incidentKind("kind").notNull().default("availability"),
     message: text("message"),
     startedAt: timestamp("started_at", { withTimezone: true })
       .defaultNow()

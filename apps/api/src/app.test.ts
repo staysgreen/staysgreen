@@ -44,6 +44,9 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     lastCheckedAt: null,
     failureThreshold: 3,
     consecutiveFailures: 0,
+    responseTimeThresholdMs: null,
+    responseTimeThresholdConsecutive: 3,
+    consecutiveSlow: 0,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   };
@@ -652,6 +655,65 @@ describe("monitor CRUD", () => {
     expect(repos.insertMonitor).not.toHaveBeenCalled();
   });
 
+  it("creates a monitor with response-time degradation settings and returns them", async () => {
+    const saved = makeMonitor({
+      responseTimeThresholdMs: 1200,
+      responseTimeThresholdConsecutive: 4,
+      consecutiveSlow: 0,
+    });
+    const repos = fakeRepos({
+      insertMonitor: vi.fn().mockResolvedValue(saved),
+      getMonitor: vi.fn().mockResolvedValue(saved),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "site",
+        type: "http",
+        target: "https://example.com",
+        responseTimeThresholdMs: 1200,
+        responseTimeThresholdConsecutive: 4,
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        responseTimeThresholdMs: 1200,
+        responseTimeThresholdConsecutive: 4,
+      }),
+    );
+    const get = await app.request(`/v1/monitors/${MONITOR_ID}`, { headers: authed(await authedToken()) });
+    const body = (await get.json()) as {
+      responseTimeThresholdMs: number;
+      responseTimeThresholdConsecutive: number;
+    };
+    expect(body.responseTimeThresholdMs).toBe(1200);
+    expect(body.responseTimeThresholdConsecutive).toBe(4);
+  });
+
+  it("rejects out-of-range response-time degradation settings (400)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const patch of [
+      { responseTimeThresholdMs: 49 },
+      { responseTimeThresholdMs: 60001 },
+      { responseTimeThresholdConsecutive: 0 },
+      { responseTimeThresholdConsecutive: 11 },
+    ]) {
+      const res = await app.request("/v1/monitors", {
+        method: "POST",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify({ name: "site", type: "http", target: "https://example.com", ...patch }),
+      });
+      expect(res.status, JSON.stringify(patch)).toBe(400);
+    }
+    expect(repos.insertMonitor).not.toHaveBeenCalled();
+  });
+
   it("creates an ssl monitor without a port", async () => {
     const repos = fakeRepos({
       insertMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "ssl", target: "example.com" })),
@@ -1219,6 +1281,53 @@ describe("monitor CRUD", () => {
     expect(((await res.json()) as { failureThreshold: number }).failureThreshold).toBe(5);
   });
 
+  it("updates and clears response-time degradation settings", async () => {
+    const repos = fakeRepos({
+      updateMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({
+          responseTimeThresholdMs: null,
+          responseTimeThresholdConsecutive: 2,
+        }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ responseTimeThresholdMs: null, responseTimeThresholdConsecutive: 2 }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, {
+      responseTimeThresholdMs: null,
+      responseTimeThresholdConsecutive: 2,
+    });
+    const body = (await res.json()) as {
+      responseTimeThresholdMs: number | null;
+      responseTimeThresholdConsecutive: number;
+    };
+    expect(body.responseTimeThresholdMs).toBeNull();
+    expect(body.responseTimeThresholdConsecutive).toBe(2);
+  });
+
+  it("rejects out-of-range response-time settings via PATCH (400)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const patch of [
+      { responseTimeThresholdMs: 10 },
+      { responseTimeThresholdMs: 60001 },
+      { responseTimeThresholdConsecutive: 0 },
+      { responseTimeThresholdConsecutive: 11 },
+    ]) {
+      const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+        method: "PATCH",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      expect(res.status, JSON.stringify(patch)).toBe(400);
+      expect(repos.updateMonitor).not.toHaveBeenCalled();
+    }
+  });
+
   it("rejects invalid update body", async () => {
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
     const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
@@ -1334,6 +1443,8 @@ describe("monitor export & import", () => {
         httpHeaders: { "X-Api-Key": "secret" },
         httpBody: '{"ping":true}',
         httpExpectedStatus: "2xx,4xx",
+        responseTimeThresholdMs: 1500,
+        responseTimeThresholdConsecutive: 4,
         expiryReminderDays: null,
         ignoreTlsErrors: false,
       }),
@@ -1345,6 +1456,8 @@ describe("monitor export & import", () => {
         port: 5432,
         status: "paused",
         failureThreshold: 2,
+        responseTimeThresholdMs: null,
+        responseTimeThresholdConsecutive: 3,
         expiryReminderDays: null,
         ignoreTlsErrors: false,
       }),
@@ -1376,6 +1489,8 @@ describe("monitor export & import", () => {
       httpHeaders: { "X-Api-Key": "secret" },
       httpBody: '{"ping":true}',
       httpExpectedStatus: "2xx,4xx",
+      responseTimeThresholdMs: 1500,
+      responseTimeThresholdConsecutive: 4,
       expiryReminderDays: null,
       ignoreTlsErrors: false,
       notifyEmail: null,
@@ -1383,13 +1498,22 @@ describe("monitor export & import", () => {
       telegramChatId: null,
       paused: false,
     });
-    expect(second).toMatchObject({ name: "db", type: "tcp", port: 5432, paused: true, failureThreshold: 2 });
+    expect(second).toMatchObject({
+      name: "db",
+      type: "tcp",
+      port: 5432,
+      paused: true,
+      failureThreshold: 2,
+      responseTimeThresholdMs: null,
+      responseTimeThresholdConsecutive: 3,
+    });
     for (const entry of body.monitors) {
       expect(Object.keys(entry)).not.toContain("id");
       expect(Object.keys(entry)).not.toContain("workspaceId");
       expect(Object.keys(entry)).not.toContain("userId");
       expect(Object.keys(entry)).not.toContain("status");
       expect(Object.keys(entry)).not.toContain("consecutiveFailures");
+      expect(Object.keys(entry)).not.toContain("consecutiveSlow");
       expect(Object.keys(entry)).not.toContain("sslExpiresAt");
     }
   });
@@ -1447,6 +1571,8 @@ describe("monitor export & import", () => {
             httpHeaders: { "X-Api-Key": "secret" },
             httpBody: '{"a":1}',
             httpExpectedStatus: "2xx,404",
+            responseTimeThresholdMs: 900,
+            responseTimeThresholdConsecutive: 5,
           },
           { name: "db", type: "tcp", target: "db.internal", port: 5432, intervalSeconds: 30 },
         ],
@@ -1465,6 +1591,8 @@ describe("monitor export & import", () => {
         httpHeaders: { "X-Api-Key": "secret" },
         httpBody: '{"a":1}',
         httpExpectedStatus: "2xx,404",
+        responseTimeThresholdMs: 900,
+        responseTimeThresholdConsecutive: 5,
       }),
     );
   });
@@ -1750,6 +1878,51 @@ describe("status pages", () => {
     expect(body.monitors[0]!.uptime24h).toBe(99);
   });
 
+  it("public JSON carries degraded status and slow check flags", async () => {
+    const repos = fakeRepos({
+      getStatusPageBySlug: vi.fn().mockResolvedValue({
+        id: PAGE_ID,
+        slug: "status",
+        name: "Status",
+        workspaceId: WS_ID,
+        createdAt: new Date(),
+      }),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listStatusPageMonitors: vi
+        .fn()
+        .mockResolvedValue([{ monitorId: MONITOR_ID, groupId: null, position: 0 }]),
+    });
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      publicStatus: async (monitorId) => ({
+        id: monitorId,
+        name: "site",
+        status: "degraded",
+        isInMaintenance: false,
+        uptime24h: 100,
+        lastCheckedAt: "2026-03-01T10:00:00.000Z",
+        recentChecks: [
+          { ok: true, slow: true, checkedAt: "2026-03-01T10:00:00.000Z" },
+          { ok: true, slow: false, checkedAt: "2026-03-01T09:59:00.000Z" },
+        ],
+      }),
+    });
+    const res = await app.request("/v1/public/status-pages/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      monitors: Array<{
+        status: string;
+        uptime24h: number;
+        recentChecks: Array<{ ok: boolean; slow: boolean }>;
+      }>;
+    };
+    expect(body.monitors[0]!.status).toBe("degraded");
+    expect(body.monitors[0]!.uptime24h).toBe(100);
+    expect(body.monitors[0]!.recentChecks[0]).toMatchObject({ ok: true, slow: true });
+  });
+
   it("public endpoint serves announcement, toggle and upcoming maintenance", async () => {
     const repos = fakeRepos({
       getStatusPageBySlug: vi.fn().mockResolvedValue({
@@ -1846,7 +2019,8 @@ describe("status pages", () => {
             id: "i1",
             monitorId: MONITOR_ID,
             monitorName: "site",
-            message: "down",
+            kind: "performance",
+            message: "Response time exceeded threshold",
             startedAt: "2026-03-01T08:00:00.000Z",
             resolvedAt: "2026-03-01T09:30:00.000Z",
           },
@@ -1860,7 +2034,7 @@ describe("status pages", () => {
     const body = (await res.json()) as {
       slug: string;
       monitors: Array<{ id: string; name: string; uptime90d: number; daily: unknown[] }>;
-      incidents: { items: unknown[]; page: number; hasMore: boolean };
+      incidents: { items: Array<{ kind?: string; message: string }>; page: number; hasMore: boolean };
     };
     expect(body.slug).toBe("status");
     expect(body.monitors[0]!.id).toBe(MONITOR_ID);
@@ -1869,6 +2043,7 @@ describe("status pages", () => {
     expect(body.monitors[0]!.uptime90d).toBe(96.3);
     expect(body.monitors[0]!.daily).toHaveLength(2);
     expect(body.incidents.items).toHaveLength(1);
+    expect(body.incidents.items[0]!.kind).toBe("performance");
     expect(body.incidents.page).toBe(1);
     expect(body.incidents.hasMore).toBe(true);
     // pagination offset applied

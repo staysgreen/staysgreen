@@ -1,6 +1,6 @@
 import { cn } from "../lib/utils";
 
-export type MonitorStatus = "up" | "down" | "paused" | "pending" | "maintenance";
+export type MonitorStatus = "up" | "degraded" | "down" | "paused" | "pending" | "maintenance";
 
 const STATUS: Record<
   MonitorStatus,
@@ -11,6 +11,12 @@ const STATUS: Record<
     dot: "bg-up",
     text: "text-up-text",
     ring: "border-up/20 bg-up/10",
+  },
+  degraded: {
+    label: "degraded",
+    dot: "bg-degraded",
+    text: "text-degraded-text",
+    ring: "border-degraded/25 bg-degraded/10",
   },
   down: {
     label: "down",

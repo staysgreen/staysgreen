@@ -52,6 +52,25 @@ describe("incidentSlackPayload", () => {
     const payload = incidentSlackPayload(monitor, "opened", { responseTimeMs: null, error: "x" });
     expect(JSON.stringify(payload)).not.toContain("actions");
   });
+
+  it("renders performance incidents with a DEGRADED title and amber color", () => {
+    const opened = incidentSlackPayload(monitor, "opened", {
+      responseTimeMs: 1200,
+      error: "Response time 1200 ms exceeded the 500 ms threshold",
+      kind: "performance",
+    });
+    const attachment = (opened.attachments as Array<{ color: string }>)[0]!;
+    expect(opened.text).toContain("DEGRADED");
+    expect(attachment.color).toBe("#d97706");
+    expect(JSON.stringify(opened)).toContain("1200 ms");
+
+    const resolved = incidentSlackPayload(monitor, "resolved", {
+      responseTimeMs: 80,
+      error: null,
+      kind: "performance",
+    });
+    expect(resolved.text).toContain("back to normal");
+  });
 });
 
 describe("notifySlack", () => {

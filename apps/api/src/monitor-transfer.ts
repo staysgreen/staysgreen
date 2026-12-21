@@ -29,6 +29,10 @@ export interface ExportedMonitor {
   intervalSeconds: number;
   timeoutSeconds: number;
   failureThreshold: number;
+  /** Response-time degradation threshold in ms; null = disabled. */
+  responseTimeThresholdMs: number | null;
+  /** Consecutive slow checks required before degraded (1–10). */
+  responseTimeThresholdConsecutive: number;
   keyword: string | null;
   invertKeyword: boolean;
   /** http-only advanced request options (null = defaults: GET, no body, 2xx) */
@@ -65,6 +69,8 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     intervalSeconds: m.intervalSeconds,
     timeoutSeconds: m.timeoutSeconds,
     failureThreshold: m.failureThreshold,
+    responseTimeThresholdMs: m.responseTimeThresholdMs ?? null,
+    responseTimeThresholdConsecutive: m.responseTimeThresholdConsecutive ?? 3,
     keyword: m.keyword,
     invertKeyword: m.invertKeyword ?? false,
     httpMethod: m.httpMethod ?? "GET",

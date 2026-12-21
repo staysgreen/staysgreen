@@ -61,6 +61,24 @@ describe("incidentTelegramMessage", () => {
     );
     expect(text).toContain("a&lt;b");
   });
+
+  it("renders DEGRADED / recovered messages for performance incidents", () => {
+    const opened = incidentTelegramMessage(monitor, "opened", {
+      responseTimeMs: 1200,
+      error: "slow",
+      kind: "performance",
+    });
+    expect(opened).toContain("DEGRADED");
+    expect(opened).toContain("Issue: slow");
+    expect(opened).toContain("1200 ms");
+
+    const resolved = incidentTelegramMessage(monitor, "resolved", {
+      responseTimeMs: 90,
+      error: null,
+      kind: "performance",
+    });
+    expect(resolved).toContain("back to normal");
+  });
 });
 
 describe("notifyTelegram", () => {

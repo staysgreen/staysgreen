@@ -176,6 +176,12 @@
   border: 1px solid #f3c2bd;
 }
 
+.sp-banner-degraded {
+  background: #fff7e6;
+  color: #92400e;
+  border: 1px solid #f5d08a;
+}
+
 /* Announcement banner (distinct info style — teal, normal weight). */
 .sp-banner-info {
   background: #eefbfd;
@@ -279,6 +285,10 @@
 
 .sp-bar.sp-fail {
   background: #e5484d;
+}
+
+.sp-bar.sp-degraded {
+  background: #d97706;
 }
 
 .sp-bar.sp-none {
@@ -535,7 +545,7 @@
 }
 
 .sp-badge.sp-degraded {
-  background: #f5a623;
+  background: #b45309;
 }
 
 /* add-group control, inline at the end of the preview list */

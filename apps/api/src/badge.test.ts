@@ -61,6 +61,17 @@ describe("aggregateBadgeStatus", () => {
     expect(aggregateBadgeStatus([monitor("up"), monitor("down")])).toBe("degraded");
   });
 
+  it("reports degraded when a monitor status is degraded", () => {
+    expect(aggregateBadgeStatus([monitor("up"), monitor("degraded")])).toBe("degraded");
+    expect(aggregateBadgeStatus([monitor("degraded"), monitor("down")])).toBe("degraded");
+    expect(aggregateBadgeStatus([monitor("degraded"), monitor("paused")])).toBe("degraded");
+  });
+
+  it("ignores degraded monitors inside a maintenance window (silenced)", () => {
+    expect(aggregateBadgeStatus([monitor("up"), monitor("degraded", true)])).toBe("maintenance");
+    expect(aggregateBadgeStatus([monitor("degraded", true), monitor("down", false)])).toBe("degraded");
+  });
+
   it("reports down only when every monitor is down", () => {
     expect(aggregateBadgeStatus([monitor("down"), monitor("down")])).toBe("down");
   });
@@ -236,5 +247,12 @@ describe("buildStatusBadgeSvg", () => {
     const b = buildStatusBadgeSvg({ ...input, status: "down" });
     const idOf = (svg: string) => /linearGradient id="(b-[^"]+)"/.exec(svg)?.[1];
     expect(idOf(a)).not.toBe(idOf(b));
+  });
+
+  it("renders a degraded badge with the amber semantic fill", () => {
+    const svg = buildStatusBadgeSvg({ ...input, status: "degraded", accentColor: "#a855f7" });
+    expect(svg).toContain(">degraded<");
+    expect(svg).toContain('fill="#dfb317"');
+    expect(svg).not.toContain('fill="#a855f7"');
   });
 });

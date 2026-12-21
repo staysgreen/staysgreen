@@ -225,6 +225,13 @@
       "when": 1797635031089,
       "tag": "0031_handy_grandmaster",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797813909871,
+      "tag": "0032_fast_pride",
+      "breakpoints": true
     }
   ]
 }

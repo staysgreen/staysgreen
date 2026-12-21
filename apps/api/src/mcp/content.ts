@@ -27,14 +27,15 @@ const DOCS: Record<string, { title: string; description: string; text: string }>
 - dns: target is a hostname; dnsRecordType (A/AAAA/CNAME/MX/TXT/NS) required; optional dnsExpectedValue.
 - push: dead-man's switch; no target. graceSeconds optional (0-86400, null = one extra interval). Heartbeats go to GET|POST /v1/push/<token>; use monitors_get_push_url (secrets:read) or monitors_regenerate_push_token to get/rotate.
 
-Common: name, intervalSeconds (10-86400), timeoutSeconds (1-60), failureThreshold (1-10), notificationChannelIds (workspace-owned channel ids, max 20). Status can be paused/resumed via monitors_update status.`,
+Common: name, intervalSeconds (10-86400), timeoutSeconds (1-60), failureThreshold (1-10), responseTimeThresholdMs (50-60000, nullable = disabled; only checks that report responseTimeMs participate), responseTimeThresholdConsecutive (1-10, default 3), notificationChannelIds (workspace-owned channel ids, max 20). Status can be paused/resumed via monitors_update status. Monitors that stay slower than responseTimeThresholdMs for responseTimeThresholdConsecutive successful checks become degraded.`,
   },
   "staysgreen://docs/incidents-maintenance": {
     title: "Incidents and maintenance",
     description: "Incident lifecycle, acknowledgement, timeline updates and maintenance windows.",
     text: `# Incidents
 
-- A monitor opens an incident after failureThreshold consecutive failed checks; a success resets the counter and resolves it.
+- A monitor opens an availability incident after failureThreshold consecutive failed checks; a success resets the counter and resolves it.
+- When responseTimeThresholdMs is configured, responseTimeThresholdConsecutive consecutive slow-but-successful checks flip the monitor to degraded and open a performance incident; a fast success resolves it. Going down from degraded resolves the performance incident and opens an availability incident.
 - Timeline updates use incidents_add_update with status investigating|identified|monitoring|resolved and a message (max 2000 chars).
 - incidents_acknowledge is idempotent; incidents_update_notes sets/clears free-form notes (max 5000 chars).
 

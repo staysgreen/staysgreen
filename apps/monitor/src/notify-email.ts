@@ -41,7 +41,28 @@ export function incidentEmailMessage(
   monitor: { name: string; target: string; type: string },
   event: "opened" | "resolved",
   outcomeError: string | null,
+  kind: "availability" | "performance" = "availability",
 ): { subject: string; text: string } {
+  if (kind === "performance") {
+    if (event === "opened") {
+      return {
+        subject: `[DEGRADED] ${monitor.name} is degraded`,
+        text:
+          `Your monitor "${monitor.name}" is DEGRADED — responses are slower than the configured threshold.\n\n` +
+          `Target: ${monitor.target} (${monitor.type})\n` +
+          `Issue: ${outcomeError ?? "slow response"}\n\n` +
+          `— monitoring`,
+      };
+    }
+    return {
+      subject: `[RECOVERED] ${monitor.name} is back to normal`,
+      text:
+        `Your monitor "${monitor.name}" is back to normal.\n\n` +
+        `Target: ${monitor.target} (${monitor.type})\n` +
+        `Response times are within the configured threshold — the performance incident has been resolved.\n\n` +
+        `— monitoring`,
+    };
+  }
   if (event === "opened") {
     return {
       subject: `[DOWN] ${monitor.name} is down`,
@@ -67,12 +88,13 @@ export type EmailSender = (
   monitor: { name: string; target: string; type: string },
   event: "opened" | "resolved",
   outcomeError: string | null,
+  kind?: "availability" | "performance",
 ) => Promise<boolean>;
 
 export function createEmailSender(config: EmailConfig): EmailSender {
   const transport = createTransport(config);
-  return async (to, monitor, event, outcomeError) => {
-    const { subject, text } = incidentEmailMessage(monitor, event, outcomeError);
+  return async (to, monitor, event, outcomeError, kind) => {
+    const { subject, text } = incidentEmailMessage(monitor, event, outcomeError, kind);
     try {
       await transport.sendMail({ from: config.from, to, subject, text });
       return true;

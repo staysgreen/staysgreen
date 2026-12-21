@@ -11,6 +11,7 @@ export type { DeliveryOptions };
 /** Discord embed colors are plain integers (0xRRGGBB). */
 export const DISCORD_DOWN_COLOR = 0xdc2626;
 export const DISCORD_UP_COLOR = 0x16a34a;
+export const DISCORD_DEGRADED_COLOR = 0xd97706;
 
 /** Pure: builds the Discord webhook payload ({ content } + embeds, unit-tested). */
 export function incidentDiscordPayload(
@@ -20,15 +21,29 @@ export function incidentDiscordPayload(
   link?: string,
 ): Record<string, unknown> {
   const down = event === "opened";
-  const title = down ? `🔴 ${monitor.name} is DOWN` : `🟢 ${monitor.name} is back UP`;
-  const color = down ? DISCORD_DOWN_COLOR : DISCORD_UP_COLOR;
+  const performance = outcome.kind === "performance";
+  const title = performance
+    ? down
+      ? `🟡 ${monitor.name} is DEGRADED`
+      : `🟢 ${monitor.name} is back to normal`
+    : down
+      ? `🔴 ${monitor.name} is DOWN`
+      : `🟢 ${monitor.name} is back UP`;
+  const color = performance
+    ? down
+      ? DISCORD_DEGRADED_COLOR
+      : DISCORD_UP_COLOR
+    : down
+      ? DISCORD_DOWN_COLOR
+      : DISCORD_UP_COLOR;
 
   const fields: Array<{ name: string; value: string; inline: boolean }> = [
     { name: "Target", value: `${monitor.target} (${monitor.type})`, inline: false },
   ];
   if (down) {
-    fields.push({ name: "Error", value: outcome.error ?? "unknown", inline: false });
-  } else {
+    fields.push({ name: performance ? "Issue" : "Error", value: outcome.error ?? "unknown", inline: false });
+  }
+  if (!down || performance) {
     fields.push({
       name: "Response time",
       value: outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–",

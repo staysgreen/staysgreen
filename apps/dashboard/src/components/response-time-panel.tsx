@@ -29,6 +29,7 @@ interface HoverState {
   y: number;
   t: number;
   ok: boolean;
+  slow: boolean;
   ms: number | null;
 }
 
@@ -54,9 +55,12 @@ function niceCeil(v: number): number {
 export default function ResponseTimePanel({
   monitorId,
   windows,
+  thresholdMs = null,
 }: {
   monitorId: string;
   windows: UptimeWindows;
+  /** Optional slow-response threshold; drawn as a reference line on the chart. */
+  thresholdMs?: number | null;
 }) {
   const [range, setRange] = useState<Range>("24h");
   const [checks, setChecks] = useState<Check[] | null>(null);
@@ -182,6 +186,7 @@ export default function ResponseTimePanel({
             checks={checks ?? []}
             range={range}
             loading={loading && checks === null}
+            thresholdMs={thresholdMs}
           />
         )}
       </CardContent>
@@ -198,10 +203,12 @@ function ResponseTimeChart({
   checks,
   range,
   loading,
+  thresholdMs,
 }: {
   checks: Check[];
   range: Range;
   loading: boolean;
+  thresholdMs: number | null;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -229,16 +236,22 @@ function ResponseTimeChart({
       .map((c) => ({
         t: new Date(c.checkedAt).getTime(),
         ms: c.responseTimeMs as number,
+        slow: Boolean(c.slow),
       }));
     const f = sorted
       .filter((c) => !c.ok)
       .map((c) => ({ t: new Date(c.checkedAt).getTime() }));
-    const maxMs = oks.length > 0 ? Math.max(...oks.map((p) => p.ms)) : 100;
+    const dataMax = oks.length > 0 ? Math.max(...oks.map((p) => p.ms)) : 100;
+    const maxMs =
+      thresholdMs != null && Number.isFinite(thresholdMs)
+        ? Math.max(dataMax, thresholdMs)
+        : dataMax;
     return {
       okPts: oks,
       allPts: sorted.map((c) => ({
         t: new Date(c.checkedAt).getTime(),
         ok: c.ok,
+        slow: Boolean(c.slow),
         ms: c.responseTimeMs,
       })),
       fails: f,
@@ -246,7 +259,7 @@ function ResponseTimeChart({
       t0: sorted.length > 0 ? new Date(sorted[0]!.checkedAt).getTime() : 0,
       t1: sorted.length > 0 ? new Date(sorted[sorted.length - 1]!.checkedAt).getTime() : 1,
     };
-  }, [checks]);
+  }, [checks, thresholdMs]);
 
   const plotW = Math.max(0, width - PAD.left - PAD.right);
   const plotH = CHART_HEIGHT - PAD.top - PAD.bottom;
@@ -283,6 +296,7 @@ function ResponseTimeChart({
         y: p.ok ? y(p.ms!) : PAD.top + plotH - 3,
         t: p.t,
         ok: p.ok,
+        slow: p.slow,
         ms: p.ok ? p.ms : null,
       });
     },
@@ -397,6 +411,44 @@ function ResponseTimeChart({
           />
         )}
 
+        {/* slow-response threshold reference line */}
+        {thresholdMs != null && Number.isFinite(thresholdMs) && thresholdMs > 0 && (
+          <g>
+            <line
+              x1={PAD.left}
+              x2={PAD.left + plotW}
+              y1={y(thresholdMs)}
+              y2={y(thresholdMs)}
+              stroke="var(--status-degraded)"
+              strokeWidth="1"
+              strokeDasharray="4 3"
+            />
+            <text
+              x={PAD.left + plotW - 4}
+              y={Math.max(PAD.top + 9, y(thresholdMs) - 4)}
+              textAnchor="end"
+              fontSize="9.5"
+              fontFamily="var(--font-geist-mono), ui-monospace, monospace"
+              fill="var(--status-degraded-text)"
+            >
+              {fmtMs(thresholdMs)}
+            </text>
+          </g>
+        )}
+
+        {/* slow successful checks: amber dots so latency spikes stand out */}
+        {okPts
+          .filter((p) => p.slow)
+          .map((p) => (
+            <circle
+              key={`slow-${p.t}`}
+              cx={x(p.t)}
+              cy={y(p.ms)}
+              r="2.5"
+              fill="var(--status-degraded)"
+            />
+          ))}
+
         {/* failures as ticks on the baseline */}
         {fails.map((f) => (
           <rect
@@ -442,7 +494,13 @@ function ResponseTimeChart({
               cy={hover.y}
               r="3.5"
               fill="var(--card)"
-              stroke={hover.ok ? "var(--chart-1)" : "var(--status-down)"}
+              stroke={
+                !hover.ok
+                  ? "var(--status-down)"
+                  : hover.slow
+                    ? "var(--status-degraded)"
+                    : "var(--chart-1)"
+              }
               strokeWidth="2"
             />
           </g>
@@ -470,11 +528,15 @@ function ResponseTimeChart({
           <div
             className={cn(
               "mt-0.5 font-mono text-[12.5px] font-medium",
-              hover.ok ? "text-up-text" : "text-down-text",
+              !hover.ok
+                ? "text-down-text"
+                : hover.slow
+                  ? "text-degraded-text"
+                  : "text-up-text",
             )}
           >
             {hover.ok
-              ? `OK · ${fmtMs(hover.ms ?? 0)}`
+              ? `${hover.slow ? "SLOW" : "OK"} · ${fmtMs(hover.ms ?? 0)}`
               : "FAIL"}
           </div>
         </div>

@@ -72,6 +72,19 @@ describe("createSubscriberNotifier", () => {
     expect(text).not.toContain("Error:");
   });
 
+  it("uses degraded / recovered wording for performance incidents", async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const { notify } = notifier({ mailer: { send } as unknown as Mailer });
+    await notify(MONITOR, "opened", "Response time 900 ms exceeded 500 ms", "performance");
+    const [, subject, text] = send.mock.calls[0] as unknown as [string, string, string];
+    expect(subject).toBe("[DEGRADED] site — API status page");
+    expect(text).toContain("degraded performance");
+    expect(text).toContain("Issue:");
+    await notify(MONITOR, "resolved", null, "performance");
+    const [, resolvedSubject] = send.mock.calls[2] as unknown as [string, string, string];
+    expect(resolvedSubject).toBe("[RECOVERED] site — API status page");
+  });
+
   it("skips silently with ONE warn when SMTP is unconfigured (repeat calls)", async () => {
     const mailer = null;
     const lookup = vi.fn();

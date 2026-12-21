@@ -31,14 +31,22 @@ export function incidentTelegramMessage(
   link?: string,
 ): string {
   const down = event === "opened";
-  const title = down ? `🔴 ${monitor.name} is DOWN` : `🟢 ${monitor.name} is back UP`;
+  const performance = outcome.kind === "performance";
+  const title = performance
+    ? down
+      ? `🟡 ${monitor.name} is DEGRADED`
+      : `🟢 ${monitor.name} is back to normal`
+    : down
+      ? `🔴 ${monitor.name} is DOWN`
+      : `🟢 ${monitor.name} is back UP`;
   const lines = [
     `<b>${escapeTelegramHtml(title)}</b>`,
     `Target: <code>${escapeTelegramHtml(monitor.target)}</code> (${monitor.type})`,
   ];
   if (down) {
-    lines.push(`Error: ${escapeTelegramHtml(outcome.error ?? "unknown")}`);
-  } else {
+    lines.push(`${performance ? "Issue" : "Error"}: ${escapeTelegramHtml(outcome.error ?? "unknown")}`);
+  }
+  if (!down || performance) {
     lines.push(`Response time: ${outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–"}`);
   }
   if (link) lines.push(link);

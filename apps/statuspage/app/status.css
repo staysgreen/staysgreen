@@ -46,6 +46,12 @@
   border: 1px solid #f3c2bd;
 }
 
+.sp-banner-degraded {
+  background: #fff7e6;
+  color: #92400e;
+  border: 1px solid #f5d08a;
+}
+
 .sp-banner-maintenance {
   background: #eef2ff;
   color: #3b4fc0;
@@ -180,7 +186,7 @@
 }
 
 .sp-bar.sp-degraded {
-  background: #f5a623;
+  background: #d97706;
 }
 
 /* scheduled maintenance windows */
@@ -243,7 +249,7 @@
 
 .sp-update {
   position: relative;
-  padding: 0 0 10px 18px;
+  padding: 0 0 10px 14px;
   border-left: 2px solid #e3e8f0;
   font-size: 0.82rem;
   color: #3a4356;
@@ -254,22 +260,25 @@
   border-left-color: transparent;
 }
 
+.sp-update-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .sp-update-chip {
-  position: absolute;
-  left: -11px;
-  top: 0;
+  flex: none;
   font-size: 0.62rem;
   padding: 2px 7px;
 }
 
 .sp-update-time {
-  margin-left: 16px;
   color: #5b6473;
   font-size: 0.74rem;
 }
 
 .sp-update-author {
-  margin-left: 8px;
   color: #5b6473;
   font-size: 0.74rem;
   font-weight: 600;
@@ -378,57 +387,6 @@
   margin: 0 0 8px;
 }
 
-/* ---- dark mode (public pages follow the OS preference) ---- */
-
-@media (prefers-color-scheme: dark) {
-  .sp-subscribe,
-  .sp-result,
-  .sp-incident,
-  .sp-row {
-    background: #1b2230;
-    border-color: #2c3648;
-  }
-
-  .sp-bar.sp-none {
-    background: #2c3648;
-  }
-
-  .sp-subscribe-input {
-    border-color: #2c3648;
-    color: #e6eaf2;
-  }
-
-  .sp-banner-ok {
-    background: #10261a;
-    color: #4fd18d;
-    border-color: #1f4a33;
-  }
-
-  .sp-banner-down {
-    background: #2a1214;
-    color: #f08d85;
-    border-color: #5c2b28;
-  }
-
-  .sp-banner-maintenance {
-    background: #171d3a;
-    color: #93a2f5;
-    border-color: #2c3672;
-  }
-
-  .sp-subscribe-success {
-    color: #4fd18d;
-  }
-
-  .sp-subscribe-error {
-    color: #f08d85;
-  }
-
-  .sp-incident-msg {
-    color: #c3cbda;
-  }
-}
-
 /* ---- component groups ---- */
 
 .sp-group {
@@ -459,7 +417,7 @@
 }
 
 .sp-badge.sp-degraded {
-  background: #f5a623;
+  background: #b45309;
 }
 
 /* ---- 404 not-found ---- */
@@ -514,5 +472,106 @@
 
   .sp-uptime {
     flex: 1 1 auto;
+  }
+}
+
+/* ---- dark mode (public pages follow the OS preference) ----
+   Placed last so it overrides the base component styles above. */
+@media (prefers-color-scheme: dark) {
+  html,
+  body {
+    background: #0a0f18;
+  }
+
+  .sp-container {
+    color: #e6eaf2;
+  }
+
+  .sp-group {
+    background: #111826;
+    border-color: #2c3648;
+  }
+
+  .sp-row,
+  .sp-incident,
+  .sp-window,
+  .sp-upcoming .sp-window,
+  .sp-subscribe,
+  .sp-result {
+    background: #1b2230;
+    border-color: #2c3648;
+  }
+
+  .sp-result-ok {
+    background: #10261a;
+    border-color: #1f4a33;
+  }
+
+  .sp-muted,
+  .sp-uptime,
+  .sp-last,
+  .sp-update-time,
+  .sp-update-author {
+    color: #9aa6ba;
+  }
+
+  .sp-incident-msg,
+  .sp-update {
+    color: #c3cbda;
+  }
+
+  .sp-update {
+    border-left-color: #2c3648;
+  }
+
+  .sp-badge.sp-degraded {
+    background: #b45309;
+  }
+
+  .sp-bar.sp-none {
+    background: #2c3648;
+  }
+
+  .sp-subscribe-input {
+    border-color: #2c3648;
+    color: #e6eaf2;
+  }
+
+  .sp-banner-ok {
+    background: #10261a;
+    color: #4fd18d;
+    border-color: #1f4a33;
+  }
+
+  .sp-banner-down {
+    background: #2a1214;
+    color: #f08d85;
+    border-color: #5c2b28;
+  }
+
+  .sp-banner-degraded {
+    background: #2c1f0a;
+    color: #f5b942;
+    border-color: #5c4215;
+  }
+
+  .sp-banner-maintenance {
+    background: #171d3a;
+    color: #93a2f5;
+    border-color: #2c3672;
+  }
+
+  .sp-banner-info {
+    background: #102a2e;
+    color: #67d4d9;
+    border-color: #1e4b50;
+  }
+
+  .sp-subscribe-success {
+    color: #4fd18d;
+  }
+
+  .sp-subscribe-error {
+    color: #f08d85;
   }
 }

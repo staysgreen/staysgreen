@@ -30,7 +30,7 @@ import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
 
 type TypeFilter = "all" | "http" | "tcp" | "ping" | "ssl" | "dns" | "push";
-type StatusFilter = "all" | "up" | "down" | "paused";
+type StatusFilter = "all" | "up" | "degraded" | "down" | "paused";
 type SortKey = "name-asc" | "name-desc" | "status" | "uptime";
 
 const SORT_LABELS: Record<SortKey, string> = {
@@ -40,12 +40,13 @@ const SORT_LABELS: Record<SortKey, string> = {
   uptime: "Uptime 24h",
 };
 
-/** down first (needs attention), then pending, up, paused. */
+/** down first (needs attention), then degraded, pending, up, paused. */
 const STATUS_RANK: Record<Monitor["status"], number> = {
   down: 0,
-  pending: 1,
-  up: 2,
-  paused: 3,
+  degraded: 1,
+  pending: 2,
+  up: 3,
+  paused: 4,
 };
 
 /**
@@ -199,6 +200,7 @@ export default function MonitorsList({
           <SelectContent>
             <SelectItem value="all">All statuses</SelectItem>
             <SelectItem value="up">Up</SelectItem>
+            <SelectItem value="degraded">Degraded</SelectItem>
             <SelectItem value="down">Down</SelectItem>
             <SelectItem value="paused">Paused</SelectItem>
           </SelectContent>
@@ -274,7 +276,11 @@ export default function MonitorsList({
                 key={m.id}
                 data-state={selected.has(m.id) ? "selected" : undefined}
                 className={`rounded-lg border border-border bg-card px-3 py-2.5 ${
-                  m.status === "down" ? "border-down/30" : ""
+                  m.status === "down"
+                    ? "border-down/30"
+                    : m.status === "degraded"
+                      ? "border-degraded/40"
+                      : ""
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -366,7 +372,9 @@ export default function MonitorsList({
                     className={
                       m.status === "down"
                         ? "bg-down/[0.03] hover:bg-down/[0.06]"
-                        : undefined
+                        : m.status === "degraded"
+                          ? "bg-degraded/[0.04] hover:bg-degraded/[0.07]"
+                          : undefined
                     }
                   >
                     {canWrite && (

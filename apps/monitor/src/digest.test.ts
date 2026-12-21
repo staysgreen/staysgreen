@@ -134,6 +134,18 @@ describe("digestEmailMessage (composition)", () => {
     expect(message.html).not.toContain("DB <primary>");
   });
 
+  it("summarises degraded monitors and colours their status dot", () => {
+    const degraded = digestEmailMessage({
+      workspaceName: "Team",
+      periodStart: PERIOD_START,
+      monitors: [{ name: "API", status: "degraded", uptime7d: 100 }],
+      incidents: [],
+    });
+    expect(degraded.text).toContain("0 of 1 monitors up, 1 degraded");
+    expect(degraded.text).toContain("API: DEGRADED");
+    expect(degraded.html).toContain("#d97706");
+  });
+
   it("renders a no-monitor workspace without a table", () => {
     const empty = digestEmailMessage({
       workspaceName: "Empty",
@@ -257,6 +269,7 @@ describe("digest tick (fake ops + fake mailer)", () => {
 
   it("startDigestScheduler scans immediately and on the interval, then stops", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(MONDAY_905);
     try {
       const listDue = vi.fn().mockResolvedValue([]);
       const ops = fakeOps({

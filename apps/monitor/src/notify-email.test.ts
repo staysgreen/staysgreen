@@ -44,4 +44,14 @@ describe("incidentEmailMessage", () => {
     expect(msg.subject).toBe("[UP] My site is back up");
     expect(msg.text).toContain("back UP");
   });
+
+  it("builds DEGRADED / RECOVERED messages for performance incidents", () => {
+    const opened = incidentEmailMessage(monitor, "opened", "Response time 900 ms exceeded the 500 ms threshold", "performance");
+    expect(opened.subject).toBe("[DEGRADED] My site is degraded");
+    expect(opened.text).toContain("900 ms exceeded");
+
+    const resolved = incidentEmailMessage(monitor, "resolved", null, "performance");
+    expect(resolved.subject).toBe("[RECOVERED] My site is back to normal");
+    expect(resolved.text).toContain("back to normal");
+  });
 });

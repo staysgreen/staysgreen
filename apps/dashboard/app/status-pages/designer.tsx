@@ -183,7 +183,7 @@ export default function StatusPageDesigner({
               groupId: assignments[id] ?? null,
               uptime:
                 pub.uptime24h !== null ? `${pub.uptime24h}% uptime (24h)` : null,
-              checks: pub.recentChecks.map((c) => c.ok),
+              checks: pub.recentChecks.map((c) => ({ ok: c.ok, slow: c.slow })),
             },
           ];
         }

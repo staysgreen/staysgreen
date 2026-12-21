@@ -26,6 +26,8 @@ export function isPrimaryHost(host: string | null): boolean {
 
 export interface PublicCheck {
   ok: boolean;
+  /** True when the check succeeded but exceeded the monitor's slow threshold. */
+  slow?: boolean;
   checkedAt: string;
 }
 
@@ -105,6 +107,8 @@ export interface PublicIncident {
   id: string;
   monitorId: string;
   monitorName: string;
+  /** "performance" = degraded response-time incident; "availability" = down. */
+  kind?: "availability" | "performance";
   message: string | null;
   startedAt: string;
   /** null while the incident is ongoing. */
@@ -128,7 +132,14 @@ function statusBadge(status: string, isInMaintenance?: boolean) {
   if (isInMaintenance) {
     return <span className="sp-badge sp-maintenance">maintenance</span>;
   }
-  const cls = status === "up" ? "ok" : status === "down" ? "down" : "other";
+  const cls =
+    status === "up"
+      ? "ok"
+      : status === "degraded"
+        ? "degraded"
+        : status === "down"
+          ? "down"
+          : "other";
   return <span className={`sp-badge sp-${cls}`}>{status}</span>;
 }
 
@@ -200,7 +211,9 @@ export async function StatusPageView({
   history?: PublicHistory | null;
 }) {
   const isDown = (m: PublicMonitor) => m.status === "down" && !m.isInMaintenance;
+  const isDegraded = (m: PublicMonitor) => m.status === "degraded" && !m.isInMaintenance;
   const anyDown = page.monitors.some(isDown);
+  const anyDegraded = page.monitors.some(isDegraded);
   const anyMaintenance = page.monitors.some((m) => m.isInMaintenance);
   const allOk = page.monitors.every((m) => m.status === "up");
 
@@ -232,8 +245,10 @@ export async function StatusPageView({
             m.recentChecks.map((c, i) => (
               <div
                 key={i}
-                className={`sp-bar ${c.ok ? "sp-ok" : "sp-fail"}`}
-                title={`${new Date(c.checkedAt).toLocaleString()} — ${c.ok ? "ok" : "failed"}`}
+                className={`sp-bar ${!c.ok ? "sp-fail" : c.slow ? "sp-degraded" : "sp-ok"}`}
+                title={`${new Date(c.checkedAt).toLocaleString()} — ${
+                  !c.ok ? "failed" : c.slow ? "slow (available)" : "ok"
+                }`}
               />
             ))
           )}
@@ -285,14 +300,22 @@ export async function StatusPageView({
 
       <div
         className={`sp-banner ${
-          anyDown ? "sp-banner-down" : anyMaintenance ? "sp-banner-maintenance" : "sp-banner-ok"
+          anyDown
+            ? "sp-banner-down"
+            : anyDegraded
+              ? "sp-banner-degraded"
+              : anyMaintenance
+                ? "sp-banner-maintenance"
+                : "sp-banner-ok"
         }`}
       >
         {anyDown
           ? "Some systems are experiencing issues"
-          : anyMaintenance
-            ? "Maintenance in progress — checks are running but no incidents will be raised"
-            : "All systems operational"}
+          : anyDegraded
+            ? "Some systems are experiencing degraded performance"
+            : anyMaintenance
+              ? "Maintenance in progress — checks are running but no incidents will be raised"
+              : "All systems operational"}
         {allOk && overall90d !== null ? (
           <span className="sp-banner-sub">90-day uptime {overall90d}%</span>
         ) : null}
@@ -357,6 +380,9 @@ export async function StatusPageView({
                 <li key={inc.id} className="sp-incident">
                   <div className="sp-row-top">
                     <span className="sp-name">{inc.monitorName}</span>
+                    {inc.kind === "performance" ? (
+                      <span className="sp-badge sp-degraded">performance</span>
+                    ) : null}
                     {end ? (
                       <span className="sp-badge sp-ok">resolved</span>
                     ) : (
@@ -368,23 +394,25 @@ export async function StatusPageView({
                     <ol className="sp-updates">
                       {inc.updates.map((u, idx) => (
                         <li key={idx} className="sp-update">
-                          <span
-                            className="sp-badge sp-update-chip"
-                            style={{
-                              background:
-                                u.status === "investigating"
-                                  ? "#e5484d"
-                                  : u.status === "identified"
-                                    ? "#f5a623"
-                                    : u.status === "monitoring"
-                                      ? "#6478f0"
-                                      : "#1db584",
-                            }}
-                          >
-                            {u.status}
-                          </span>
-                          <span className="sp-update-time">{new Date(u.createdAt).toLocaleString()}</span>
-                          {u.authorName ? <span className="sp-update-author">{u.authorName}</span> : null}
+                          <div className="sp-update-head">
+                            <span
+                              className="sp-badge sp-update-chip"
+                              style={{
+                                background:
+                                  u.status === "investigating"
+                                    ? "#e5484d"
+                                    : u.status === "identified"
+                                      ? "#b45309"
+                                      : u.status === "monitoring"
+                                        ? "#6478f0"
+                                        : "#1db584",
+                              }}
+                            >
+                              {u.status}
+                            </span>
+                            <span className="sp-update-time">{new Date(u.createdAt).toLocaleString()}</span>
+                            {u.authorName ? <span className="sp-update-author">{u.authorName}</span> : null}
+                          </div>
                           <div className="sp-update-msg">{u.message}</div>
                         </li>
                       ))}

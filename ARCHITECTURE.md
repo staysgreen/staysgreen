@@ -41,10 +41,30 @@ self-host-friendly deployment.
 ### Monitoring behavior
 
 - **Failure threshold:** each monitor has `failure_threshold` (1–10). A monitor
-  flips to `down` and opens an incident only after N *consecutive* failed
-  checks. Any success resets the counter. The counter is persisted in
+  flips to `down` and opens an availability incident only after N *consecutive*
+  failed checks. Any success resets the counter. The counter is persisted in
   `monitors.consecutive_failures`, so worker restarts do not lose state. The
   state machine is pure (`apps/monitor/src/incident.ts`).
+- **Response-time degradation:** each monitor can set
+  `response_time_threshold_ms` (50–60,000 ms; `null` = disabled) and
+  `response_time_threshold_consecutive` (1–10, default 3). A successful check
+  whose `response_time_ms` is strictly greater than the threshold is slow.
+  After N consecutive slow checks the monitor flips to `degraded` and opens a
+  `performance` incident; a normal/fast success flips it back to `up` and
+  resolves that incident. Slow checks remain successful availability checks
+  (they reset `consecutive_failures` and count as OK for uptime), and the check
+  row persists a `slow` flag for UI clarity. Checks that do not report a
+  response time (push/heartbeat) ignore the threshold. Counters are persisted
+  (`monitors.consecutive_slow`). Degraded→down escalates: the open performance
+  incident is resolved as superseded and an availability incident opens, so
+  at most one incident stays open per monitor condition and channels are not
+  sent a misleading recovery notice for the escalation. Failures below the
+  failure threshold keep `degraded` and reset the slow streak.
+- **Incident kinds:** `incidents.kind` is `availability` (default, existing
+  rows unchanged) or `performance`. Both kinds follow the same open/resolve
+  lifecycle, synthetic auto-resolve timeline updates, subscriber fan-out and
+  per-channel `notify_on` rules; performance notifications carry
+  `outcome.kind = "performance"` and use degraded wording.
 - **Push/heartbeat monitors:** `monitor_type = 'push'` with a `push_token`,
   `last_pushed_at` and `grace_seconds`. External jobs call
   `GET|POST /v1/push/:token` (no auth; the token is the secret). The worker
@@ -78,7 +98,9 @@ self-host-friendly deployment.
   accepts `notificationChannelIds: string[]` per monitor.
 - **Delivery preference:** `notify_on` is `all` (default), `down_only` or
   `recovery_only`, enforced by a Zod enum and a database CHECK constraint, and
-  filtered by the pure `shouldNotifyFor` helper in the worker.
+  filtered by the pure `shouldNotifyFor` helper in the worker. The same rules
+  apply to availability and performance incidents (`down_only` receives
+  incident openings of both kinds; `recovery_only` receives resolutions).
 - **Generic webhooks:** any HTTPS endpoint with an optional
   `webhook_secret`. Every attempt carries
   `X-Monitoring-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw JSON body.
@@ -152,10 +174,17 @@ owner to admin in one transaction.
 - Branding: logo URL, accent colour, background colour; optional R2 upload.
 - Component groups, incident history, announcements, maintenance notices.
 - Custom domains are DNS-verified before they resolve.
+- Degraded monitors render as `degraded` rows with amber badges, component
+  groups derive `degraded` when any member is degraded (maintenance still
+  silences; down wins), and the page banner distinguishes degraded performance
+  from outages/maintenance. Recent-check bars colour slow-but-OK checks amber;
+  the 90-day history bars stay availability-based (`ok/total`), since slow
+  checks are successful availability checks. Public JSON includes incident
+  `kind` and check `slow` flags.
 - RSS 2.0 feed of the 30 most recent incidents (open + resolved) at
   `/{slug}/feed.xml`, `/feed.xml` on custom-domain hosts, and
   `GET /v1/public/status-pages/:slug/feed` on the API.
-- Embeddable status badges and a public JSON summary.
+- Embeddable status badges (including `degraded`) and a public JSON summary.
 
 ## 3. Repository layout
 

@@ -166,6 +166,35 @@ describe("core MCP tools", () => {
     expect(noMeta.isError).toBe(true);
   });
 
+  it("accepts response-time degradation fields on monitor create/update schemas", () => {
+    const { runtime } = makeRuntime();
+    const tools = createCoreTools(runtime);
+    const create = tools.find((t) => t.name === "monitors_create")!;
+    const parsedCreate = create.inputSchema.safeParse({
+      name: "api",
+      type: "http",
+      target: "https://example.com",
+      responseTimeThresholdMs: 1200,
+      responseTimeThresholdConsecutive: 4,
+    });
+    expect(parsedCreate.success).toBe(true);
+    if (parsedCreate.success) {
+      expect(parsedCreate.data).toMatchObject({
+        responseTimeThresholdMs: 1200,
+        responseTimeThresholdConsecutive: 4,
+      });
+    }
+    const update = tools.find((t) => t.name === "monitors_update")!;
+    expect(
+      update.inputSchema.safeParse({
+        id: ID,
+        responseTimeThresholdMs: null,
+        responseTimeThresholdConsecutive: 2,
+      }).success,
+    ).toBe(true);
+    expect(update.inputSchema.safeParse({ id: ID, responseTimeThresholdMs: 10 }).success).toBe(false);
+  });
+
   it("formats push URLs and handles API errors", async () => {
     expect(formatPushUrl({ id: ID, type: "push", pushToken: "tok" }, "https://api.example.com/")).toEqual({
       monitorId: ID,

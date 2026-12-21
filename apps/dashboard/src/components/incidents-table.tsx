@@ -262,7 +262,14 @@ export default function IncidentsTable({
                       {i.resolvedAt ? new Date(i.resolvedAt).toLocaleString() : <span className="text-down-text">open</span>}
                     </TableCell>
                     <TableCell className="py-2 text-[12.5px] text-muted-foreground">
-                      {i.message ?? "-"}
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        {i.kind === "performance" && (
+                          <span className="inline-flex shrink-0 items-center rounded-full border border-degraded/30 bg-degraded/10 px-2 py-0.5 text-[10.5px] font-medium tracking-wide text-degraded-text uppercase">
+                            performance
+                          </span>
+                        )}
+                        <span>{i.message ?? "-"}</span>
+                      </span>
                     </TableCell>
                     <TableCell className="py-2 text-[12.5px]">
                       {acknowledged ? (

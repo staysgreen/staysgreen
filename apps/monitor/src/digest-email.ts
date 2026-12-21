@@ -4,7 +4,7 @@
  * readable in dark-mode clients (neutral background, explicit text colors).
  */
 
-export type DigestMonitorStatus = "up" | "down" | "pending";
+export type DigestMonitorStatus = "up" | "degraded" | "down" | "pending";
 
 export interface DigestMonitorRow {
   name: string;
@@ -50,6 +50,7 @@ export function digestEmailMessage(input: DigestEmailInput): {
 } {
   const up = input.monitors.filter((m) => m.status === "up").length;
   const down = input.monitors.filter((m) => m.status === "down").length;
+  const degraded = input.monitors.filter((m) => m.status === "degraded").length;
   const subject = digestSubject(input.workspaceName, up, input.monitors.length);
   const periodEnd = new Date(input.periodStart.getTime() + 7 * 86_400_000);
   const range = `${shortDate(input.periodStart)} – ${shortDate(new Date(periodEnd.getTime() - 1))}`;
@@ -58,6 +59,7 @@ export function digestEmailMessage(input: DigestEmailInput): {
     input.monitors.length === 0
       ? "No monitors in this workspace yet."
       : `${up} of ${input.monitors.length} monitors up` +
+        (degraded > 0 ? `, ${degraded} degraded` : "") +
         (down > 0 ? `, ${down} down` : "") +
         `, ${input.incidents.length} incident${input.incidents.length === 1 ? "" : "s"} this week.`;
 
@@ -157,6 +159,7 @@ export function digestEmailMessage(input: DigestEmailInput): {
 
 const DIGEST_DOT_COLORS: Record<DigestMonitorStatus, string> = {
   up: "#16a34a",
+  degraded: "#d97706",
   down: "#dc2626",
   pending: "#d97706",
 };

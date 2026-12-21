@@ -34,6 +34,7 @@ export type SubscriberNotifier = (
   monitor: { id: string; name: string },
   event: "opened" | "resolved",
   outcomeError: string | null,
+  kind?: "availability" | "performance",
 ) => Promise<void>;
 
 export function createSubscriberNotifier(deps: SubscriberNotifierDeps): SubscriberNotifier {
@@ -42,7 +43,7 @@ export function createSubscriberNotifier(deps: SubscriberNotifierDeps): Subscrib
   let smtpWarned = false;
   let noBaseUrlWarned = false;
 
-  return async (monitor, event, outcomeError) => {
+  return async (monitor, event, outcomeError, kind) => {
     if (!deps.mailer) {
       if (!smtpWarned) {
         log.warn("SMTP_HOST not set — status page subscriber notifications disabled");
@@ -61,7 +62,9 @@ export function createSubscriberNotifier(deps: SubscriberNotifierDeps): Subscrib
     }
     const targets: SubscriberTarget[] = await lookup(monitor.id);
     await Promise.all(
-      targets.map((target) => notifyOne(deps.mailer!, deps.publicUrlBase!, log, target, monitor, event, outcomeError)),
+      targets.map((target) =>
+        notifyOne(deps.mailer!, deps.publicUrlBase!, log, target, monitor, event, outcomeError, kind),
+      ),
     );
   };
 }
@@ -74,6 +77,7 @@ async function notifyOne(
   monitor: { id: string; name: string },
   event: "opened" | "resolved",
   outcomeError: string | null,
+  kind?: "availability" | "performance",
 ): Promise<void> {
   const unsubscribeUrl = subscriptionUrl(publicUrlBase, target.token, "unsubscribe");
   const pageUrl = publicPageUrl(publicUrlBase, target.slug);
@@ -84,6 +88,7 @@ async function notifyOne(
     event,
     error: outcomeError,
     unsubscribeUrl,
+    kind,
   });
   const ok = await mailer.send(target.email, message.subject, message.text, message.html);
   if (!ok) {

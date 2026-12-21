@@ -24,6 +24,23 @@ describe("incidentWebhookPayload", () => {
     const payload = incidentWebhookPayload(monitor, "resolved", { responseTimeMs: 12, error: null });
     expect(payload.event).toBe("incident.resolved");
   });
+
+  it("carries the performance kind for degraded incidents", () => {
+    const payload = incidentWebhookPayload(monitor, "opened", {
+      responseTimeMs: 1200,
+      error: "Response time 1200 ms exceeded the 500 ms threshold",
+      kind: "performance",
+    });
+    expect(payload).toEqual({
+      event: "incident.opened",
+      monitor,
+      outcome: {
+        responseTimeMs: 1200,
+        error: "Response time 1200 ms exceeded the 500 ms threshold",
+        kind: "performance",
+      },
+    });
+  });
 });
 
 describe("webhookSignatureHeader", () => {

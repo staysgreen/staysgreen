@@ -71,6 +71,18 @@ Open <http://localhost:3001>, create the first account, and add a monitor.
 > The first account is a normal account with its own personal workspace. There
 > is no built-in "admin" account; workspace roles are managed per workspace.
 
+### Monitoring behavior
+
+Each monitor's retry/failure threshold controls how many consecutive failed
+checks are needed before it is marked `down`. You can also enable optional
+response-time degradation alerts on HTTP/TCP/ping/SSL/DNS monitors: set a slow
+threshold in milliseconds (50–60,000, empty = disabled) and how many
+consecutive slow-but-successful checks (1–10, default 3) should flip the
+monitor to `degraded` and open a performance incident. A normal/fast success
+returns the monitor to `up` and resolves the performance incident; slow checks
+still count as available for uptime. Heartbeat (push) monitors do not report a
+response time and ignore this setting.
+
 ## 3. Put it behind HTTPS
 
 Terminate TLS at a reverse proxy and forward the original `Host` header. The

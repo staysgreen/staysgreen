@@ -27,6 +27,23 @@ export const telegramChatIdSchema = z
   .string()
   .regex(/^-?\d{1,19}$/, "must be a numeric Telegram chat id (optional leading -)");
 
+/** Response-time degradation settings bounds (shared by create/update/UI). */
+export const RESPONSE_TIME_THRESHOLD_MS_MIN = 50;
+export const RESPONSE_TIME_THRESHOLD_MS_MAX = 60_000;
+export const RESPONSE_TIME_THRESHOLD_CONSECUTIVE_DEFAULT = 3;
+export const RESPONSE_TIME_THRESHOLD_CONSECUTIVE_MAX = 10;
+
+const responseTimeThresholdMsSchema = z
+  .number()
+  .int()
+  .min(RESPONSE_TIME_THRESHOLD_MS_MIN)
+  .max(RESPONSE_TIME_THRESHOLD_MS_MAX);
+const responseTimeThresholdConsecutiveSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(RESPONSE_TIME_THRESHOLD_CONSECUTIVE_MAX);
+
 function isSlackWebhookUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -130,6 +147,9 @@ export const createMonitorSchema = z
     intervalSeconds: z.number().int().min(10).max(86400).default(60),
     timeoutSeconds: z.number().int().min(1).max(60).default(30),
     failureThreshold: z.number().int().min(1).max(10).default(1),
+    responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
+    responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema
+      .default(RESPONSE_TIME_THRESHOLD_CONSECUTIVE_DEFAULT),
     notifyEmail: z.string().email().max(255).nullable().optional(),
     slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
     telegramChatId: telegramChatIdSchema.nullable().optional(),
@@ -226,7 +246,9 @@ export const updateMonitorSchema = z
     intervalSeconds: z.number().int().min(10).max(86400).optional(),
     timeoutSeconds: z.number().int().min(1).max(60).optional(),
     failureThreshold: z.number().int().min(1).max(10).optional(),
-    status: z.enum(["up", "down", "paused", "pending"]).optional(),
+    responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
+    responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema.optional(),
+    status: z.enum(["up", "degraded", "down", "paused", "pending"]).optional(),
     notifyEmail: z.string().email().max(255).nullable().optional(),
     slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
     telegramChatId: telegramChatIdSchema.nullable().optional(),

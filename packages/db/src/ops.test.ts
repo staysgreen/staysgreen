@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
   AUTO_RESOLVE_UPDATE_MESSAGE,
   auditRetentionCutoff,
   bucketizeDays,
@@ -166,6 +167,9 @@ const snakeRow = {
   status: "up",
   failure_threshold: 3,
   consecutive_failures: 2,
+  response_time_threshold_ms: 750,
+  response_time_threshold_consecutive: 4,
+  consecutive_slow: 2,
   notify_email: null,
   slack_webhook_url: null,
   telegram_chat_id: null,
@@ -187,6 +191,9 @@ describe("claimDueMonitors", () => {
     // threshold/counter survive the raw-SQL → camelCase hop (worker restarts rely on this)
     expect(m.failureThreshold).toBe(3);
     expect(m.consecutiveFailures).toBe(2);
+    expect(m.responseTimeThresholdMs).toBe(750);
+    expect(m.responseTimeThresholdConsecutive).toBe(4);
+    expect(m.consecutiveSlow).toBe(2);
   });
 
   it("never yields a NaN timeout even when a column is missing", async () => {
@@ -194,6 +201,34 @@ describe("claimDueMonitors", () => {
     const monitors = await claimDueMonitors(fakeDbWithRows([brokenRow]));
     const timeoutMs = monitors[0]!.timeoutSeconds * 1000;
     expect(Number.isFinite(timeoutMs)).toBe(true);
+  });
+
+  it("defaults disabled response-time settings when legacy rows lack the columns", async () => {
+    const legacyRow = {
+      ...snakeRow,
+      response_time_threshold_ms: undefined,
+      response_time_threshold_consecutive: undefined,
+      consecutive_slow: undefined,
+    };
+    const [m] = await claimDueMonitors(fakeDbWithRows([legacyRow]));
+    expect(m!.responseTimeThresholdMs).toBeNull();
+    expect(m!.responseTimeThresholdConsecutive).toBe(3);
+    expect(m!.consecutiveSlow).toBe(0);
+  });
+
+  it("maps response-time settings on late push monitors too", async () => {
+    const pushRow = {
+      ...snakeRow,
+      type: "push",
+      push_token: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      response_time_threshold_ms: null,
+      response_time_threshold_consecutive: 5,
+      consecutive_slow: 0,
+    };
+    const [m] = await claimLatePushMonitors(fakeDbWithRows([pushRow]));
+    expect(m!.responseTimeThresholdMs).toBeNull();
+    expect(m!.responseTimeThresholdConsecutive).toBe(5);
+    expect(m!.consecutiveSlow).toBe(0);
   });
 
   it("passes the batch limit as a parameter", async () => {
@@ -584,6 +619,22 @@ describe("resolveOpenIncidents", () => {
     const { db, inserted, wasUpdated } = fakeResolveDb([], []);
     await resolveOpenIncidents(db, MONITOR_ID);
     expect(inserted).toHaveLength(0);
+    expect(wasUpdated()).toBe(1);
+  });
+
+  it("uses a custom synthetic message for performance incident resolution", async () => {
+    const { db, inserted, wasUpdated } = fakeResolveDb([{ id: INC_ID }], [{ status: "investigating" }]);
+    await resolveOpenIncidents(db, MONITOR_ID, {
+      kind: "performance",
+      message: AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
+    });
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toEqual({
+      incidentId: INC_ID,
+      userId: null,
+      status: "resolved",
+      message: AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
+    });
     expect(wasUpdated()).toBe(1);
   });
 });
