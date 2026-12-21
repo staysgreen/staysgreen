@@ -239,6 +239,13 @@
       "when": 1797840818471,
       "tag": "0033_curious_silver_samurai",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797841324396,
+      "tag": "0034_melted_colleen_wing",
+      "breakpoints": true
     }
   ]
 }

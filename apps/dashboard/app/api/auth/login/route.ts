@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
-import { API_URL } from "@/lib/api";
-import { backendLogin, sessionResponse } from "@/lib/auth-proxy";
+import {
+  backendLoginRequest,
+  sessionResponse,
+  setPendingTwoFactorCookie,
+} from "@/lib/auth-proxy";
 
 export async function POST(req: Request): Promise<Response> {
   const body = (await req.json().catch(() => null)) as { email?: string; password?: string } | null;
@@ -8,11 +11,20 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
-  const token = await backendLogin(body.email, body.password);
-  if (!token) {
+  const result = await backendLoginRequest(body.email, body.password);
+  if (result.kind === "invalid") {
     return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
   }
-  return sessionResponse(token);
+  if (result.kind === "two_factor") {
+    const res = NextResponse.json({
+      ok: true,
+      requiresTwoFactor: true,
+      expiresInSeconds: result.expiresInSeconds,
+    });
+    setPendingTwoFactorCookie(res, result.challengeToken, result.expiresInSeconds);
+    return res;
+  }
+  return sessionResponse(result.token);
 }
 
 export const dynamic = "force-dynamic";

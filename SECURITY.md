@@ -28,7 +28,7 @@ public disclosure.
 
 In scope:
 
-- Authentication and session handling (JWT, cookies, OAuth, invites, MCP tokens)
+- Authentication and session handling (JWT, cookies, OAuth, invites, MCP tokens, TOTP two-factor auth, recovery codes and pending login challenges)
 - Workspace isolation and authorization bypasses
 - SQL injection, XSS, SSRF and command injection
 - Secret leakage, unsafe defaults and Docker image issues
@@ -52,7 +52,19 @@ Out of scope:
   in production).
 - Keep `STATUSPAGE_PUBLIC_URL` on HTTPS.
 - Restrict `PRIMARY_STATUSPAGE_DOMAINS` to hosts you control.
-- Back up the database and test restores.
+- Back up the database and test restores. TOTP secrets are stored in the
+  database so recovery codes/challenges are hash-only; restrict database access
+  and protect backups.
+- Encourage users to enable two-factor authentication (Account → Security) and
+  store recovery codes offline. Recovery codes are single-use; pending login
+  challenges expire after 5 minutes and lock after 5 failed attempts.
+- Password reset uses single-use hashed e-mail tokens, revokes every session
+  and never issues a session or disables 2FA — signing in again still requires
+  the 2FA challenge. Password changes require an authenticated session and
+  likewise never bypass or disable 2FA.
+- If exposing the API directly, consider reverse-proxy rate limiting on
+  `/v1/auth/*` (in particular `/v1/auth/2fa/verify` and `/v1/auth/login`) for
+  multi-instance deployments.
 - Keep the images and dependencies up to date.
 - If MCP is enabled: serve `MCP_PUBLIC_URL` over HTTPS, create least-privilege
   tokens (avoid `danger:write`/`secrets:read` unless needed), review and revoke

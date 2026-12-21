@@ -26,8 +26,8 @@ self-host-friendly deployment.
 | Backend | **Hono on Node.js** | Web-standard `Request`/`Response`; no Express. Routes are unit-tested with `app.request()`. |
 | Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
 | UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
-| Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change/reset and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. Password reset and e-mail verification use hashed, single-use, time-limited tokens; verification is non-blocking (see Account security below). |
-| OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. |
+| Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change/reset and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. Password reset and e-mail verification use hashed, single-use, time-limited tokens; verification is non-blocking (see Account security below). Optional per-user TOTP two-factor authentication adds a short-lived pending challenge before the session is issued (see Two-factor authentication below). |
+| OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
 | Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar and keyword assertions. TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
@@ -49,9 +49,12 @@ self-host-friendly deployment.
   `POST /v1/auth/reset-password` validates the token and password rules
   (min 8 chars), atomically consumes the token, updates `password_hash`,
   revokes every active `user_sessions` row for the user, invalidates all of
-  the user's reset tokens and writes an `account.password_reset` audit entry
-  (fanned out to the user's workspaces). Expired tokens return `410
-  token_expired`; unknown/used tokens return `400 invalid_token`.
+  the user's reset tokens and pending 2FA challenges, and writes an
+  `account.password_reset` audit entry (fanned out to the user's workspaces).
+  Expired tokens return `410 token_expired`; unknown/used tokens return `400
+  invalid_token`. Password reset never bypasses 2FA: it does not issue a
+  session or change 2FA settings, so signing in afterwards still requires the
+  2FA challenge.
 - **E-mail verification:** `users.email_verified_at` is informational and
   never gates login or any feature. New password registrations start
   unverified and get a 24-hour single-use verification link when SMTP is
@@ -171,6 +174,45 @@ Workspace deletion requires the owner to type the workspace name and cascades
 through monitors, status pages, channels, maintenance windows and members.
 Ownership transfer promotes the target member to owner and demotes the current
 owner to admin in one transaction.
+
+### Two-factor authentication (TOTP)
+
+- **Optional and per-user:** users enable it under **Account → Security**. Standard
+  TOTP (RFC 6238: HMAC-SHA1, 6 digits, 30-second period, ±1 step drift window)
+  is implemented with `node:crypto` — no external service, no dependency on the
+  API side, and the QR code (`otpauth://` URI) is rendered locally in the
+  browser by `qrcode-generator` (never sent to a remote QR service).
+- **Enrollment:** `POST /v1/auth/2fa/setup` generates a 160-bit base32 secret
+  and stores it as a pending secret (15-minute expiry) on `users`;
+  `POST /v1/auth/2fa/enable` requires a valid 6-digit code, promotes the secret
+  to active (`two_factor_secret` + `two_factor_enabled_at`), and returns 10
+  single-use recovery codes **once**. Only SHA-256 hashes are persisted in
+  `user_recovery_codes`. `POST /v1/auth/2fa/recovery-codes/regenerate` and
+  `POST /v1/auth/2fa/disable` require proof of identity: the current password
+  (when the account has one) or a valid TOTP/recovery code.
+- **Login challenge:** password login (and the GitHub OAuth callback) verifies
+  the first factor, then — if 2FA is enabled — does not issue a JWT. It creates
+  a `two_factor_challenges` row (SHA-256 hash of a random token, 5-minute TTL,
+  `used_at` for atomic single use, `failed_attempts` capped at 5) and returns
+  the challenge. `POST /v1/auth/2fa/verify` checks a TOTP or recovery code,
+  consumes the challenge, and only then creates the revocable session. The
+  dashboard keeps the challenge token in an httpOnly cookie (`mos_2fa`) and
+  shows `/login/2fa` with an authenticator/recovery toggle and back navigation.
+  Non-2FA login is unchanged.
+- **Password reset stance:** Password reset (`POST /v1/auth/reset-password`)
+  changes the password and revokes all sessions/pending challenges, but it
+  never issues a session, disables 2FA or bypasses the login challenge;
+  signing in afterwards with the new password still requires the 2FA
+  challenge. Authenticated password changes likewise never touch 2FA
+  settings. Any future account-recovery flow must preserve this rule.
+- **Audit:** `two_factor.enabled`, `two_factor.disabled`,
+  `two_factor.challenge_failed`, `two_factor.recovery_code_used` and
+  `two_factor.recovery_codes_regenerated` are written to the workspace audit
+  trail (pre-auth events resolve the user's first workspace). Metadata carries
+  only coarse context such as `method` — never secrets or codes.
+- **Storage:** TOTP secrets are stored in `users` so verification is possible;
+  recovery codes and pending challenges are hash-only. Protect database
+  backups accordingly.
 
 ### MCP server (AI agents)
 

@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { API_URL } from "@/lib/api";
-import { setSessionCookie } from "@/lib/auth-proxy";
+import { setPendingTwoFactorCookie, setSessionCookie } from "@/lib/auth-proxy";
 
 /**
  * OAuth landing route on the dashboard. The API callback redirects here with
- * a one-hop JWT in the query; we validate it against the API (it must resolve
- * to a real session) before swapping it for the httpOnly session cookie.
+ * either a one-hop JWT (no 2FA) or a pending 2FA challenge token. Tokens are
+ * validated against the API before swapping for the httpOnly session cookie;
+ * challenge tokens move into the short-lived httpOnly challenge cookie and
+ * land on the 2FA step without issuing a session.
  */
 export async function GET(req: Request): Promise<Response> {
   // Next normalizes req.url to its own origin (e.g. localhost) — build the
@@ -15,7 +17,16 @@ export async function GET(req: Request): Promise<Response> {
   const origin = `${proto}://${host}`;
   const login = (error: string) => NextResponse.redirect(new URL(`/login?error=${error}`, origin));
 
-  const token = new URL(req.url).searchParams.get("token");
+  const params = new URL(req.url).searchParams;
+  const challenge = params.get("challenge");
+  if (challenge) {
+    if (challenge.length < 16) return login("oauth_failed");
+    const redirect = NextResponse.redirect(new URL("/login/2fa", origin));
+    setPendingTwoFactorCookie(redirect, challenge);
+    return redirect;
+  }
+
+  const token = params.get("token");
   if (!token) return login("oauth_failed");
 
   // confirm the token is a live session before trusting it

@@ -76,8 +76,10 @@ export function createPublicAccountRoutes(
     const updated = await repos.updateUserPassword(row.userId, await hashPassword(body.data.password));
     if (!updated) return c.json({ error: "invalid_token" }, 400);
     const revoked = await repos.revokeAllSessions(row.userId);
-    // Invalidate any other outstanding reset tokens for the account.
+    // Invalidate any other outstanding reset tokens and pending 2FA challenges
+    // for the account. 2FA itself is untouched: the next login still needs it.
     await repos.deletePasswordResetTokensForUser(row.userId);
+    await repos.deleteTwoFactorChallenges?.(row.userId);
     await auditAccountEvent(repos, row.userId, "account.password_reset", {
       sessionsRevoked: revoked,
     });

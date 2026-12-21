@@ -87,11 +87,24 @@ export default function AuthForm() {
       setBusy(false);
       return;
     }
+
+    const result = (await res.json().catch(() => null)) as {
+      requiresTwoFactor?: boolean;
+    } | null;
+    if (mode === "login" && result?.requiresTwoFactor) {
+      const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+      router.push(
+        `/login/2fa${safeNext !== "/" ? `?next=${encodeURIComponent(safeNext)}` : ""}`,
+      );
+      return;
+    }
+
     if (mode === "register") {
       toast.success("Account created. Welcome!");
     }
 
-    router.replace(nextPath.startsWith("/") ? nextPath : "/");
+    const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+    router.replace(safeNext);
     router.refresh();
   }
 

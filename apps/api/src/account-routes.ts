@@ -3,9 +3,23 @@ import { z } from "zod";
 import type { Mailer } from "@staysgreen/mailer";
 import { hashPassword, verifyPassword } from "./auth";
 import { sendVerificationEmail } from "./account-security";
-import { auditAccountEvent } from "./audit";
+import { audit, auditAccountEvent } from "./audit";
 import type { AppEnv } from "./app";
 import type { Repos } from "./repositories";
+import {
+  RECOVERY_CODE_LENGTH,
+  TOTP_ISSUER,
+  TWO_FACTOR_ENROLLMENT_TTL_SECONDS,
+  buildOtpauthUri,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hasTwoFactorEnabled,
+  hashRecoveryCode,
+  isTotpCodeFormat,
+  normalizeRecoveryCode,
+  verifyTotp,
+} from "./two-factor";
+import { twoFactorEnableSchema, twoFactorProofSchema } from "./validation";
 
 const updateProfileSchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -16,10 +30,50 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(200),
 });
 
+type ProofResult =
+  | { ok: true; method: "password" | "totp" | "recovery" }
+  | { ok: false; error: "invalid_current_password" | "invalid_code" };
+
 /**
- * Account-level routes (the user, not the active workspace): profile, password
- * and revocable login sessions. Mounted under /v1/auth after the auth
- * middleware, next to the existing GET /v1/auth/me.
+ * Checks a re-authentication proof: the current password (when the account has
+ * one) or a valid TOTP / single-use recovery code. A successful recovery-code
+ * proof consumes that code.
+ */
+async function verifyAccountProof(
+  repos: Repos,
+  user: { id: string; passwordHash: string | null; twoFactorSecret: string | null; twoFactorEnabledAt: Date | null },
+  input: { currentPassword?: string; code?: string },
+): Promise<ProofResult> {
+  let passwordFailed = false;
+  let codeFailed = false;
+
+  if (input.currentPassword) {
+    if (user.passwordHash && (await verifyPassword(input.currentPassword, user.passwordHash))) {
+      return { ok: true, method: "password" };
+    }
+    passwordFailed = true;
+  }
+
+  if (input.code && hasTwoFactorEnabled(user) && user.twoFactorSecret) {
+    const code = input.code.trim();
+    if (isTotpCodeFormat(code)) {
+      if (verifyTotp(user.twoFactorSecret, code)) return { ok: true, method: "totp" };
+    } else if (normalizeRecoveryCode(code).length === RECOVERY_CODE_LENGTH) {
+      if (await repos.consumeRecoveryCode(user.id, hashRecoveryCode(code))) {
+        return { ok: true, method: "recovery" };
+      }
+    }
+    codeFailed = true;
+  }
+
+  if (passwordFailed && !codeFailed) return { ok: false, error: "invalid_current_password" };
+  return { ok: false, error: "invalid_code" };
+}
+
+/**
+ * Account-level routes (the user, not the active workspace): profile, password,
+ * revocable login sessions and two-factor authentication. Mounted under
+ * /v1/auth after the auth middleware, next to the existing GET /v1/auth/me.
  */
 export interface AccountRouteOptions {
   /** Optional SMTP mailer for resend-verification. */
@@ -55,7 +109,8 @@ export function createAccountRoutes(
   /**
    * Changes the password. Accounts created through OAuth have no password yet
    * and may set one without proving a previous value; password accounts must
-   * provide the current password.
+   * provide the current password. Password changes never touch two-factor
+   * authentication (they cannot bypass or disable it).
    */
   app.post("/password", async (c) => {
     const body = changePasswordSchema.safeParse(await c.req.json().catch(() => null));
@@ -101,6 +156,128 @@ export function createAccountRoutes(
       });
     }
     return c.json({ ok: true }, 202);
+  });
+
+  // ---- two-factor authentication ----
+
+  /** Enrollment status for the account security settings screen. */
+  app.get("/2fa/status", async (c) => {
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    const enabled = hasTwoFactorEnabled(user);
+    return c.json({
+      enabled,
+      enabledAt: enabled ? (user.twoFactorEnabledAt ?? null) : null,
+      recoveryCodesRemaining: enabled ? await repos.countUnusedRecoveryCodes(user.id) : 0,
+      hasPassword: Boolean(user.passwordHash),
+    });
+  });
+
+  /**
+   * Starts enrollment: generates a fresh base32 secret + otpauth URI, stored
+   * only as a pending secret until a valid TOTP code confirms it. Existing
+   * enabled 2FA must be disabled first.
+   */
+  app.post("/2fa/setup", async (c) => {
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    if (hasTwoFactorEnabled(user)) return c.json({ error: "already_enabled" }, 409);
+
+    const secret = generateTotpSecret();
+    const expiresAt = new Date(Date.now() + TWO_FACTOR_ENROLLMENT_TTL_SECONDS * 1000);
+    await repos.setTwoFactorPending(user.id, secret, expiresAt);
+    return c.json({
+      secret,
+      otpauthUri: buildOtpauthUri({ secret, accountName: user.email, issuer: TOTP_ISSUER }),
+      issuer: TOTP_ISSUER,
+      account: user.email,
+      expiresAt: expiresAt.toISOString(),
+      expiresInSeconds: TWO_FACTOR_ENROLLMENT_TTL_SECONDS,
+    });
+  });
+
+  /**
+   * Confirms enrollment with a valid 6-digit code and returns the 10
+   * single-use recovery codes once. Only hashes are persisted.
+   */
+  app.post("/2fa/enable", async (c) => {
+    const body = twoFactorEnableSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    if (hasTwoFactorEnabled(user)) return c.json({ error: "already_enabled" }, 409);
+
+    const pendingSecret = user.twoFactorPendingSecret;
+    if (!pendingSecret) return c.json({ error: "setup_required" }, 400);
+    if (!user.twoFactorPendingExpiresAt || user.twoFactorPendingExpiresAt.getTime() <= Date.now()) {
+      return c.json({ error: "setup_expired" }, 400);
+    }
+    if (!verifyTotp(pendingSecret, body.data.code)) {
+      return c.json({ error: "invalid_code" }, 400);
+    }
+
+    const recoveryCodes = generateRecoveryCodes();
+    // Persist hashes before flipping the active flag so a failure never leaves
+    // 2FA enabled without recovery codes.
+    await repos.replaceRecoveryCodes(user.id, recoveryCodes.map(hashRecoveryCode));
+    await repos.activateTwoFactor(user.id, pendingSecret);
+    await audit(c, repos, "two_factor.enabled", { type: "account", id: user.id }, { method: "totp" });
+    return c.json({ ok: true, recoveryCodes });
+  });
+
+  /** Disables 2FA after proving the current password or a TOTP/recovery code. */
+  app.post("/2fa/disable", async (c) => {
+    const body = twoFactorProofSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    if (!hasTwoFactorEnabled(user)) return c.json({ error: "not_enabled" }, 409);
+
+    const proof = await verifyAccountProof(repos, user, body.data);
+    if (!proof.ok) return c.json({ error: proof.error }, 400);
+    if (proof.method === "recovery") {
+      await audit(c, repos, "two_factor.recovery_code_used", { type: "account", id: user.id }, {
+        method: "recovery",
+        context: "disable",
+      });
+    }
+
+    await repos.clearTwoFactor(user.id);
+    await repos.deleteRecoveryCodes(user.id);
+    await repos.deleteTwoFactorChallenges(user.id);
+    await audit(c, repos, "two_factor.disabled", { type: "account", id: user.id }, null);
+    return c.json({ ok: true });
+  });
+
+  /** Replaces all recovery codes (shows the new set once) after re-auth proof. */
+  app.post("/2fa/recovery-codes/regenerate", async (c) => {
+    const body = twoFactorProofSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const user = await repos.getUserById(c.get("userId"));
+    if (!user) return c.json({ error: "not_found" }, 404);
+    if (!hasTwoFactorEnabled(user)) return c.json({ error: "not_enabled" }, 409);
+
+    const proof = await verifyAccountProof(repos, user, body.data);
+    if (!proof.ok) return c.json({ error: proof.error }, 400);
+    if (proof.method === "recovery") {
+      await audit(c, repos, "two_factor.recovery_code_used", { type: "account", id: user.id }, {
+        method: "recovery",
+        context: "regenerate",
+      });
+    }
+
+    const recoveryCodes = generateRecoveryCodes();
+    await repos.replaceRecoveryCodes(user.id, recoveryCodes.map(hashRecoveryCode));
+    await audit(c, repos, "two_factor.recovery_codes_regenerated", { type: "account", id: user.id }, {
+      count: recoveryCodes.length,
+    });
+    return c.json({ recoveryCodes });
   });
 
   /** Active sessions for the account, newest activity first. */

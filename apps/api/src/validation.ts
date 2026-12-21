@@ -32,6 +32,32 @@ export const verifyEmailSchema = z.object({
   token: z.string().min(1).max(256),
 });
 
+// ---- two-factor authentication (TOTP + recovery codes) ----
+
+/** Confirm enrollment: exactly six digits from the authenticator app. */
+export const twoFactorEnableSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "code must be 6 digits"),
+});
+
+/** Complete a pending login challenge with a TOTP or recovery code. */
+export const twoFactorVerifySchema = z.object({
+  challengeToken: z.string().trim().min(16).max(128),
+  code: z.string().trim().min(4).max(64),
+});
+
+/** Re-authentication proof for disabling 2FA or regenerating recovery codes. */
+export const twoFactorProofSchema = z
+  .object({
+    currentPassword: z.string().max(200).optional(),
+    code: z.string().trim().min(4).max(64).optional(),
+  })
+  .refine((v) => Boolean(v.currentPassword) || Boolean(v.code), {
+    message: "currentPassword or code is required",
+  });
+
 const targetSchema = z.string().min(1).max(2000);
 
 /** Slack incoming-webhook URL: https://hooks.slack.com/<path>. */
