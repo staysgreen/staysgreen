@@ -573,6 +573,67 @@ systemctl list-timers staysgreen-backup.timer
 journalctl -u staysgreen-backup.service
 ```
 
+### Configuration export & migration
+
+Full backups remain the right tool for disaster recovery. To copy or restore
+workspace configuration between instances (or keep it in version control),
+owners and admins can use **Settings → Import & export** in the dashboard, or
+the API directly:
+
+```bash
+# Safe-to-share export (secrets redacted)
+curl -fsS -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
+  https://api.example.com/v1/workspace-config/export > workspace-config.json
+
+# Full migration export (includes credentials; keep the file private)
+curl -fsS -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
+  "https://api.example.com/v1/workspace-config/export?includeSecrets=true" \
+  > workspace-config-secrets.json
+
+# Preview without writing, then apply
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
+  -H "content-type: application/json" \
+  --data-binary @workspace-config-secrets.json \
+  "https://api.example.com/v1/workspace-config/import?dryRun=true"
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "x-workspace-id: $WS" \
+  -H "content-type: application/json" \
+  --data-binary @workspace-config-secrets.json \
+  "https://api.example.com/v1/workspace-config/import"
+```
+
+- **Included:** workspace settings (retention override, digest), monitors
+  (including response-time degradation thresholds and alert reminder /
+  escalation policy), all notification channel types, monitor↔channel links,
+  status pages (branding, announcement, groups, monitor ordering/group
+  assignments) and maintenance windows. Escalation channels are exported as
+  document channel keys and remapped on import. The exported workspace name is
+  informational; importing does not rename the target workspace. Uploaded logo
+  URLs are kept as URLs — copy the object or re-upload if you move storage.
+- **Excluded:** runtime and account data — checks, incidents and timelines,
+  alert snooze state, notification deliveries, audit logs, subscribers,
+  members/invites/sessions, API tokens, password-reset/verification/TOTP
+  state, in-app notification events, worker/system-health rows, status-page
+  custom domains and uploaded object bytes.
+- **By default secrets are redacted:** channel webhook URLs, signing secrets,
+  ntfy/Gotify tokens, Teams webhook URLs, PagerDuty routing keys (plus legacy
+  Slack webhook URLs), push tokens, sensitive HTTP header values and HTTP
+  bodies are stripped and listed in `redactedFields`. Use
+  `includeSecrets=true` only for self-host migration; the export is audit-logged
+  and the dashboard shows a warning. Redacted channels with required secret
+  config must be filled in (or re-exported with secrets) before import
+  validation passes.
+- **Import is previewable and transactional:** `?dryRun=true` returns counts,
+  warnings and per-item errors without writing. Apply runs in one database
+  transaction with a 2 MiB payload limit and strict validation. Monitors and
+  channels are matched by name (duplicates are skipped; an existing channel of
+  a different type is an error); status pages are matched by slug and updated
+  if they differ (a slug owned by another workspace is an error); maintenance
+  windows are matched by name and updated when their schedule or monitor scope
+  differs. Existing monitor/channel links are never removed.
+- Deployments that lock retention via a retention policy will have imported
+  retention changes skipped with a warning; digest settings still apply.
+
+
 ## 11. Upgrades and rollback
 
 Pin `STAYSGREEN_VERSION` in `.env` for predictable upgrades (`latest` tracks
