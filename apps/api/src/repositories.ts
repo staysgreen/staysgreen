@@ -9,6 +9,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Database } from "@staysgreen/db";
 import {
+  apiTokens,
   auditLogs,
   authEvents,
   checks,
@@ -25,6 +26,8 @@ import {
   mcpClients,
   mcpTokens,
   mcpToolCalls,
+  type ApiToken,
+  type NewApiToken,
   type McpAuthCode,
   type McpClient,
   type McpToken,
@@ -1538,6 +1541,52 @@ export function createRepositories(db: Database["db"]) {
         .where(and(eq(userEvents.userId, userId), isNull(userEvents.readAt)))
         .returning({ id: userEvents.id });
       return rows.length;
+    },
+
+    // ---- REST API personal access tokens ----
+
+    async createApiToken(values: NewApiToken): Promise<ApiToken> {
+      const rows = await db.insert(apiTokens).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getApiTokenByHash(tokenHash: string): Promise<ApiToken | null> {
+      const rows = await db.select().from(apiTokens).where(eq(apiTokens.tokenHash, tokenHash)).limit(1);
+      return rows[0] ?? null;
+    },
+
+    async listApiTokensForUser(userId: string): Promise<ApiToken[]> {
+      return db
+        .select()
+        .from(apiTokens)
+        .where(eq(apiTokens.userId, userId))
+        .orderBy(desc(apiTokens.createdAt))
+        .limit(200);
+    },
+
+    async getApiTokenForUser(id: string, userId: string): Promise<ApiToken | null> {
+      const rows = await db
+        .select()
+        .from(apiTokens)
+        .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async touchApiToken(id: string, ip: string | null): Promise<void> {
+      await db
+        .update(apiTokens)
+        .set({ lastUsedAt: new Date(), lastUsedIp: ip })
+        .where(eq(apiTokens.id, id));
+    },
+
+    async revokeApiToken(id: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .update(apiTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+        .returning({ id: apiTokens.id });
+      return rows.length > 0;
     },
 
     // ---- MCP credentials & audit ----

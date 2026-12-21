@@ -20,6 +20,7 @@ COPY packages/db packages/db
 COPY packages/mailer packages/mailer
 COPY packages/notifications packages/notifications
 COPY apps/api apps/api
+COPY docs/openapi.json docs/openapi.json
 
 ENV NODE_ENV=production
 EXPOSE 3000

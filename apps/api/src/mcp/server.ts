@@ -98,10 +98,21 @@ const SECRET_KEYS = new Set([
   "httpBody",
   // workspace_invites POST returns the raw invite row (including its secret token)
   "token",
+  // REST API personal access tokens and OAuth/credential fields
+  "apiToken",
+  "accessToken",
+  "refreshToken",
+  "tokenHash",
 ]);
 const SENSITIVE_HEADER_RE = /authorization|cookie|token|secret|api[-_]?key/i;
 const ACCESS_TOKEN_SENTINEL_RE =
   /secret|token|password|authorization|cookie|apikey|api_key|webhook|inviteurl|httpbody/i;
+/** Redact token-shaped values wherever they appear, even under innocuous keys. */
+const TOKEN_VALUE_RE = /(?:sg_pat_|sgmcp_|sgmo_|sgmr_|sgac_)[A-Za-z0-9_-]+/g;
+
+function redactTokenValues(value: string): string {
+  return value.replace(TOKEN_VALUE_RE, "[redacted]");
+}
 
 function asRole(value: string): Role {
   return (ROLES as readonly string[]).includes(value) ? (value as Role) : "viewer";
@@ -123,7 +134,7 @@ function argsHash(tool: string, workspaceId: string | null, args: Record<string,
   return createHash("sha256").update(`${tool}\0${workspaceId ?? ""}\0${stableStringify(args)}`).digest("hex");
 }
 
-function redactSecretsDeep(value: unknown, key?: string): unknown {
+export function redactSecretsDeep(value: unknown, key?: string): unknown {
   if (key && SECRET_KEYS.has(key)) {
     return value === null || value === undefined ? value : "[redacted]";
   }
@@ -134,6 +145,7 @@ function redactSecretsDeep(value: unknown, key?: string): unknown {
     }
     return out;
   }
+  if (typeof value === "string") return redactTokenValues(value);
   if (Array.isArray(value)) return value.map((item) => redactSecretsDeep(item));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -143,12 +155,15 @@ function redactSecretsDeep(value: unknown, key?: string): unknown {
   return value;
 }
 
-function redactAuditValue(value: unknown, key?: string, depth = 0): unknown {
+export function redactAuditValue(value: unknown, key?: string, depth = 0): unknown {
   if (depth > 6) return "[truncated]";
   if (key === "contentBase64" && typeof value === "string") return `<base64:${value.length} chars>`;
   if (key === "httpHeaders") return "[redacted]";
   if (key && ACCESS_TOKEN_SENTINEL_RE.test(key)) return "[redacted]";
-  if (typeof value === "string") return value.length > 1000 ? `${value.slice(0, 1000)}…` : value;
+  if (typeof value === "string") {
+    const bounded = value.length > 1000 ? `${value.slice(0, 1000)}…` : value;
+    return redactTokenValues(bounded);
+  }
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => redactAuditValue(v, key, depth + 1));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};

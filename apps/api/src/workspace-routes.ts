@@ -65,10 +65,22 @@ export function createWorkspaceRoutes(
   }
 
   app.get("/", async (c) => {
-    return c.json(await repos.listWorkspacesForUser(c.get("userId")));
+    const memberships = await repos.listWorkspacesForUser(c.get("userId"));
+    // A workspace-pinned API token only sees its pinned workspace.
+    const pinnedWorkspace = c.get("tokenWorkspaceId");
+    if (pinnedWorkspace) {
+      return c.json(memberships.filter((m) => m.workspace.id === pinnedWorkspace));
+    }
+    return c.json(memberships);
   });
 
   app.post("/", async (c) => {
+    if (c.get("tokenWorkspaceId")) {
+      return c.json(
+        { error: "workspace_forbidden", message: "A workspace-pinned API token cannot create workspaces." },
+        403,
+      );
+    }
     const body = createWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     const workspace = await repos.createWorkspace({ name: body.data.name });
