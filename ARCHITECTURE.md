@@ -27,6 +27,8 @@ self-host-friendly deployment.
 | Frontend | **Next.js (App Router), two apps** | `apps/dashboard` (authenticated UI) and `apps/statuspage` (public SSR). Both use `output: "standalone"` for small Docker images. |
 | UI system | **Shared `@staysgreen/ui` package** | Tailwind v4 design tokens, shadcn primitives, status badges, stats, skeletons and theme helpers live in `packages/ui/src/`. The dashboard imports the barrel and styles via `@staysgreen/ui/globals.css`; the package stylesheet scans its own sources with `@source`. |
 | Auth | **JWT in an httpOnly cookie + revocable sessions** | Dashboard route handlers (`app/api/**`) proxy the API and set the cookie. `user_sessions` stores `sid`, user agent, IP and revocation state; logout, password change/reset and "sign out other devices" revoke rows. Tokens without `sid` keep working until their 7-day expiry (backwards compatibility). `COOKIE_SECURE=false` disables the `secure` flag for plain-HTTP deployments. Password reset and e-mail verification use hashed, single-use, time-limited tokens; verification is non-blocking (see Account security below). Optional per-user TOTP two-factor authentication adds a short-lived pending challenge before the session is issued (see Two-factor authentication below). |
+| REST API tokens | **Scoped personal access tokens (`sg_pat_…`)** | `api_tokens` stores only SHA-256 hashes + display prefixes, scopes, optional expiry and an optional workspace pin. Bearer auth on `/v1/*` (never cookies, so CSRF-safe) resolves user/workspace from the token; effective permission = workspace role ∩ token scopes. Scope vocabulary is compact domain `read`/`write` pairs plus `account:read/write`, `workspace:read/admin` and `audit:read`; write implies read. Token-management/password/session/MCP-management routes are session-only. Public `/v1/public/*`, `/v1/push/*`, health and auth routes stay public. |
+| API docs | **Committed OpenAPI 3.1 + markdown guide** | `docs/openapi.json` is the authored spec, served publicly at `GET /openapi.json` (and `/v1/openapi.json`). `docs/API.md` covers the quickstart, scopes, curl examples, public/push endpoints and rate-limit notes. Both ship in the API image and the spec is unit-tested for structure/refs. |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. BullMQ repeatable jobs proved unreliable in development and were removed. |
@@ -217,6 +219,35 @@ owner to admin in one transaction.
   recovery codes and pending challenges are hash-only. Protect database
   backups accordingly.
 
+### REST API personal access tokens
+
+- Tokens live in `api_tokens` (owned by a user; `workspace_id = NULL` means all
+  workspaces the user belongs to, otherwise the token is pinned to one
+  workspace). Format `sg_pat_<random>`; only the SHA-256 hash and a short
+  non-secret prefix (`sg_pat_` + 8 chars) are stored. Plaintext is shown once
+  at creation in the dashboard or `POST /v1/api-tokens`.
+- **Scopes:** `account:read/write`, `monitors:read/write`,
+  `incidents:read/write`, `maintenance:read/write`, `channels:read/write`,
+  `notifications:read/write`, `statuspages:read/write`, `workspace:read/admin`,
+  `audit:read`. `*:write` implies `*:read`; `workspace:admin` implies
+  `workspace:read`. Presets: `read_only`, `operator`, `admin`, `full`.
+- **Authorization:** the auth middleware accepts `Authorization: Bearer` for
+  PATs next to session JWTs, resolves user and workspace (pinned tokens ignore
+  mismatched `x-workspace-id` headers with 403; unpinned tokens use the header
+  or the first workspace), and enforces both the workspace role (in route
+  handlers) and the route's required scopes via a central route map in
+  `apps/api/src/api-tokens.ts`. Effective permission = role ∩ scopes. Unknown
+  authenticated routes are denied to PATs by default.
+- **Token management and audit:** `GET /v1/api-tokens/meta`, `GET/POST
+  /v1/api-tokens`, `DELETE /v1/api-tokens/:id`. Credential-management endpoints
+  (password, sessions, logout, API/MCP token management) return 403
+  `session_required` for PATs. Audit entries `api_token.created` /
+  `api_token.revoked` record name, prefix, scopes and workspace only; token
+  values/hashes are never logged. MCP secret redaction also strips token-shaped
+  values (`sg_pat_…`, `sgmcp_…`, etc.) from tool outputs and audit arguments.
+- **Public endpoints:** `/v1/public/*`, `/v1/push/*`, `/health`, `/ready`,
+  auth register/login/OAuth and `/openapi.json` remain unauthenticated.
+
 ### MCP server (AI agents)
 
 - Opt-in: `MCP_ENABLED=false` by default; when enabled `MCP_PUBLIC_URL` is
@@ -349,6 +380,8 @@ staysgreen/
 │   ├── notifications/          # shared Slack/Telegram/Discord/webhook senders
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
+    ├── API.md                  # REST API guide (quickstart, scopes, curl)
+    ├── openapi.json            # OpenAPI 3.1 source, served at /openapi.json
     ├── self-hosting.md
     ├── performance.md
     └── screenshots/

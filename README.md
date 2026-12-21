@@ -9,7 +9,7 @@
 
 HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · status pages
 
-[Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [Architecture](ARCHITECTURE.md)
+[Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.json) · [Architecture](ARCHITECTURE.md)
 
 </div>
 
@@ -62,6 +62,16 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - E-mail subscriptions with double opt-in and one-click unsubscribe
 - Degraded-state banner, row/group badges and amber slow-check bars
 - Embeddable status badges (operational, degraded, down, maintenance)
+
+**REST API**
+
+- Scoped personal access tokens (`sg_pat_…`) with hashed storage, optional
+  expiry and workspace pinning; manage them in **Settings → API tokens**
+- Scope presets and custom scopes capped by workspace roles
+- OpenAPI 3.1 specification served at `GET /openapi.json` with a curl
+  quickstart in [docs/API.md](docs/API.md)
+- Public status-page summary/history/RSS/badge JSON endpoints and authless
+  push-heartbeat URLs
 
 **Teams and operations**
 
@@ -168,7 +178,8 @@ The monorepo contains four apps (`api`, `monitor`, `dashboard`, `statuspage`)
 and shared packages (`db`, `mailer`, `notifications`). The API is a Hono
 service; the worker uses a PostgreSQL-backed scheduler with
 `FOR UPDATE SKIP LOCKED`; both frontends are Next.js apps with standalone
-output. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions and
+output. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions,
+[docs/API.md](docs/API.md) for the REST API and
 [AGENTS.md](AGENTS.md) for contributor conventions.
 
 ## Contributing

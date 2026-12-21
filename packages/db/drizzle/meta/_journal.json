@@ -253,6 +253,13 @@
       "when": 1797841850652,
       "tag": "0035_ambitious_veda",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797842235475,
+      "tag": "0036_chilly_scream",
+      "breakpoints": true
     }
   ]
 }

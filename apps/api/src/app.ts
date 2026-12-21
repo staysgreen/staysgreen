@@ -60,6 +60,16 @@ import {
 } from "./domains";
 import { canWrite } from "./roles";
 import { createRepositories, type Repos } from "./repositories";
+import {
+  apiTokenRouteAccess,
+  authenticateApiToken,
+  isApiTokenBearer,
+  missingTokenScopes,
+  tokenHasScopes,
+  workspaceIdFromPath,
+} from "./api-tokens";
+import { createApiTokenRoutes } from "./api-token-routes";
+import { loadOpenApiSpec } from "./openapi";
 import { FEED_LIMIT, buildStatusFeedRss } from "./rss";
 import {
   aggregateBadgeStatus,
@@ -197,8 +207,15 @@ export interface AppEnv {
     userId: string;
     workspaceId: string;
     role: string;
+    /** "session" = login JWT (dashboard/login); "api_token" = REST PAT. */
+    authType?: "session" | "api_token";
     /** Set only for JWT sessions that carry a `sid` (revocable sessions). */
     sessionId?: string;
+    /** REST PAT context (only present when authType === "api_token"). */
+    apiTokenId?: string;
+    apiTokenScopes?: string[];
+    /** Workspace pin of the REST PAT; null/undefined = multi-workspace token. */
+    tokenWorkspaceId?: string | null;
   };
 }
 
@@ -314,8 +331,15 @@ async function withChannelIds<T extends Monitor>(
  * monitor, but the push URL is a write credential (anyone holding it can
  * flip the monitor's state) — so it only ever reaches canWrite roles.
  */
-function sanitizePushToken(monitor: Monitor, role: string): Monitor {
-  return canWrite(role) ? monitor : { ...monitor, pushToken: null };
+function sanitizePushToken(monitor: Monitor, c: Context<AppEnv>): Monitor {
+  if (!canWrite(c.get("role"))) return { ...monitor, pushToken: null };
+  // A read-only PAT must not receive a write credential: only tokens with the
+  // monitors:write scope see the push token (JWT sessions are unchanged).
+  const scopes = c.get("apiTokenScopes");
+  if (scopes && !tokenHasScopes(scopes, ["monitors:write"])) {
+    return { ...monitor, pushToken: null };
+  }
+  return monitor;
 }
 
 export function createApp(deps: AppDeps): Hono<AppEnv> {
@@ -512,6 +536,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   // ---- public ----
 
   app.get("/health", (c) => c.json({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
+
+  // Public OpenAPI 3.1 document (canonical /openapi.json, mirrored under /v1).
+  const openApiDocument = loadOpenApiSpec();
+  app.get("/openapi.json", (c) =>
+    c.json(openApiDocument, 200, { "cache-control": "public, max-age=300" }),
+  );
+  app.get("/v1/openapi.json", (c) =>
+    c.json(openApiDocument, 200, { "cache-control": "public, max-age=300" }),
+  );
 
   app.get("/ready", async (c) => {
     const results: Record<string, string> = {};
@@ -825,70 +858,165 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (c.req.path.startsWith("/v1/push/")) return next();
 
     const header = c.req.header("authorization");
-    const token = header?.startsWith("Bearer ") ? header.slice(7) : null;
-    const verified = token ? await verifySessionDetails(token, deps.jwtSecret) : null;
-    if (!verified) {
+    const rawToken = header?.startsWith("Bearer ") ? header.slice(7).trim() : null;
+    if (!rawToken) {
       return c.json({ error: "unauthorized" }, 401);
     }
 
-    // Revocable sessions: tokens minted since the sessions migration carry a
-    // sid that must still be present, unrevoked and unexpired. Legacy tokens
-    // without a sid are accepted for backwards compatibility.
-    if (verified.sessionId) {
-      const session = await repos.getSession(verified.sessionId);
-      if (
-        !session ||
-        session.userId !== verified.userId ||
-        session.revokedAt ||
-        session.expiresAt.getTime() <= Date.now()
-      ) {
+    let userId: string;
+    let apiToken: Awaited<ReturnType<typeof authenticateApiToken>> = null;
+
+    if (isApiTokenBearer(rawToken)) {
+      // REST personal access tokens are hashed at rest and resolved by SHA-256
+      // hash lookup. Bearer auth is independent of cookies (CSRF-safe).
+      apiToken = await authenticateApiToken(rawToken, repos);
+      if (!apiToken) {
+        c.header("www-authenticate", 'Bearer realm="staysgreen-api", error="invalid_token"');
+        return c.json({ error: "invalid_token", message: "Invalid, expired or revoked API token." }, 401);
+      }
+      userId = apiToken.userId;
+      c.set("authType", "api_token");
+      c.set("apiTokenId", apiToken.id);
+      c.set("apiTokenScopes", apiToken.scopes);
+      c.set("tokenWorkspaceId", apiToken.workspaceId);
+      const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+      const ip = (forwarded || c.req.header("x-real-ip") || null)?.slice(0, 100) ?? null;
+      if (!apiToken.lastUsedAt || Date.now() - apiToken.lastUsedAt.getTime() > 5 * 60_000) {
+        await repos.touchApiToken?.(apiToken.id, ip).catch(() => undefined);
+      }
+    } else {
+      const verified = await verifySessionDetails(rawToken, deps.jwtSecret);
+      if (!verified) {
         return c.json({ error: "unauthorized" }, 401);
       }
-      c.set("sessionId", verified.sessionId);
-      // Keep "last active" useful without writing on every single request.
-      if (Date.now() - session.lastSeenAt.getTime() > 5 * 60_000) {
-        await repos.touchSession(verified.sessionId).catch(() => {});
+
+      // Revocable sessions: tokens minted since the sessions migration carry a
+      // sid that must still be present, unrevoked and unexpired. Legacy tokens
+      // without a sid are accepted for backwards compatibility.
+      if (verified.sessionId) {
+        const session = await repos.getSession(verified.sessionId);
+        if (
+          !session ||
+          session.userId !== verified.userId ||
+          session.revokedAt ||
+          session.expiresAt.getTime() <= Date.now()
+        ) {
+          return c.json({ error: "unauthorized" }, 401);
+        }
+        c.set("sessionId", verified.sessionId);
+        // Keep "last active" useful without writing on every single request.
+        if (Date.now() - session.lastSeenAt.getTime() > 5 * 60_000) {
+          await repos.touchSession(verified.sessionId).catch(() => {});
+        }
       }
+
+      userId = verified.userId;
+      c.set("authType", "session");
+      c.set("tokenWorkspaceId", null);
     }
 
-    const userId = verified.userId;
     c.set("userId", userId);
 
     // workspace context: x-workspace-id header when provided, otherwise the
     // user's first workspace (auto-created when missing — self-healing).
+    // A workspace-pinned PAT always resolves to its pinned workspace.
     const headerWorkspace = c.req.header("x-workspace-id");
     let workspace: Workspace | null = null;
     let role = "owner";
 
-    if (headerWorkspace) {
-      const member = await repos.getMember(headerWorkspace, userId);
-      if (member) {
-        workspace = await repos.getWorkspace(headerWorkspace);
-        role = member.role;
-      } else {
-        // A cookie pointing at a deleted workspace must not lock the user out
-        // of every API call; fall through to the first remaining workspace.
-        const stillExists = await repos.getWorkspace(headerWorkspace);
-        if (stillExists) return c.json({ error: "not_a_member" }, 403);
+    if (apiToken?.workspaceId) {
+      if (headerWorkspace && headerWorkspace !== apiToken.workspaceId) {
+        return c.json(
+          { error: "workspace_forbidden", message: "This API token is restricted to a different workspace." },
+          403,
+        );
       }
-    }
+      const member = await repos.getMember(apiToken.workspaceId, userId);
+      if (!member) {
+        return c.json(
+          { error: "forbidden", message: "You are no longer a member of this token's workspace." },
+          403,
+        );
+      }
+      workspace = await repos.getWorkspace(apiToken.workspaceId);
+      if (!workspace) {
+        return c.json({ error: "forbidden", message: "Token workspace no longer exists." }, 403);
+      }
+      role = member.role;
+    } else {
+      if (headerWorkspace) {
+        const member = await repos.getMember(headerWorkspace, userId);
+        if (member) {
+          workspace = await repos.getWorkspace(headerWorkspace);
+          role = member.role;
+        } else {
+          // A cookie pointing at a deleted workspace must not lock the user out
+          // of every API call; fall through to the first remaining workspace.
+          const stillExists = await repos.getWorkspace(headerWorkspace);
+          if (stillExists) return c.json({ error: "not_a_member" }, 403);
+        }
+      }
 
-    if (!workspace) {
-      const memberships = await repos.listWorkspacesForUser(userId);
-      if (memberships.length === 0) {
-        const user = await repos.getUserById(userId);
-        workspace = await repos.createWorkspace({
-          name: `${user?.name ?? userId}'s workspace`,
-        });
-        await repos.addMember({ workspaceId: workspace.id, userId, role: "owner" });
-      } else {
-        workspace = memberships[0]!.workspace;
-        role = memberships[0]!.role;
+      if (!workspace) {
+        const memberships = await repos.listWorkspacesForUser(userId);
+        if (memberships.length === 0) {
+          const user = await repos.getUserById(userId);
+          workspace = await repos.createWorkspace({
+            name: `${user?.name ?? userId}'s workspace`,
+          });
+          await repos.addMember({ workspaceId: workspace.id, userId, role: "owner" });
+        } else {
+          workspace = memberships[0]!.workspace;
+          role = memberships[0]!.role;
+        }
       }
     }
 
     c.set("workspaceId", workspace!.id);
     c.set("role", role);
+
+    if (apiToken) {
+      // Workspace pinning also applies to routes that take the workspace id in
+      // the path (/v1/workspaces/:id/...).
+      if (apiToken.workspaceId) {
+        const pathWorkspaceId = workspaceIdFromPath(c.req.path);
+        if (pathWorkspaceId && pathWorkspaceId !== apiToken.workspaceId) {
+          return c.json(
+            { error: "workspace_forbidden", message: "This API token is restricted to a different workspace." },
+            403,
+          );
+        }
+      }
+
+      const access = apiTokenRouteAccess(c.req.method, c.req.path);
+      if (!access) {
+        return c.json(
+          { error: "forbidden", message: "This endpoint is not available to API tokens." },
+          403,
+        );
+      }
+      if (access.kind === "session_only") {
+        return c.json(
+          {
+            error: "session_required",
+            message: "This endpoint requires a browser login session, not an API token.",
+          },
+          403,
+        );
+      }
+      if (!tokenHasScopes(apiToken.scopes, access.scopes)) {
+        return c.json(
+          {
+            error: "insufficient_scope",
+            message: `API token is missing required scope(s): ${access.scopes.join(", ")}`,
+            requiredScopes: access.scopes,
+            missingScopes: missingTokenScopes(apiToken.scopes, access.scopes),
+          },
+          403,
+        );
+      }
+    }
+
     await next();
   });
 
@@ -913,6 +1041,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     "/v1/auth",
     createAccountRoutes(repos, { mailer, dashboardUrl: oauth.dashboardUrl }),
   );
+  app.route("/v1/api-tokens", createApiTokenRoutes(repos));
 
   if (mcpModule) app.route("/v1/mcp", mcpModule.managementRoutes);
 
@@ -934,6 +1063,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const invite = await repos.getInviteByToken(body.token);
     if (!invite || invite.status !== "pending") {
       return c.json({ error: "invite_not_found" }, 404);
+    }
+    const pinnedWorkspace = c.get("tokenWorkspaceId");
+    if (pinnedWorkspace && invite.workspaceId !== pinnedWorkspace) {
+      return c.json(
+        { error: "workspace_forbidden", message: "This API token is restricted to a different workspace." },
+        403,
+      );
     }
     if (invite.expiresAt.getTime() < Date.now()) {
       return c.json({ error: "invite_expired" }, 410);
@@ -1002,7 +1138,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       c.get("workspaceId"),
       await repos.listMonitors(c.get("workspaceId")),
       repos,
-    ).then((l) => l.map((m) => sanitizePushToken(m, c.get("role"))));
+    ).then((l) => l.map((m) => sanitizePushToken(m, c)));
     const annotated = await annotateChannels(c.get("workspaceId"), monitors, repos);
     // opt-in per-monitor uptime (dashboard list page uses it for the
     // "uptime 24h" sort); omitted by default to keep the list cheap.
@@ -1099,7 +1235,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const monitor = await repos.getMonitor(id, c.get("workspaceId"));
     if (!monitor) return c.json({ error: "not_found" }, 404);
     const annotated = (await annotateMaintenance(c.get("workspaceId"), [monitor], repos))[0];
-    return c.json(await withChannelIds(sanitizePushToken(annotated!, c.get("role")), repos));
+    return c.json(await withChannelIds(sanitizePushToken(annotated!, c), repos));
   });
 
   /**

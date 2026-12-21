@@ -12,7 +12,7 @@ playwright-report
 **/playwright-report
 backups
 brand
-docs
+docs/screenshots
 design-experiments
 opencode.json
 .env

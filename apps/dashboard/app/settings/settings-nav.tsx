@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BellRing, Bot, History, Settings2, Users } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { BellRing, Bot, History, KeyRound, Settings2, Users } from "lucide-react";
 import { cn } from "@staysgreen/ui";
 
 const NAV_ITEMS = [
   { href: "/settings/general", label: "General", icon: Settings2 },
   { href: "/settings/members", label: "Members & access", icon: Users },
   { href: "/settings/channels", label: "Notification channels", icon: BellRing },
+  { href: "/settings/api-tokens", label: "API tokens", icon: KeyRound },
   { href: "/settings/activity", label: "Activity", icon: History },
   { href: "/settings/mcp", label: "MCP & AI access", icon: Bot },
 ] as const;
@@ -26,6 +28,13 @@ export function SettingsNav({
   mcpEnabled?: boolean;
 }) {
   const pathname = usePathname();
+  const activeMobileRef = useRef<HTMLAnchorElement | null>(null);
+
+  // Keep the active pill visible in the horizontally scrollable mobile nav.
+  useEffect(() => {
+    activeMobileRef.current?.scrollIntoView({ inline: "center", block: "nearest" });
+  }, [pathname]);
+
   const items = NAV_ITEMS.filter(
     (item) =>
       (item.href !== "/settings/activity" || canManage) &&
@@ -33,7 +42,7 @@ export function SettingsNav({
   );
 
   return (
-    <div data-testid="settings-nav">
+    <div data-testid="settings-nav" className="min-w-0">
       <nav aria-label="Settings" className="hidden md:block">
         <ul className="space-y-1">
           {items.map((item) => {
@@ -70,6 +79,7 @@ export function SettingsNav({
           return (
             <Link
               key={item.href}
+              ref={active ? activeMobileRef : undefined}
               href={item.href}
               aria-current={active ? "page" : undefined}
               className={cn(
