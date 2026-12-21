@@ -10,7 +10,7 @@ const DOCS: Record<string, { title: string; description: string; text: string }>
 
 - Everything is scoped to a workspace. Single-workspace tokens hide workspaceId; multi-workspace tokens require an explicit workspaceId argument on every workspace-scoped tool (call workspaces_list first).
 - Effective permissions are the intersection of your current workspace role and the token's scopes. Write implies matching read.
-- Secrets (push tokens, webhook URLs/secrets, invite links) are redacted unless the token has secrets:read.
+- Secrets (push tokens, webhook URLs/secrets, ntfy/Gotify tokens, Teams webhook URLs, PagerDuty routing keys, invite links) are redacted unless the token has secrets:read.
 - Destructive tools require danger:write, a sufficient workspace role, and confirmation. When the client supports MCP elicitation you will be prompted; otherwise pass confirm: true after the user approves.
 - Prefer previewing changes (get/list) before updating or deleting. Never guess ids: list first.
 - Account credential operations (password, login, OAuth, invite acceptance) and workspace creation are dashboard-only.`,
@@ -57,6 +57,19 @@ Common: name, intervalSeconds (10-86400), timeoutSeconds (1-60), failureThreshol
 - domains: add via status_pages_domains_add, then create the DNS TXT record shown by the API and call status_pages_domains_verify. Only verified domains resolve.
 - branding: accentColor/backgroundColor are #RRGGBB hex; announcement max 500 chars; showUpcomingMaintenance toggles the upcoming maintenance section.
 - logos: status_pages_upload_logo accepts contentBase64 + mimeType (PNG/JPEG/WebP/SVG, max 2 MB decoded); requires R2 storage configured on the server.`,
+  },
+  "staysgreen://docs/notifications": {
+    title: "Notification channels and delivery",
+    description: "Channel types, per-type config, secret handling and retry behavior.",
+    text: `# Notification channels
+
+Channel types: slack (slackWebhookUrl), telegram (telegramChatId), email (emailTo), webhook (webhookUrl + optional webhookSecret), discord (discordWebhookUrl), ntfy (ntfyServerUrl + ntfyTopic + optional ntfyToken/ntfyPriority/ntfyTags), gotify (gotifyServerUrl + gotifyAppToken + optional gotifyPriority), teams (teamsWebhookUrl), pagerduty (pagerdutyRoutingKey).
+
+- Only the config fields of the channel's type may be set; type is immutable after creation.
+- notifyOn filters deliveries: all (default), down_only, recovery_only.
+- PagerDuty sends Events API v2 triggers on incident open (and any degraded/reminder event) and resolves on recovery; dedup_key is stayed per monitor (staysgreen-monitor-<id>).
+- Secret fields (webhook URLs/secrets, ntfy/Gotify tokens, Teams webhook URL, PagerDuty routing key) are redacted as "[redacted]" unless the token has secrets:read. Never ask users to paste secrets into chat if avoidable.
+- Delivery retries use bounded exponential backoff with jitter; network errors, 5xx and 429 (honoring Retry-After) are retried, other 4xx are permanent failures.`,
   },
   "staysgreen://docs/security": {
     title: "MCP security model",

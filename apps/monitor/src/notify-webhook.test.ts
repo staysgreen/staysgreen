@@ -118,7 +118,7 @@ describe("notifyWebhookChannel", () => {
     );
   });
 
-  it("retries once with the identical signature and reports failure when both attempts fail", async () => {
+  it("retries 5xx with the identical signature and reports failure when attempts are exhausted", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 500 }));
     const sleeps: number[] = [];
     const ok = await notifyWebhookChannel(
@@ -126,7 +126,16 @@ describe("notifyWebhookChannel", () => {
       monitor,
       "opened",
       { responseTimeMs: null, error: "x" },
-      { secret: "s3cret", retryDelayMs: 5, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } },
+      {
+        secret: "s3cret",
+        retryDelayMs: 5,
+        maxAttempts: 2,
+        random: () => 1,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      },
     );
     expect(ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -137,6 +146,21 @@ describe("notifyWebhookChannel", () => {
     expect(firstHeaders[SIGNATURE_HEADER]).toBe(secondHeaders[SIGNATURE_HEADER]);
   });
 
+  it("does not retry a permanent 4xx", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 400 }));
+    const sleeps: number[] = [];
+    const ok = await notifyWebhookChannel(
+      "https://hooks.example/x",
+      monitor,
+      "opened",
+      { responseTimeMs: null, error: "x" },
+      { secret: "s3cret", retryDelayMs: 5, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } },
+    );
+    expect(ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+  });
+
   it("returns false on network error", async () => {
     fetchMock.mockRejectedValue(new Error("network down"));
     const ok = await notifyWebhookChannel(
@@ -144,7 +168,7 @@ describe("notifyWebhookChannel", () => {
       monitor,
       "opened",
       { responseTimeMs: null, error: null },
-      { retryDelayMs: 1, sleep: () => Promise.resolve() },
+      { retryDelayMs: 1, maxAttempts: 2, sleep: () => Promise.resolve() },
     );
     expect(ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);

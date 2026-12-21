@@ -19,6 +19,10 @@ import { decideWithThreshold, isSlowCheck } from "./incident";
 import { type EmailSender } from "./notify-email";
 import { notifySlack } from "./notify-slack";
 import { notifyDiscord } from "./notify-discord";
+import { notifyNtfy } from "./notify-ntfy";
+import { notifyGotify } from "./notify-gotify";
+import { notifyTeams } from "./notify-teams";
+import { notifyPagerDuty } from "./notify-pagerduty";
 import { type TelegramSender } from "./notify-telegram";
 import { notifyWebhookChannel, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
 import { runCheck } from "./check";
@@ -47,6 +51,14 @@ export interface ProcessDeps {
   discordNotifier?: typeof notifyDiscord | null;
   /** Generic-webhook channel notifications (HMAC signing included); injectable for tests. */
   webhookChannelNotifier?: typeof notifyWebhookChannel;
+  /** ntfy channel notifications; injectable for tests. */
+  ntfyNotifier?: typeof notifyNtfy;
+  /** Gotify channel notifications; injectable for tests. */
+  gotifyNotifier?: typeof notifyGotify;
+  /** Microsoft Teams channel notifications; injectable for tests. */
+  teamsNotifier?: typeof notifyTeams;
+  /** PagerDuty Events API v2 notifications; injectable for tests. */
+  pagerdutyNotifier?: typeof notifyPagerDuty;
   /** Optional base dashboard URL, added as a link in Slack/Telegram messages. */
   dashboardUrl?: string | null;
   /**
@@ -340,6 +352,68 @@ export async function dispatchChannel(
       link,
     );
     if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "discord channel notification could not be delivered");
+    return sent;
+  }
+  if (channel.type === "ntfy") {
+    if (!channel.ntfyServerUrl || !channel.ntfyTopic) return false;
+    const sent = await (deps.ntfyNotifier ?? notifyNtfy)(
+      {
+        serverUrl: channel.ntfyServerUrl,
+        topic: channel.ntfyTopic,
+        token: channel.ntfyToken,
+        priority: channel.ntfyPriority,
+        tags: channel.ntfyTags,
+      },
+      info,
+      event,
+      outcome,
+      {},
+      link,
+    );
+    if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "ntfy channel notification could not be delivered");
+    return sent;
+  }
+  if (channel.type === "gotify") {
+    if (!channel.gotifyServerUrl || !channel.gotifyAppToken) return false;
+    const sent = await (deps.gotifyNotifier ?? notifyGotify)(
+      {
+        serverUrl: channel.gotifyServerUrl,
+        appToken: channel.gotifyAppToken,
+        priority: channel.gotifyPriority,
+      },
+      info,
+      event,
+      outcome,
+      {},
+      link,
+    );
+    if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "gotify channel notification could not be delivered");
+    return sent;
+  }
+  if (channel.type === "teams") {
+    if (!channel.teamsWebhookUrl) return false;
+    const sent = await (deps.teamsNotifier ?? notifyTeams)(
+      channel.teamsWebhookUrl,
+      info,
+      event,
+      outcome,
+      {},
+      link,
+    );
+    if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "teams channel notification could not be delivered");
+    return sent;
+  }
+  if (channel.type === "pagerduty") {
+    if (!channel.pagerdutyRoutingKey) return false;
+    const sent = await (deps.pagerdutyNotifier ?? notifyPagerDuty)(
+      { routingKey: channel.pagerdutyRoutingKey },
+      info,
+      event,
+      outcome,
+      {},
+      link,
+    );
+    if (!sent) logger?.warn({ monitorId: info.id, channelId: channel.id }, "pagerduty channel notification could not be delivered");
     return sent;
   }
   // email

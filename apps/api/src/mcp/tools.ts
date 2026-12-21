@@ -592,7 +592,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
     apiTool(runtime, {
       name: "channels_list",
       title: "List notification channels",
-      description: "List notification channels with monitor usage counts. URLs/secrets are redacted unless secrets:read.",
+      description: "List notification channels with monitor usage counts. URLs, tokens and secrets are redacted unless secrets:read.",
       inputSchema: z.object({}),
       scopes: ["channels:read"],
       annotations: { readOnlyHint: true, idempotentHint: true },
@@ -602,7 +602,8 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
     apiTool(runtime, {
       name: "channels_create",
       title: "Create notification channel",
-      description: "Create a Slack, Telegram, e-mail, webhook or Discord notification channel.",
+      description:
+        "Create a Slack, Telegram, e-mail, webhook, Discord, ntfy, Gotify, Microsoft Teams or PagerDuty notification channel. Secret fields (webhook URLs, tokens, routing keys) are accepted but redacted from responses unless secrets:read.",
       inputSchema: createNotificationChannelSchema,
       scopes: ["channels:write"],
       annotations: { idempotentHint: false },

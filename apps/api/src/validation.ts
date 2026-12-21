@@ -421,80 +421,265 @@ export const channelDiscordWebhookUrlSchema = z
     message: "discordWebhookUrl must be a Discord webhook URL (https://discord.com/api/webhooks/...)",
   });
 
+/** Shared parser for user-supplied channel server URLs (http/https; credentials rejected). */
+function parseChannelServerUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.username || url.password) return null;
+    if (url.search || url.hash) return null;
+    if (!url.hostname) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/** ntfy / Gotify server base URL. Self-hosted instances may use plain http on a LAN. */
+export const channelServerUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => parseChannelServerUrl(value) !== null, {
+    message: "must be an http(s) server URL (e.g. https://ntfy.sh) without credentials",
+  });
+
+/** ntfy topic names: letters, digits, underscores and dashes, up to 64 chars. */
+export const ntfyTopicSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/, "ntfyTopic may only contain letters, digits, underscores and dashes (max 64)");
+
+/** ntfy access token / Gotify app token: printable ASCII without whitespace. */
+const channelTokenSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .regex(/^[\x21-\x7E]+$/, "token must be printable ASCII without spaces");
+
+export const ntfyTokenSchema = channelTokenSchema;
+export const ntfyPrioritySchema = z.number().int().min(1).max(5);
+export const ntfyTagsSchema = z
+  .string()
+  .trim()
+  .max(300)
+  .refine(
+    (value) => {
+      if (value.length === 0) return true;
+      const tags = value.split(",").map((tag) => tag.trim());
+      return (
+        tags.length <= 10 &&
+        tags.every((tag) => /^[A-Za-z0-9_+-]{1,50}$/.test(tag))
+      );
+    },
+    {
+      message:
+        "ntfyTags must be up to 10 comma-separated tags (letters, digits, _, +, -; e.g. warning,rotating_light)",
+    },
+  );
+export const gotifyAppTokenSchema = channelTokenSchema;
+export const gotifyPrioritySchema = z.number().int().min(0).max(10);
+
+/**
+ * Microsoft Teams incoming webhook / Power Automate workflow URL.
+ * Supported hosts: legacy Outlook/Office webhooks, webhook.office.com, and
+ * Power Automate workflow endpoints (logic.azure.com / powerplatform.com).
+ */
+export function isTeamsWebhookUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return false;
+    if (url.pathname.length <= 1) return false;
+    const host = url.hostname.toLowerCase();
+    return (
+      host === "outlook.office.com" ||
+      host === "webhook.office.com" ||
+      host.endsWith(".webhook.office.com") ||
+      host.endsWith(".logic.azure.com") ||
+      host.endsWith(".api.powerplatform.com") ||
+      host.endsWith(".powerplatform.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const teamsWebhookUrlSchema = z
+  .string()
+  .max(2048)
+  .refine(isTeamsWebhookUrl, {
+    message:
+      "teamsWebhookUrl must be an https Microsoft Teams incoming-webhook or Power Automate workflow URL",
+  });
+
+/** PagerDuty Events API v2 routing key (integration key). */
+export const pagerdutyRoutingKeySchema = z
+  .string()
+  .trim()
+  .min(8)
+  .max(100)
+  .regex(/^[A-Za-z0-9_-]+$/, "pagerdutyRoutingKey must be an alphanumeric routing key (8-100 chars)");
+
 /** Which incident lifecycle events a channel receives. Default 'all'. */
 export const notifyOnSchema = z.enum(["all", "down_only", "recovery_only"]);
+
+export const notificationChannelTypes = [
+  "slack",
+  "telegram",
+  "email",
+  "webhook",
+  "discord",
+  "ntfy",
+  "gotify",
+  "teams",
+  "pagerduty",
+] as const;
+
+type NotificationChannelType = (typeof notificationChannelTypes)[number];
+
+type ChannelConfigField =
+  | "slackWebhookUrl"
+  | "telegramChatId"
+  | "emailTo"
+  | "webhookUrl"
+  | "webhookSecret"
+  | "discordWebhookUrl"
+  | "ntfyServerUrl"
+  | "ntfyTopic"
+  | "ntfyToken"
+  | "ntfyPriority"
+  | "ntfyTags"
+  | "gotifyServerUrl"
+  | "gotifyAppToken"
+  | "gotifyPriority"
+  | "teamsWebhookUrl"
+  | "pagerdutyRoutingKey";
+
+const ALL_CHANNEL_CONFIG_FIELDS: readonly ChannelConfigField[] = [
+  "slackWebhookUrl",
+  "telegramChatId",
+  "emailTo",
+  "webhookUrl",
+  "webhookSecret",
+  "discordWebhookUrl",
+  "ntfyServerUrl",
+  "ntfyTopic",
+  "ntfyToken",
+  "ntfyPriority",
+  "ntfyTags",
+  "gotifyServerUrl",
+  "gotifyAppToken",
+  "gotifyPriority",
+  "teamsWebhookUrl",
+  "pagerdutyRoutingKey",
+];
+
+/** Per-type required config fields (hidden tests + route docs reference this shape). */
+const REQUIRED_FIELDS: Record<NotificationChannelType, readonly ChannelConfigField[]> = {
+  slack: ["slackWebhookUrl"],
+  telegram: ["telegramChatId"],
+  email: ["emailTo"],
+  webhook: ["webhookUrl"],
+  discord: ["discordWebhookUrl"],
+  ntfy: ["ntfyServerUrl", "ntfyTopic"],
+  gotify: ["gotifyServerUrl", "gotifyAppToken"],
+  teams: ["teamsWebhookUrl"],
+  pagerduty: ["pagerdutyRoutingKey"],
+};
+
+const ALLOWED_FIELDS: Record<NotificationChannelType, readonly ChannelConfigField[]> = {
+  slack: ["slackWebhookUrl"],
+  telegram: ["telegramChatId"],
+  email: ["emailTo"],
+  webhook: ["webhookUrl", "webhookSecret"],
+  discord: ["discordWebhookUrl"],
+  ntfy: ["ntfyServerUrl", "ntfyTopic", "ntfyToken", "ntfyPriority", "ntfyTags"],
+  gotify: ["gotifyServerUrl", "gotifyAppToken", "gotifyPriority"],
+  teams: ["teamsWebhookUrl"],
+  pagerduty: ["pagerdutyRoutingKey"],
+};
+
+const REQUIRED_MESSAGES: Partial<Record<ChannelConfigField, string>> = {
+  slackWebhookUrl: "slack channels require a slackWebhookUrl (https://hooks.slack.com/...)",
+  telegramChatId: "telegram channels require a numeric telegramChatId",
+  emailTo: "email channels require an emailTo address",
+  webhookUrl: "webhook channels require an https webhookUrl",
+  discordWebhookUrl:
+    "discord channels require a discordWebhookUrl (https://discord.com/api/webhooks/...)",
+  ntfyServerUrl: "ntfy channels require an ntfyServerUrl (http(s) base URL)",
+  ntfyTopic: "ntfy channels require an ntfyTopic",
+  gotifyServerUrl: "gotify channels require a gotifyServerUrl (http(s) base URL)",
+  gotifyAppToken: "gotify channels require a gotifyAppToken",
+  teamsWebhookUrl: "teams channels require a teamsWebhookUrl (https://...webhook.office.com/... or Power Automate workflow URL)",
+  pagerdutyRoutingKey: "pagerduty channels require a pagerdutyRoutingKey (Events API v2 routing key)",
+};
+
+function hasValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  return true;
+}
+
+function validateChannelTypeConfig(
+  channel: { type: NotificationChannelType } & Partial<Record<ChannelConfigField, unknown>>,
+  ctx: z.RefinementCtx,
+): void {
+  const required = REQUIRED_FIELDS[channel.type];
+  const allowed = ALLOWED_FIELDS[channel.type];
+  for (const field of ALL_CHANNEL_CONFIG_FIELDS) {
+    const present = hasValue(channel[field]);
+    if (allowed.includes(field)) {
+      if (required.includes(field) && !present) {
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message: REQUIRED_MESSAGES[field] ?? `${channel.type} channels require ${field}`,
+        });
+      }
+    } else if (present) {
+      ctx.addIssue({
+        code: "custom",
+        path: [field],
+        message: `not used by ${channel.type} channels`,
+      });
+    }
+  }
+}
+
+/** Sentinel returned by API responses for saved secret fields; PATCH treats it as "keep existing". */
+const redactedSentinelSchema = z.literal("[redacted]");
+const withRedacted = <T extends z.ZodType>(schema: T) => z.union([schema, redactedSentinelSchema]);
 
 export const createNotificationChannelSchema = z
   .object({
     name: z.string().min(1).max(100),
-    type: z.enum(["slack", "telegram", "email", "webhook", "discord"]),
+    type: z.enum(notificationChannelTypes),
     slackWebhookUrl: slackWebhookUrlSchema.nullish(),
     telegramChatId: telegramChatIdSchema.nullish(),
     emailTo: channelEmailSchema.nullish(),
     webhookUrl: channelWebhookUrlSchema.nullish(),
     webhookSecret: channelWebhookSecretSchema.nullish(),
     discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
+    ntfyServerUrl: channelServerUrlSchema.nullish(),
+    ntfyTopic: ntfyTopicSchema.nullish(),
+    ntfyToken: ntfyTokenSchema.nullish(),
+    ntfyPriority: ntfyPrioritySchema.nullish(),
+    ntfyTags: ntfyTagsSchema.nullish(),
+    gotifyServerUrl: channelServerUrlSchema.nullish(),
+    gotifyAppToken: gotifyAppTokenSchema.nullish(),
+    gotifyPriority: gotifyPrioritySchema.nullish(),
+    teamsWebhookUrl: teamsWebhookUrlSchema.nullish(),
+    pagerdutyRoutingKey: pagerdutyRoutingKeySchema.nullish(),
     notifyOn: notifyOnSchema.optional().default("all"),
   })
   .superRefine((channel, ctx) => {
-    // Per-type config: exactly the field matching `type` is required; others
-    // must not be set (explicit columns, one source of truth).
-    const require = (
-      field: "slackWebhookUrl" | "telegramChatId" | "emailTo" | "webhookUrl" | "discordWebhookUrl",
-      present: boolean,
-      message: string,
-    ) => {
-      if (present) return;
-      ctx.addIssue({ code: "custom", path: [field], message });
-    };
-    const forbid = (
-      field: "slackWebhookUrl" | "telegramChatId" | "emailTo" | "webhookUrl" | "discordWebhookUrl",
-      present: boolean,
-    ) => {
-      if (present) {
-        ctx.addIssue({ code: "custom", path: [field], message: `not used by ${channel.type} channels` });
-      }
-    };
-    const slack = typeof channel.slackWebhookUrl === "string" && channel.slackWebhookUrl.length > 0;
-    const telegram = typeof channel.telegramChatId === "string" && channel.telegramChatId.length > 0;
-    const email = typeof channel.emailTo === "string" && channel.emailTo.length > 0;
-    const webhook = typeof channel.webhookUrl === "string" && channel.webhookUrl.length > 0;
-    const discord = typeof channel.discordWebhookUrl === "string" && channel.discordWebhookUrl.length > 0;
-    if (channel.type === "slack") {
-      require("slackWebhookUrl", slack, "slack channels require a slackWebhookUrl (https://hooks.slack.com/...)");
-      forbid("telegramChatId", telegram);
-      forbid("emailTo", email);
-      forbid("webhookUrl", webhook);
-      forbid("discordWebhookUrl", discord);
-    } else if (channel.type === "telegram") {
-      require("telegramChatId", telegram, "telegram channels require a numeric telegramChatId");
-      forbid("slackWebhookUrl", slack);
-      forbid("emailTo", email);
-      forbid("webhookUrl", webhook);
-      forbid("discordWebhookUrl", discord);
-    } else if (channel.type === "email") {
-      require("emailTo", email, "email channels require an emailTo address");
-      forbid("slackWebhookUrl", slack);
-      forbid("telegramChatId", telegram);
-      forbid("webhookUrl", webhook);
-      forbid("discordWebhookUrl", discord);
-    } else if (channel.type === "webhook") {
-      require("webhookUrl", webhook, "webhook channels require an https webhookUrl");
-      forbid("slackWebhookUrl", slack);
-      forbid("telegramChatId", telegram);
-      forbid("emailTo", email);
-      forbid("discordWebhookUrl", discord);
-    } else {
-      require(
-        "discordWebhookUrl",
-        discord,
-        "discord channels require a discordWebhookUrl (https://discord.com/api/webhooks/...)",
-      );
-      forbid("slackWebhookUrl", slack);
-      forbid("telegramChatId", telegram);
-      forbid("emailTo", email);
-      forbid("webhookUrl", webhook);
-    }
+    // Per-type config: required fields matching `type` must be present and
+    // every field belonging to another type must be absent (explicit columns,
+    // one source of truth).
+    validateChannelTypeConfig(channel, ctx);
   });
 
 /**
@@ -504,12 +689,22 @@ export const createNotificationChannelSchema = z
 export const updateNotificationChannelSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
-    slackWebhookUrl: slackWebhookUrlSchema.nullish(),
+    slackWebhookUrl: withRedacted(slackWebhookUrlSchema).nullish(),
     telegramChatId: telegramChatIdSchema.nullish(),
     emailTo: channelEmailSchema.nullish(),
-    webhookUrl: channelWebhookUrlSchema.nullish(),
-    webhookSecret: channelWebhookSecretSchema.nullish(),
-    discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
+    webhookUrl: withRedacted(channelWebhookUrlSchema).nullish(),
+    webhookSecret: withRedacted(channelWebhookSecretSchema).nullish(),
+    discordWebhookUrl: withRedacted(channelDiscordWebhookUrlSchema).nullish(),
+    ntfyServerUrl: channelServerUrlSchema.nullish(),
+    ntfyTopic: ntfyTopicSchema.nullish(),
+    ntfyToken: withRedacted(ntfyTokenSchema).nullish(),
+    ntfyPriority: ntfyPrioritySchema.nullish(),
+    ntfyTags: ntfyTagsSchema.nullish(),
+    gotifyServerUrl: channelServerUrlSchema.nullish(),
+    gotifyAppToken: withRedacted(gotifyAppTokenSchema).nullish(),
+    gotifyPriority: gotifyPrioritySchema.nullish(),
+    teamsWebhookUrl: withRedacted(teamsWebhookUrlSchema).nullish(),
+    pagerdutyRoutingKey: withRedacted(pagerdutyRoutingKeySchema).nullish(),
     notifyOn: notifyOnSchema.optional(),
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });

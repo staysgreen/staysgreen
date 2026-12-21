@@ -511,6 +511,16 @@ function makeChannel(overrides: Partial<import("@staysgreen/db").ChannelConfig> 
     webhookUrl: null,
     webhookSecret: null,
     discordWebhookUrl: null,
+    ntfyServerUrl: null,
+    ntfyTopic: null,
+    ntfyToken: null,
+    ntfyPriority: null,
+    ntfyTags: null,
+    gotifyServerUrl: null,
+    gotifyAppToken: null,
+    gotifyPriority: null,
+    teamsWebhookUrl: null,
+    pagerdutyRoutingKey: null,
     notifyOn: "all" as const,
     ...overrides,
   };
@@ -1170,5 +1180,167 @@ describe("processCheck — response-time degraded state", () => {
 function monitorId(): string {
   return "11111111-1111-1111-1111-111111111111";
 }
+describe("dispatchChannel — ntfy, Gotify, Microsoft Teams and PagerDuty", () => {
+  const info = { id: "m1", name: "example", target: "https://example.com", type: "http" };
+  const outcome = { responseTimeMs: null, error: "HTTP 500" };
+
+  it("dispatches ntfy with server URL, topic, token, priority, tags and link", async () => {
+    const ntfyNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, ntfyNotifier },
+      makeChannel({
+        type: "ntfy",
+        slackWebhookUrl: null,
+        ntfyServerUrl: "https://ntfy.example.com",
+        ntfyTopic: "ops_alerts",
+        ntfyToken: "tk_secret",
+        ntfyPriority: 4,
+        ntfyTags: "warning,rotating_light",
+      }),
+      info,
+      "opened",
+      outcome,
+      "https://dash/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(ntfyNotifier).toHaveBeenCalledWith(
+      {
+        serverUrl: "https://ntfy.example.com",
+        topic: "ops_alerts",
+        token: "tk_secret",
+        priority: 4,
+        tags: "warning,rotating_light",
+      },
+      info,
+      "opened",
+      outcome,
+      {},
+      "https://dash/monitors/m1",
+    );
+  });
+
+  it("dispatches gotify with server URL, app token and priority", async () => {
+    const gotifyNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, gotifyNotifier },
+      makeChannel({
+        type: "gotify",
+        slackWebhookUrl: null,
+        gotifyServerUrl: "https://gotify.example.com",
+        gotifyAppToken: "A.secret",
+        gotifyPriority: 8,
+      }),
+      info,
+      "resolved",
+      { responseTimeMs: 42, error: null },
+      "https://dash/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(gotifyNotifier).toHaveBeenCalledWith(
+      { serverUrl: "https://gotify.example.com", appToken: "A.secret", priority: 8 },
+      info,
+      "resolved",
+      { responseTimeMs: 42, error: null },
+      {},
+      "https://dash/monitors/m1",
+    );
+  });
+
+  it("dispatches Microsoft Teams webhook", async () => {
+    const teamsNotifier = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchChannel(
+      { db: {} as Db, teamsNotifier },
+      makeChannel({
+        type: "teams",
+        slackWebhookUrl: null,
+        teamsWebhookUrl: "https://contoso.webhook.office.com/webhookb2/abc",
+      }),
+      info,
+      "opened",
+      outcome,
+      "https://dash/monitors/m1",
+    );
+    expect(sent).toBe(true);
+    expect(teamsNotifier).toHaveBeenCalledWith(
+      "https://contoso.webhook.office.com/webhookb2/abc",
+      info,
+      "opened",
+      outcome,
+      {},
+      "https://dash/monitors/m1",
+    );
+  });
+
+  it("dispatches PagerDuty with the routing key on trigger and resolve events", async () => {
+    const pagerdutyNotifier = vi.fn().mockResolvedValue(true);
+    const channel = makeChannel({
+      type: "pagerduty",
+      slackWebhookUrl: null,
+      pagerdutyRoutingKey: "0123456789abcdef0123456789abcdef",
+    });
+    await dispatchChannel({ db: {} as Db, pagerdutyNotifier }, channel, info, "opened", outcome, "https://dash/m1");
+    await dispatchChannel(
+      { db: {} as Db, pagerdutyNotifier },
+      channel,
+      info,
+      "resolved",
+      { responseTimeMs: 5, error: null },
+      "https://dash/m1",
+    );
+    expect(pagerdutyNotifier).toHaveBeenNthCalledWith(
+      1,
+      { routingKey: "0123456789abcdef0123456789abcdef" },
+      info,
+      "opened",
+      outcome,
+      {},
+      "https://dash/m1",
+    );
+    expect(pagerdutyNotifier).toHaveBeenNthCalledWith(
+      2,
+      { routingKey: "0123456789abcdef0123456789abcdef" },
+      info,
+      "resolved",
+      { responseTimeMs: 5, error: null },
+      {},
+      "https://dash/m1",
+    );
+  });
+
+  it("skips incomplete configs for the new channel types without calling senders", async () => {
+    const ntfyNotifier = vi.fn().mockResolvedValue(true);
+    const gotifyNotifier = vi.fn().mockResolvedValue(true);
+    const teamsNotifier = vi.fn().mockResolvedValue(true);
+    const pagerdutyNotifier = vi.fn().mockResolvedValue(true);
+    const deps = { db: {} as Db, ntfyNotifier, gotifyNotifier, teamsNotifier, pagerdutyNotifier };
+
+    expect(await dispatchChannel(deps, makeChannel({ type: "ntfy", slackWebhookUrl: null }), info, "opened", outcome)).toBe(false);
+    expect(await dispatchChannel(deps, makeChannel({ type: "gotify", slackWebhookUrl: null }), info, "opened", outcome)).toBe(false);
+    expect(await dispatchChannel(deps, makeChannel({ type: "teams", slackWebhookUrl: null }), info, "opened", outcome)).toBe(false);
+    expect(await dispatchChannel(deps, makeChannel({ type: "pagerduty", slackWebhookUrl: null }), info, "opened", outcome)).toBe(false);
+
+    expect(ntfyNotifier).not.toHaveBeenCalled();
+    expect(gotifyNotifier).not.toHaveBeenCalled();
+    expect(teamsNotifier).not.toHaveBeenCalled();
+    expect(pagerdutyNotifier).not.toHaveBeenCalled();
+  });
+
+  it("warns but does not throw when a new-type sender fails", async () => {
+    const warn = vi.fn();
+    const ntfyNotifier = vi.fn().mockResolvedValue(false);
+    const sent = await dispatchChannel(
+      { db: {} as Db, ntfyNotifier, logger: { warn } as never },
+      makeChannel({ type: "ntfy", slackWebhookUrl: null, ntfyServerUrl: "https://ntfy.sh", ntfyTopic: "t" }),
+      info,
+      "opened",
+      outcome,
+    );
+    expect(sent).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: "m1", channelId: "cccccccc-cccc-cccc-cccc-cccccccccccc" }),
+      "ntfy channel notification could not be delivered",
+    );
+  });
+});
 // The in-app fan-out op is imported directly from @staysgreen/db; spy on
 // it so tests can assert the event payload instead of raw SQL.

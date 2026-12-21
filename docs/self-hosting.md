@@ -308,13 +308,24 @@ accounts with 2FA enabled also stop at the 2FA challenge.
   but never disables 2FA or issues a session; the next login still requires the
   2FA challenge.
 
-## 8. Telegram and R2 (optional)
+## 8. Telegram and other notification channels (optional)
 
-Telegram notifications:
+Telegram notifications use a server-wide bot token:
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=123456:ABC-DEF...
 ```
+
+All other channels are configured per workspace in the dashboard
+(**Settings → Notification channels**) and need no server environment
+variables: Slack, Discord, generic webhooks, ntfy (server URL + topic +
+optional token/priority/tags), Gotify (server URL + app token + optional
+priority), Microsoft Teams (incoming webhook / Power Automate workflow URL) and
+PagerDuty (Events API v2 routing key). Delivery retries network errors, HTTP
+5xx and HTTP 429 (honoring `Retry-After`) with bounded exponential backoff and
+jitter; permanent 4xx responses are not retried. Saved secret fields are
+redacted from API responses and audit logs and can be replaced by entering a
+new value when editing a channel.
 
 Status-page logo uploads (Cloudflare R2 or any S3-compatible endpoint):
 
@@ -375,9 +386,10 @@ Security notes:
 - Tokens are scoped (`monitors:*`, `statuspages:*`, `workspace:admin`,
   `secrets:read`, `danger:write`, …), and effective permission is the
   intersection of the token's scopes and the user's current workspace role.
-- Secret values (push tokens, webhook URLs/secrets, invite links, sensitive
-  HTTP monitor headers and request bodies) are redacted in MCP output unless
-  the token has `secrets:read`.
+- Secret values (push tokens, webhook URLs/secrets, channel tokens, Teams
+  webhook URLs, PagerDuty routing keys, invite links, sensitive HTTP monitor
+  headers and request bodies) are redacted in API responses, audit metadata
+  and MCP output unless the token has `secrets:read`.
 - Destructive tools require `danger:write`, a sufficient role, and
   confirmation (MCP elicitation when supported, otherwise an explicit
   `confirm: true` retry).

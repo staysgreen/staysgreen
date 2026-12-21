@@ -3,6 +3,7 @@ import { apiFetch, type NotificationChannel } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import NewChannelButton from "./new-channel-button";
 import { ChannelActions } from "./channel-dialog";
+import { isRedactedSecret } from "./channel-utils";
 import {
   Badge,
   Card,
@@ -23,14 +24,46 @@ const TYPE_LABELS: Record<NotificationChannel["type"], string> = {
   email: "E-mail",
   webhook: "Webhook",
   discord: "Discord",
+  ntfy: "ntfy",
+  gotify: "Gotify",
+  teams: "Microsoft Teams",
+  pagerduty: "PagerDuty",
 };
 
 /** Short, non-secret config summary shown in the type cell. */
 function configSummary(channel: NotificationChannel): string {
-  if (channel.type === "slack") return channel.slackWebhookUrl ?? "–";
+  if (channel.type === "slack") {
+    return isRedactedSecret(channel.slackWebhookUrl)
+      ? "Webhook (hidden)"
+      : (channel.slackWebhookUrl ?? "–");
+  }
   if (channel.type === "telegram") return `chat ${channel.telegramChatId ?? "–"}`;
-  if (channel.type === "webhook") return channel.webhookUrl ?? "–";
-  if (channel.type === "discord") return channel.discordWebhookUrl ?? "–";
+  if (channel.type === "webhook") {
+    const base = isRedactedSecret(channel.webhookUrl)
+      ? "URL (hidden)"
+      : (channel.webhookUrl ?? "–");
+    return channel.webhookSecret ? `${base} · signed` : base;
+  }
+  if (channel.type === "discord") {
+    return isRedactedSecret(channel.discordWebhookUrl)
+      ? "Webhook (hidden)"
+      : (channel.discordWebhookUrl ?? "–");
+  }
+  if (channel.type === "ntfy") {
+    const server = (channel.ntfyServerUrl ?? "–").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    const base = `${server}/${channel.ntfyTopic ?? "–"}`;
+    return channel.ntfyToken ? `${base} · token` : base;
+  }
+  if (channel.type === "gotify") {
+    const base = (channel.gotifyServerUrl ?? "–").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    return channel.gotifyAppToken ? `${base} · token` : base;
+  }
+  if (channel.type === "teams") {
+    return channel.teamsWebhookUrl ? "Webhook (hidden)" : "–";
+  }
+  if (channel.type === "pagerduty") {
+    return channel.pagerdutyRoutingKey ? "Routing key hidden" : "–";
+  }
   return channel.emailTo ?? "–";
 }
 
@@ -51,8 +84,8 @@ export default async function NotificationChannelsPage() {
 
   return (
     <div>
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-[18px] font-semibold">Notification channels</h2>
           <p className="mt-2 text-[13px] text-muted-foreground">
             {channels.length} channel{channels.length === 1 ? "" : "s"} · shared
@@ -68,16 +101,17 @@ export default async function NotificationChannelsPage() {
           <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
             <p className="text-sm text-muted-foreground">No notification channels yet.</p>
             <p className="max-w-sm text-[13px] text-muted-foreground">
-              Create a Slack, Telegram or e-mail destination here, then select it
-              on any monitor. The bot token (Telegram) and SMTP (e-mail) are
-              configured on the server.
+              Create a destination here — Slack, Telegram, e-mail, webhook,
+              Discord, ntfy, Gotify, Microsoft Teams or PagerDuty — then select
+              it on any monitor. Telegram requires TELEGRAM_BOT_TOKEN and e-mail
+              requires SMTP on the server.
             </p>
           </CardContent>
         </Card>
       ) : (
         <>
-          {/* Mobile: stacked cards */}
-          <div className="space-y-2 sm:hidden">
+          {/* Mobile/tablet: stacked cards */}
+          <div className="space-y-2 lg:hidden">
             {channels.map((channel) => (
               <div
                 key={channel.id}
@@ -104,15 +138,15 @@ export default async function NotificationChannelsPage() {
             ))}
           </div>
 
-          <Card className="hidden py-0 sm:block">
+          <Card className="hidden py-0 lg:block">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[130px] pl-4">Type</TableHead>
+                <TableHead className="w-[120px] pl-4">Type</TableHead>
                 <TableHead>Name</TableHead>
                 <TableHead>Config</TableHead>
-                <TableHead className="hidden sm:table-cell">Monitors</TableHead>
-                <TableHead className="w-[140px] pr-4 text-right sm:w-[260px]">
+                <TableHead className="hidden lg:table-cell">Monitors</TableHead>
+                <TableHead className="w-[210px] pr-4 text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -122,15 +156,25 @@ export default async function NotificationChannelsPage() {
                 <TableRow key={channel.id}>
                   <TableCell className="py-2.5 pl-4">
                     <Badge variant="secondary">{TYPE_LABELS[channel.type]}</Badge>
-                    <span className="ml-2 hidden text-[11px] text-muted-foreground sm:inline">
+                  </TableCell>
+                  <TableCell className="max-w-[150px] py-2.5 whitespace-normal">
+                    <span
+                      className="block break-words text-[13px] leading-tight font-medium"
+                      title={channel.name}
+                    >
+                      {channel.name}
+                    </span>
+                    <span className="mt-1 block text-[11px] text-muted-foreground">
                       {NOTIFY_ON_LABELS[channel.notifyOn] ?? NOTIFY_ON_LABELS.all}
                     </span>
                   </TableCell>
-                  <TableCell className="py-2.5 font-medium">{channel.name}</TableCell>
-                  <TableCell className="max-w-[150px] truncate py-2.5 font-mono text-[12.5px] text-muted-foreground sm:max-w-[280px]">
+                  <TableCell
+                    className="max-w-[150px] truncate py-2.5 font-mono text-[12.5px] text-muted-foreground"
+                    title={configSummary(channel)}
+                  >
                     {configSummary(channel)}
                   </TableCell>
-                  <TableCell className="hidden py-2.5 text-[13px] text-muted-foreground sm:table-cell">
+                  <TableCell className="hidden py-2.5 text-[13px] text-muted-foreground lg:table-cell">
                     {channel.monitorCount ?? 0}
                   </TableCell>
                   <TableCell className="py-2.5 pr-4 text-right">

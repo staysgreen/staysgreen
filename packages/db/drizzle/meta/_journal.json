@@ -267,6 +267,13 @@
       "when": 1797842662544,
       "tag": "0037_naive_iron_fist",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797843028128,
+      "tag": "0038_deep_princess_powerful",
+      "breakpoints": true
     }
   ]
 }

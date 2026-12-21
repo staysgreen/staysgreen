@@ -71,8 +71,17 @@ export interface NotificationChannel {
   workspaceId: string;
   /** Required human label. */
   name: string;
-  type: "slack" | "telegram" | "email" | "webhook" | "discord";
-  /** slack: incoming-webhook URL. */
+  type:
+    | "slack"
+    | "telegram"
+    | "email"
+    | "webhook"
+    | "discord"
+    | "ntfy"
+    | "gotify"
+    | "teams"
+    | "pagerduty";
+  /** slack: incoming-webhook URL (redacted in API responses once saved). */
   slackWebhookUrl: string | null;
   /** telegram: numeric chat id (bot token lives in the server env). */
   telegramChatId: string | null;
@@ -83,6 +92,20 @@ export interface NotificationChannel {
   webhookSecret: string | null;
   /** discord: Discord incoming-webhook URL ({ content }/{ embeds } payload). */
   discordWebhookUrl: string | null;
+  /** ntfy: server base URL + topic (+ optional token/priority/tags). */
+  ntfyServerUrl: string | null;
+  ntfyTopic: string | null;
+  ntfyToken: string | null;
+  ntfyPriority: number | null;
+  ntfyTags: string | null;
+  /** gotify: server URL + application token (+ optional priority). */
+  gotifyServerUrl: string | null;
+  gotifyAppToken: string | null;
+  gotifyPriority: number | null;
+  /** teams: Microsoft Teams incoming-webhook / Power Automate workflow URL. */
+  teamsWebhookUrl: string | null;
+  /** pagerduty: Events API v2 routing key. */
+  pagerdutyRoutingKey: string | null;
   /** Which incident events this channel receives. */
   notifyOn: "all" | "down_only" | "recovery_only";
   createdAt: string;

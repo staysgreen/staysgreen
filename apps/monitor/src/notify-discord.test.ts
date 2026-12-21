@@ -90,7 +90,30 @@ describe("notifyDiscord", () => {
     expect(JSON.parse(init.body as string)).toHaveProperty("embeds");
   });
 
-  it("retries once and reports failure when both attempts fail", async () => {
+  it("retries 5xx and reports failure when attempts are exhausted", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 500 }));
+    const sleeps: number[] = [];
+    const ok = await notifyDiscord(
+      "https://discord.com/api/webhooks/123/abc",
+      monitor,
+      "resolved",
+      { responseTimeMs: 1, error: null },
+      {
+        retryDelayMs: 5,
+        maxAttempts: 2,
+        random: () => 1,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      },
+    );
+    expect(ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([5]);
+  });
+
+  it("does not retry a permanent 4xx", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 400 }));
     const sleeps: number[] = [];
     const ok = await notifyDiscord(
@@ -101,8 +124,8 @@ describe("notifyDiscord", () => {
       { retryDelayMs: 5, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } },
     );
     expect(ok).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sleeps).toEqual([5]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
   });
 
   it("returns false on network error", async () => {
@@ -112,7 +135,7 @@ describe("notifyDiscord", () => {
       monitor,
       "opened",
       { responseTimeMs: null, error: null },
-      { retryDelayMs: 1, sleep: () => Promise.resolve() },
+      { retryDelayMs: 1, maxAttempts: 2, sleep: () => Promise.resolve() },
     );
     expect(ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);

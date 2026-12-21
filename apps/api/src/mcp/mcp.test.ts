@@ -913,6 +913,107 @@ describe("mcp module", () => {
     expect(JSON.stringify(createAudit.arguments)).toContain("[redacted]");
   });
 
+  it("redacts new channel secrets in MCP outputs and audit, revealing only with secrets:read", async () => {
+    const channel = {
+      id: "eeeeeeee-5555-4555-8555-555555555555",
+      workspaceId: WS_ID,
+      name: "Secrets channel",
+      type: "gotify",
+      slackWebhookUrl: null,
+      telegramChatId: null,
+      emailTo: null,
+      webhookUrl: "https://hooks.example.com/secret-url",
+      webhookSecret: "whsec_secret",
+      discordWebhookUrl: null,
+      ntfyServerUrl: "https://ntfy.sh",
+      ntfyTopic: "ops",
+      ntfyToken: "tk_secret",
+      ntfyPriority: 4,
+      ntfyTags: "warning",
+      gotifyServerUrl: "https://gotify.example.com",
+      gotifyAppToken: "A.gotify_secret",
+      gotifyPriority: 5,
+      teamsWebhookUrl: "https://contoso.webhook.office.com/webhookb2/secret",
+      pagerdutyRoutingKey: "0123456789abcdef0123456789abcdef",
+      notifyOn: "all",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    };
+    const { repo, calls } = makeFakeRepos({
+      listNotificationChannels: vi.fn(async () => [channel]) as never,
+      countChannelMonitors: vi.fn(async () => 2) as never,
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: repo, mcpConfig });
+
+    const readToken = await addPat(repo, ["channels:read"]);
+    const redacted = await rpcJson(
+      await app.request("/mcp", rpcRequest("tools/call", { name: "channels_list", arguments: {} }, readToken)),
+    );
+    const redactedText = JSON.stringify(redacted.result);
+    for (const secret of [
+      "secret-url",
+      "whsec_secret",
+      "tk_secret",
+      "A.gotify_secret",
+      "webhookb2/secret",
+      "0123456789abcdef0123456789abcdef",
+    ]) {
+      expect(redactedText).not.toContain(secret);
+    }
+    expect(redactedText).toContain("[redacted]");
+    expect(redactedText).toContain("https://gotify.example.com");
+
+    const revealToken = await addPat(repo, ["channels:read", "secrets:read"]);
+    const revealed = await rpcJson(
+      await app.request("/mcp", rpcRequest("tools/call", { name: "channels_list", arguments: {} }, revealToken)),
+    );
+    const revealedText = JSON.stringify(revealed.result);
+    expect(revealedText).toContain("tk_secret");
+    expect(revealedText).toContain("A.gotify_secret");
+    expect(revealedText).toContain("0123456789abcdef0123456789abcdef");
+
+    const writeToken = await addPat(repo, ["channels:write"]);
+    await app.request(
+      "/mcp",
+      rpcRequest(
+        "tools/call",
+        {
+          name: "channels_create",
+          arguments: {
+            name: "PD ops",
+            type: "pagerduty",
+            pagerdutyRoutingKey: "0123456789abcdef0123456789abcdef",
+          },
+        },
+        writeToken,
+      ),
+    );
+    const audit = calls.toolCalls.at(-1) as { arguments: Record<string, unknown> };
+    expect(JSON.stringify(audit.arguments)).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(JSON.stringify(audit.arguments)).toContain("[redacted]");
+
+    await app.request(
+      "/mcp",
+      rpcRequest(
+        "tools/call",
+        {
+          name: "channels_create",
+          arguments: {
+            name: "ntfy ops",
+            type: "ntfy",
+            ntfyServerUrl: "https://ntfy.sh",
+            ntfyTopic: "ops",
+            ntfyToken: "tk_audit_secret",
+            gotifyAppToken: undefined,
+          },
+        },
+        writeToken,
+      ),
+    );
+    const ntfyAudit = calls.toolCalls.at(-1) as { arguments: Record<string, unknown> };
+    expect(JSON.stringify(ntfyAudit.arguments)).not.toContain("tk_audit_secret");
+    expect(JSON.stringify(ntfyAudit.arguments)).toContain("[redacted]");
+  });
+
   it("accepts case-insensitive Bearer scheme", async () => {
     const { repo } = makeFakeRepos();
     const token = await addPat(repo, ["monitors:read"]);

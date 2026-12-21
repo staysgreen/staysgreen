@@ -1038,7 +1038,7 @@ export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise
 export interface ChannelConfig {
   id: string;
   name: string;
-  type: "slack" | "telegram" | "email" | "webhook" | "discord";
+  type: "slack" | "telegram" | "email" | "webhook" | "discord" | "ntfy" | "gotify" | "teams" | "pagerduty";
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
   emailTo: string | null;
@@ -1047,6 +1047,20 @@ export interface ChannelConfig {
   webhookSecret: string | null;
   /** discord: Discord incoming-webhook URL ({ content }/{ embeds } payload). */
   discordWebhookUrl: string | null;
+  /** ntfy: server base URL + topic (+ optional token/priority/tags). */
+  ntfyServerUrl: string | null;
+  ntfyTopic: string | null;
+  ntfyToken: string | null;
+  ntfyPriority: number | null;
+  ntfyTags: string | null;
+  /** gotify: server URL + application token (+ optional priority). */
+  gotifyServerUrl: string | null;
+  gotifyAppToken: string | null;
+  gotifyPriority: number | null;
+  /** teams: Microsoft Teams incoming-webhook / Power Automate workflow URL. */
+  teamsWebhookUrl: string | null;
+  /** pagerduty: Events API v2 routing key. */
+  pagerdutyRoutingKey: string | null;
   /** Which lifecycle events this channel receives: all | down_only | recovery_only. */
   notifyOn: "all" | "down_only" | "recovery_only";
 }
@@ -1068,6 +1082,16 @@ export async function listMonitorNotificationChannels(db: Db, monitorId: string)
       webhookUrl: notificationChannels.webhookUrl,
       webhookSecret: notificationChannels.webhookSecret,
       discordWebhookUrl: notificationChannels.discordWebhookUrl,
+      ntfyServerUrl: notificationChannels.ntfyServerUrl,
+      ntfyTopic: notificationChannels.ntfyTopic,
+      ntfyToken: notificationChannels.ntfyToken,
+      ntfyPriority: notificationChannels.ntfyPriority,
+      ntfyTags: notificationChannels.ntfyTags,
+      gotifyServerUrl: notificationChannels.gotifyServerUrl,
+      gotifyAppToken: notificationChannels.gotifyAppToken,
+      gotifyPriority: notificationChannels.gotifyPriority,
+      teamsWebhookUrl: notificationChannels.teamsWebhookUrl,
+      pagerdutyRoutingKey: notificationChannels.pagerdutyRoutingKey,
       notifyOn: notificationChannels.notifyOn,
     })
     .from(monitorNotificationChannels)

@@ -98,7 +98,7 @@ describe("notifySlack", () => {
     expect(JSON.parse(init.body as string)).toHaveProperty("attachments");
   });
 
-  it("retries once and reports failure when both attempts 5xx", async () => {
+  it("retries 5xx with exponential backoff and reports failure when attempts are exhausted", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 500 }));
     const sleeps: number[] = [];
     const ok = await notifySlack(
@@ -106,11 +106,34 @@ describe("notifySlack", () => {
       monitor,
       "resolved",
       { responseTimeMs: 1, error: null },
+      {
+        retryDelayMs: 5,
+        maxAttempts: 3,
+        random: () => 1,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      },
+    );
+    expect(ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sleeps).toEqual([5, 10]);
+  });
+
+  it("does not retry a permanent 4xx", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 400 }));
+    const sleeps: number[] = [];
+    const ok = await notifySlack(
+      "https://hooks.slack.com/services/T/B/X",
+      monitor,
+      "opened",
+      { responseTimeMs: null, error: null },
       { retryDelayMs: 5, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } },
     );
     expect(ok).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sleeps).toEqual([5]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
   });
 
   it("returns false on network error", async () => {
@@ -120,7 +143,7 @@ describe("notifySlack", () => {
       monitor,
       "opened",
       { responseTimeMs: null, error: null },
-      { retryDelayMs: 1, sleep: () => Promise.resolve() },
+      { retryDelayMs: 1, maxAttempts: 2, sleep: () => Promise.resolve() },
     );
     expect(ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
