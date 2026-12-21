@@ -73,11 +73,11 @@ export function McpAccess({
           <code className="block break-all rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px]">
             {meta.publicUrl}
           </code>
-          <p className="text-[12px] text-muted-foreground">
+          <p className="break-words text-[12px] text-muted-foreground">
             Remote clients can discover OAuth metadata at{" "}
-            <code className="font-mono">{meta.issuer}/.well-known/oauth-protected-resource</code>. For
+            <code className="break-all font-mono">{meta.issuer}/.well-known/oauth-protected-resource</code>. For
             simple agents, create a personal access token and send{" "}
-            <code className="font-mono">Authorization: Bearer &lt;token&gt;</code>.
+            <code className="break-all font-mono">Authorization: Bearer &lt;token&gt;</code>.
           </p>
         </CardContent>
       </Card>
