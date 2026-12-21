@@ -12,12 +12,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/db/package.json packages/db/
 COPY packages/mailer/package.json packages/mailer/
 COPY packages/notifications/package.json packages/notifications/
+COPY packages/schedule/package.json packages/schedule/
 COPY apps/monitor/package.json apps/monitor/
 RUN pnpm install --frozen-lockfile --filter @staysgreen/monitor...
 
 COPY packages/db packages/db
 COPY packages/mailer packages/mailer
 COPY packages/notifications packages/notifications
+COPY packages/schedule packages/schedule
 COPY apps/monitor apps/monitor
 
 ENV NODE_ENV=production

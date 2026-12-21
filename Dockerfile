@@ -13,12 +13,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/db/package.json packages/db/
 COPY packages/mailer/package.json packages/mailer/
 COPY packages/notifications/package.json packages/notifications/
+COPY packages/schedule/package.json packages/schedule/
 COPY apps/api/package.json apps/api/
 RUN pnpm install --frozen-lockfile --filter @staysgreen/api...
 
 COPY packages/db packages/db
 COPY packages/mailer packages/mailer
 COPY packages/notifications packages/notifications
+COPY packages/schedule packages/schedule
 COPY apps/api apps/api
 COPY docs/openapi.json docs/openapi.json
 
