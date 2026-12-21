@@ -10,6 +10,8 @@ import type {
 } from "@staysgreen/db";
 import {
   backfillLegacyNotificationChannels,
+  confirmationWindowMs,
+  isRegionFresh,
   isWindowActive,
   snoozedUntilFrom,
 } from "@staysgreen/db";
@@ -1396,6 +1398,42 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     );
   });
 
+  /**
+   * Latest per-region probe state (region, status, last check, response time,
+   * failure count, stale marker) + the monitor's effective confirmation window.
+   * Fed by monitor_region_states, so it reflects persisted state even while a
+   * region is offline (marked stale) instead of recomputing from checks.
+   */
+  monitorRoutes.get("/regions", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const states = await repos.listMonitorRegions(monitor.id);
+    const now = new Date();
+    const windowMs = confirmationWindowMs({
+      intervalSeconds: monitor.intervalSeconds,
+      timeoutSeconds: monitor.timeoutSeconds,
+      failureThreshold: monitor.failureThreshold,
+      responseTimeThresholdMs: monitor.responseTimeThresholdMs,
+      responseTimeThresholdConsecutive: monitor.responseTimeThresholdConsecutive,
+    });
+    return c.json({
+      minFailedRegions: monitor.minFailedRegions,
+      confirmationWindowSeconds: Math.round(windowMs / 1000),
+      regions: states.map((s) => ({
+        region: s.region,
+        status: s.status,
+        consecutiveFailures: s.consecutiveFailures,
+        lastCheckedAt: s.lastCheckedAt?.toISOString() ?? null,
+        lastOk: s.lastOk,
+        lastResponseTimeMs: s.lastResponseTimeMs,
+        lastError: s.lastError,
+        stale: !isRegionFresh(s.lastCheckedAt, now, windowMs),
+      })),
+    });
+  });
+
   monitorRoutes.get("/incidents", async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ error: "invalid_id" }, 400);
@@ -1496,6 +1534,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       body.data.httpBody !== undefined ||
       body.data.httpExpectedStatus !== undefined ||
       body.data.httpAssertions !== undefined ||
+      body.data.minFailedRegions !== undefined ||
       body.data.grpcService !== undefined ||
       body.data.grpcTls !== undefined ||
       body.data.whoisServer !== undefined ||
@@ -1609,6 +1648,22 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           {
             error: "invalid_body",
             details: { fieldErrors: { dnsRecordType: ["dns fields are only valid for dns monitors"] } },
+          },
+          400,
+        );
+      }
+      // push monitors are region-less; minFailedRegions stays at its default 1
+      if (
+        body.data.minFailedRegions !== undefined &&
+        body.data.minFailedRegions !== 1 &&
+        existing.type === "push"
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: {
+              fieldErrors: { minFailedRegions: ["push monitors are region-less (minFailedRegions must be 1)"] },
+            },
           },
           400,
         );

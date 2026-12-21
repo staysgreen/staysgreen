@@ -79,7 +79,9 @@ import {
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
   getUptimeBuckets,
+  listMonitorRegionStates,
   listPublicIncidents,
+  type RegionStateSnapshot,
 } from "@staysgreen/db";
 import { listUpcomingMaintenance as listUpcomingMaintenanceOp, type UpcomingMaintenance } from "@staysgreen/db";
 import { recordPushEvent as recordPushEventOp } from "@staysgreen/db";
@@ -119,6 +121,8 @@ interface MonitorInsertInput {
   intervalSeconds: number;
   timeoutSeconds: number;
   failureThreshold: number;
+  /** Distinct failed regions required before down (default 1; push stays 1). */
+  minFailedRegions?: number;
   responseTimeThresholdMs?: number | null;
   responseTimeThresholdConsecutive?: number;
   notifyEmail?: string | null;
@@ -173,6 +177,7 @@ function monitorInsertValues(
     intervalSeconds: body.intervalSeconds,
     timeoutSeconds: body.timeoutSeconds,
     failureThreshold: body.failureThreshold,
+    minFailedRegions: body.minFailedRegions ?? 1,
     responseTimeThresholdMs: body.responseTimeThresholdMs ?? null,
     responseTimeThresholdConsecutive: body.responseTimeThresholdConsecutive ?? 3,
     ...(options.status ? { status: options.status } : {}),
@@ -1219,6 +1224,11 @@ export function createRepositories(db: Database["db"]) {
         .where(and(eq(checks.monitorId, monitorId), gte(checks.checkedAt, since)))
         .orderBy(desc(checks.checkedAt))
         .limit(limit);
+    },
+
+    /** Persistent per-region probe states for the monitor detail view. */
+    async listMonitorRegions(monitorId: string): Promise<RegionStateSnapshot[]> {
+      return listMonitorRegionStates(db, monitorId);
     },
 
     async listIncidents(monitorId: string, limit: number) {

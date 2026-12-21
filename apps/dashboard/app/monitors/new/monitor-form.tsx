@@ -132,6 +132,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [failureThreshold, setFailureThreshold] = useState(
     monitor?.failureThreshold?.toString() ?? "1",
   );
+  const [minFailedRegions, setMinFailedRegions] = useState(
+    monitor?.minFailedRegions?.toString() ?? "1",
+  );
   const [responseTimeThresholdMs, setResponseTimeThresholdMs] = useState(
     monitor?.responseTimeThresholdMs?.toString() ?? "",
   );
@@ -353,6 +356,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       intervalSeconds: interval,
       timeoutSeconds: timeout_,
       failureThreshold,
+      minFailedRegions,
       expiryReminderDays,
       ignoreTlsErrors,
       keyword,
@@ -1160,8 +1164,38 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <p className="mt-1 text-[11.5px] text-muted-foreground">
           Consecutive failed checks required before the monitor is marked down
           (1 = alert on the first failure; 3–5 recommended for flaky targets).
+          {type !== "push" && Number(minFailedRegions) > 1
+            ? " Applied per region when regional probes are enabled."
+            : ""}
         </p>
       </div>
+
+      {type !== "push" && (
+        <div className="mb-4">
+          <Label htmlFor="m-min-failed-regions" className="text-[13px]">
+            Confirming regions
+          </Label>
+          <Input
+            id="m-min-failed-regions"
+            data-testid="min-failed-regions-input"
+            type="number"
+            min={1}
+            max={10}
+            required
+            value={minFailedRegions}
+            onChange={(e) => setMinFailedRegions(e.target.value)}
+            className="mt-1.5 w-24 font-mono text-[13px]"
+          />
+          <p className="mt-1 text-[11.5px] text-muted-foreground">
+            How many distinct regions must be failing at the same time before
+            this monitor goes down and opens an incident. 1 alerts on any
+            region&apos;s failure; 2–3 avoids one-sided network false positives
+            when you run workers with{" "}
+            <code className="font-mono">PROBE_REGION</code> set. Each region
+            uses the failure threshold above.
+          </p>
+        </div>
+      )}
 
       <fieldset className="mb-4 rounded-md border border-border px-3 pt-2 pb-3">
         <legend className="px-1 text-[13px] font-medium">Response time degradation</legend>

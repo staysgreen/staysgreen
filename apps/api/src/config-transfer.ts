@@ -86,6 +86,7 @@ export interface ExportedWorkspaceMonitor {
   intervalSeconds: number;
   timeoutSeconds: number;
   failureThreshold: number;
+  minFailedRegions: number;
   responseTimeThresholdMs: number | null;
   responseTimeThresholdConsecutive: number;
   paused: boolean;
@@ -481,6 +482,7 @@ function toExportedMonitor(
     intervalSeconds: monitor.intervalSeconds,
     timeoutSeconds: monitor.timeoutSeconds,
     failureThreshold: monitor.failureThreshold,
+    minFailedRegions: monitor.minFailedRegions ?? 1,
     responseTimeThresholdMs: monitor.responseTimeThresholdMs ?? null,
     responseTimeThresholdConsecutive: monitor.responseTimeThresholdConsecutive ?? 3,
     paused: monitor.status === "paused",
@@ -725,6 +727,7 @@ export interface MonitorImportValues {
   intervalSeconds: number;
   timeoutSeconds: number;
   failureThreshold: number;
+  minFailedRegions: number;
   responseTimeThresholdMs: number | null;
   responseTimeThresholdConsecutive: number;
   keyword: string | null;
@@ -874,6 +877,7 @@ function toMonitorImportValues(monitor: ExportedWorkspaceMonitor): MonitorImport
     intervalSeconds: monitor.intervalSeconds,
     timeoutSeconds: monitor.timeoutSeconds,
     failureThreshold: monitor.failureThreshold,
+    minFailedRegions: monitor.minFailedRegions ?? 1,
     responseTimeThresholdMs: monitor.responseTimeThresholdMs,
     responseTimeThresholdConsecutive: monitor.responseTimeThresholdConsecutive,
     keyword: monitor.keyword,

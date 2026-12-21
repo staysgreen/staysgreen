@@ -3,15 +3,18 @@ import {
   AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
   AUTO_RESOLVE_UPDATE_MESSAGE,
   auditRetentionCutoff,
+  applyRegionalCheck,
   bucketizeDays,
   bucketizeWindow,
   claimDueMonitors,
+  claimDueMonitorsForRegion,
   claimDueReminders,
   claimLatePushMonitors,
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
   getUptimeBuckets,
   listHoursToRollup,
+  listMonitorRegionStates,
   recordCheck,
   recordPushPing,
   recordPushEvent,
@@ -20,6 +23,7 @@ import {
   pruneOldMcpToolCalls,
   pruneOldNotificationDeliveries,
   resolveOpenIncidents,
+  upsertMonitorRegionState,
 } from "./ops";
 import { incidents, incidentUpdates } from "./schema";
 import type { Database } from "./index";
@@ -297,6 +301,7 @@ function sqlChunksToString(query: unknown): string {
   const chunks = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
   return chunks
     .map((c) => {
+      if (c == null) return "";
       if (typeof c === "string") return c;
       const value = (c as { value?: unknown }).value;
       if (typeof value === "string") return value;
@@ -863,5 +868,578 @@ describe("resolveOpenIncidents", () => {
       message: AUTO_RESOLVE_PERFORMANCE_UPDATE_MESSAGE,
     });
     expect(wasUpdated()).toBe(1);
+  });
+});
+
+// ---- regional multi-probe ops ----
+
+describe("claimDueMonitorsForRegion", () => {
+  it("maps snake_case rows and passes region + limit parameters", async () => {
+    const regionRow = { ...snakeRow, min_failed_regions: 2 };
+    const db = fakeDbWithRows([regionRow]);
+    const monitors = await claimDueMonitorsForRegion(db, "eu-west", 7);
+
+    expect(monitors).toHaveLength(1);
+    expect(monitors[0]).toMatchObject({
+      id: MONITOR_ID,
+      intervalSeconds: 60,
+      timeoutSeconds: 30,
+      minFailedRegions: 2,
+      failureThreshold: 3,
+      responseTimeThresholdMs: 750,
+      consecutiveSlow: 2,
+    });
+
+    const sqlText = sqlChunksToString((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
+    expect(sqlText).toContain("monitor_probe_schedules");
+    expect(sqlText).toContain("FOR UPDATE OF m SKIP LOCKED");
+    expect(sqlText).toContain("ON CONFLICT (monitor_id, region) DO UPDATE");
+    expect(sqlText).toContain("type <> 'push'");
+    expect(sqlText).toContain("status <> 'paused'");
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("eu-west");
+    expect(call).toContain("7");
+  });
+
+  it("defaults minFailedRegions to 1 when a legacy row lacks the column", async () => {
+    const db = fakeDbWithRows([snakeRow]);
+    const [m] = await claimDueMonitorsForRegion(db, "eu");
+    expect(m!.minFailedRegions).toBe(1);
+  });
+
+  it("maps minFailedRegions on claimDueMonitors rows too", async () => {
+    const db = fakeDbWithRows([{ ...snakeRow, min_failed_regions: 3 }]);
+    const [m] = await claimDueMonitors(db);
+    expect(m!.minFailedRegions).toBe(3);
+  });
+});
+
+describe("upsertMonitorRegionState / listMonitorRegionStates", () => {
+  const lastCheckedAt = new Date("2026-06-01T12:00:00.000Z");
+
+  it("upserts and maps the returning snake_case row field-by-field", async () => {
+    const db = fakeDbWithRows([
+      {
+        region: "eu-west",
+        status: "degraded",
+        consecutive_failures: "0",
+        consecutive_slow: "3",
+        last_checked_at: "2026-06-01T12:00:00.000Z",
+        last_ok: true,
+        last_response_time_ms: "900",
+        last_error: null,
+      },
+    ]);
+    const saved = await upsertMonitorRegionState(db, {
+      monitorId: MONITOR_ID,
+      region: "eu-west",
+      status: "degraded",
+      consecutiveFailures: 0,
+      consecutiveSlow: 3,
+      lastCheckedAt,
+      lastOk: true,
+      lastResponseTimeMs: 900,
+      lastError: null,
+    });
+    expect(saved).toEqual({
+      region: "eu-west",
+      status: "degraded",
+      consecutiveFailures: 0,
+      consecutiveSlow: 3,
+      lastCheckedAt,
+      lastOk: true,
+      lastResponseTimeMs: 900,
+      lastError: null,
+    });
+
+    const sqlText = sqlChunksToString((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
+    expect(sqlText).toContain("INSERT INTO monitor_region_states");
+    expect(sqlText).toContain("consecutive_slow");
+    expect(sqlText).toContain("ON CONFLICT (monitor_id, region) DO UPDATE");
+    expect(sqlText).toContain("RETURNING region, status, consecutive_failures, consecutive_slow");
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("eu-west");
+    expect(call).toContain("2026-06-01T12:00:00.000Z");
+  });
+
+  it("falls back to the input snapshot when RETURNING yields no rows", async () => {
+    const db = fakeDbWithRows([]);
+    const saved = await upsertMonitorRegionState(db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      status: "up",
+      consecutiveFailures: 0,
+      consecutiveSlow: 0,
+      lastCheckedAt,
+      lastOk: true,
+      lastResponseTimeMs: 18,
+      lastError: null,
+    });
+    expect(saved).toMatchObject({
+      region: "us",
+      status: "up",
+      consecutiveSlow: 0,
+      lastOk: true,
+      lastResponseTimeMs: 18,
+    });
+  });
+
+  it("lists and maps stored region states ordered by region", async () => {
+    const db = fakeDbWithRows([
+      {
+        region: "ap",
+        status: "pending",
+        consecutive_failures: 1,
+        consecutive_slow: 0,
+        last_checked_at: "2026-06-01T11:59:00.000Z",
+        last_ok: false,
+        last_response_time_ms: "0",
+        last_error: "timeout",
+      },
+      {
+        region: "eu",
+        status: "degraded",
+        consecutive_failures: 0,
+        consecutive_slow: "2",
+        last_checked_at: "2026-06-01T12:00:00.000Z",
+        last_ok: true,
+        last_response_time_ms: "900",
+        last_error: null,
+      },
+    ]);
+    const states = await listMonitorRegionStates(db, MONITOR_ID);
+    expect(states).toEqual([
+      {
+        region: "ap",
+        status: "pending",
+        consecutiveFailures: 1,
+        consecutiveSlow: 0,
+        lastCheckedAt: new Date("2026-06-01T11:59:00.000Z"),
+        lastOk: false,
+        lastResponseTimeMs: 0,
+        lastError: "timeout",
+      },
+      {
+        region: "eu",
+        status: "degraded",
+        consecutiveFailures: 0,
+        consecutiveSlow: 2,
+        lastCheckedAt: new Date("2026-06-01T12:00:00.000Z"),
+        lastOk: true,
+        lastResponseTimeMs: 900,
+        lastError: null,
+      },
+    ]);
+    const sqlText = sqlChunksToString((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
+    expect(sqlText).toContain("FROM monitor_region_states");
+    expect(sqlText).toContain("ORDER BY region ASC");
+  });
+});
+
+describe("recordCheck region field", () => {
+  it("omits region for legacy checks and records it for regional checks", async () => {
+    const values = vi.fn().mockResolvedValue(undefined);
+    const db = { insert: vi.fn(() => ({ values })) } as unknown as Database["db"];
+
+    await recordCheck(db, MONITOR_ID, { ok: true, responseTimeMs: 5 });
+    expect(values).toHaveBeenLastCalledWith({
+      monitorId: MONITOR_ID,
+      ok: true,
+      responseTimeMs: 5,
+      slow: false,
+      message: null,
+    });
+
+    await recordCheck(
+      db,
+      MONITOR_ID,
+      { ok: false, responseTimeMs: null, error: "boom", slow: false },
+      "eu-west",
+    );
+    expect(values).toHaveBeenLastCalledWith({
+      monitorId: MONITOR_ID,
+      ok: false,
+      responseTimeMs: null,
+      slow: false,
+      message: "boom",
+      region: "eu-west",
+    });
+  });
+});
+
+describe("applyRegionalCheck", () => {
+  const NOW = new Date("2026-06-01T12:00:00.000Z");
+
+  function snakeRegion(overrides: Record<string, unknown> = {}) {
+    return {
+      region: "eu",
+      status: "down",
+      consecutive_failures: 1,
+      consecutive_slow: 0,
+      last_checked_at: NOW,
+      last_ok: false,
+      last_response_time_ms: null,
+      last_error: "HTTP 500",
+      ...overrides,
+    };
+  }
+
+  interface FakeOptions {
+    monitor?: Record<string, unknown> | null;
+    existingStates?: Record<string, unknown>[];
+    returningState?: Record<string, unknown>;
+  }
+
+  function fakeRegionalDb(opts: FakeOptions = {}) {
+    const monitorRow =
+      opts.monitor !== undefined
+        ? opts.monitor
+        : {
+            id: MONITOR_ID,
+            status: "up",
+            consecutive_failures: 0,
+            consecutive_slow: 0,
+            failure_threshold: 1,
+            min_failed_regions: 1,
+            interval_seconds: 60,
+            timeout_seconds: 30,
+            response_time_threshold_ms: null,
+            response_time_threshold_consecutive: 3,
+          };
+    const executeCalls: unknown[] = [];
+    const execute = vi.fn(async (query: unknown) => {
+      executeCalls.push(query);
+      const text = sqlChunksToString(query);
+      if (text.includes("FROM monitors") && text.includes("FOR UPDATE")) {
+        return { rows: monitorRow ? [monitorRow] : [] };
+      }
+      if (text.includes("FROM monitor_region_states")) {
+        return { rows: opts.existingStates ?? [] };
+      }
+      if (text.includes("INSERT INTO monitor_region_states")) {
+        return {
+          rows: [
+            opts.returningState ??
+              snakeRegion({
+                region: "us",
+                status: "down",
+                consecutive_failures: 1,
+                consecutive_slow: 0,
+                last_ok: false,
+                last_error: "HTTP 500",
+              }),
+          ],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const tx = { execute };
+    const db = {
+      transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as Database["db"];
+    return { db, execute, executeCalls };
+  }
+
+  it("returns null when the monitor row no longer exists", async () => {
+    const fake = fakeRegionalDb({ monitor: null });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      outcome: { ok: false, responseTimeMs: null, error: "boom" },
+      now: NOW,
+    });
+    expect(result).toBeNull();
+    expect(fake.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens availability once enough distinct regions fail and persists monitor state", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "up",
+        consecutive_failures: 0,
+        consecutive_slow: 0,
+        failure_threshold: 1,
+        min_failed_regions: 2,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: null,
+        response_time_threshold_consecutive: 3,
+      },
+      existingStates: [
+        snakeRegion({
+          region: "eu",
+          status: "down",
+          consecutive_failures: 1,
+          last_checked_at: new Date(NOW.getTime() - 30_000),
+        }),
+      ],
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      outcome: { ok: false, responseTimeMs: null, error: "HTTP 500" },
+      now: NOW,
+    });
+
+    expect(result).toMatchObject({
+      region: "us",
+      regionStatus: "down",
+      status: "down",
+      incident: "open",
+      incidentKind: "availability",
+      incidents: [{ action: "open", kind: "availability" }],
+      failedRegions: ["eu", "us"],
+      degradedRegions: [],
+      activeRegions: ["eu", "us"],
+    });
+    const updateCall = JSON.stringify(
+      fake.executeCalls.find((c) => sqlChunksToString(c).includes("UPDATE monitors")),
+    );
+    expect(updateCall).toContain("down");
+    expect(updateCall).toContain("consecutive_failures");
+    expect(updateCall).toContain("consecutive_slow");
+  });
+
+  it("does not return an opening directive when the monitor is already down", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "down",
+        consecutive_failures: 2,
+        consecutive_slow: 0,
+        failure_threshold: 1,
+        min_failed_regions: 2,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: null,
+        response_time_threshold_consecutive: 3,
+      },
+      existingStates: [
+        snakeRegion({ region: "eu", status: "down", consecutive_failures: 2 }),
+      ],
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      outcome: { ok: false, responseTimeMs: null, error: "HTTP 500" },
+      now: NOW,
+    });
+    expect(result).toMatchObject({ status: "down", incidents: [], incident: null });
+  });
+
+  it("stays up below minFailedRegions and persists region failure/slow counters", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "up",
+        consecutive_failures: 0,
+        consecutive_slow: 0,
+        failure_threshold: 2,
+        min_failed_regions: 2,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: null,
+        response_time_threshold_consecutive: 3,
+      },
+      existingStates: [
+        snakeRegion({
+          region: "eu",
+          status: "up",
+          consecutive_failures: 0,
+          consecutive_slow: 0,
+          last_ok: false,
+          last_error: "HTTP 503",
+        }),
+      ],
+      returningState: snakeRegion({
+        region: "eu",
+        status: "up",
+        consecutive_failures: 1,
+        consecutive_slow: 0,
+        last_ok: false,
+        last_error: "HTTP 503",
+      }),
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "eu",
+      outcome: { ok: false, responseTimeMs: null, error: "HTTP 503" },
+      now: NOW,
+    });
+    expect(result).toMatchObject({
+      regionStatus: "up",
+      regionConsecutiveFailures: 1,
+      status: "up",
+      incident: null,
+      incidents: [],
+    });
+    expect(fake.executeCalls.some((c) => sqlChunksToString(c).includes("UPDATE monitors"))).toBe(true);
+  });
+
+  it("computes per-region response-time degradation and returns a performance open", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "up",
+        consecutive_failures: 0,
+        consecutive_slow: 0,
+        failure_threshold: 1,
+        min_failed_regions: 1,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: 500,
+        response_time_threshold_consecutive: 2,
+      },
+      existingStates: [
+        snakeRegion({
+          region: "eu",
+          status: "up",
+          consecutive_failures: 0,
+          consecutive_slow: 1,
+          last_ok: true,
+          last_error: null,
+        }),
+      ],
+      returningState: snakeRegion({
+        region: "eu",
+        status: "degraded",
+        consecutive_failures: 0,
+        consecutive_slow: 2,
+        last_ok: true,
+        last_error: null,
+      }),
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "eu",
+      outcome: { ok: true, responseTimeMs: 900 },
+      now: NOW,
+    });
+    expect(result).toMatchObject({
+      regionStatus: "degraded",
+      regionConsecutiveSlow: 2,
+      status: "degraded",
+      incident: "open",
+      incidentKind: "performance",
+      incidents: [{ action: "open", kind: "performance" }],
+      degradedRegions: ["eu"],
+      consecutiveSlow: 2,
+    });
+    expect(result?.consecutiveFailures).toBe(0);
+  });
+
+  it("closes the availability incident on fast recovery and resets aggregate counters", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "down",
+        consecutive_failures: 1,
+        consecutive_slow: 0,
+        failure_threshold: 1,
+        min_failed_regions: 1,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: null,
+        response_time_threshold_consecutive: 3,
+      },
+      existingStates: [],
+      returningState: snakeRegion({
+        region: "us",
+        status: "up",
+        consecutive_failures: 0,
+        consecutive_slow: 0,
+        last_ok: true,
+        last_response_time_ms: 22,
+        last_error: null,
+      }),
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      outcome: { ok: true, responseTimeMs: 22 },
+      now: NOW,
+    });
+    expect(result).toMatchObject({
+      status: "up",
+      incident: "close",
+      incidentKind: "availability",
+      incidents: [{ action: "close", kind: "availability" }],
+      consecutiveFailures: 0,
+      consecutiveSlow: 0,
+    });
+  });
+
+  it("escalates degraded -> down with close performance then open availability", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "degraded",
+        consecutive_failures: 0,
+        consecutive_slow: 2,
+        failure_threshold: 1,
+        min_failed_regions: 1,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: 500,
+        response_time_threshold_consecutive: 2,
+      },
+      existingStates: [
+        snakeRegion({
+          region: "eu",
+          status: "degraded",
+          consecutive_failures: 0,
+          consecutive_slow: 2,
+          last_ok: true,
+          last_error: null,
+        }),
+      ],
+      returningState: snakeRegion({
+        region: "eu",
+        status: "down",
+        consecutive_failures: 1,
+        consecutive_slow: 0,
+      }),
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "eu",
+      outcome: { ok: false, responseTimeMs: null, error: "HTTP 503" },
+      now: NOW,
+    });
+    expect(result).toMatchObject({
+      status: "down",
+      incident: "close",
+      incidentKind: "performance",
+      incidents: [
+        { action: "close", kind: "performance" },
+        { action: "open", kind: "availability" },
+      ],
+    });
+  });
+
+  it("leaves paused monitors untouched (no monitor update, no incidents)", async () => {
+    const fake = fakeRegionalDb({
+      monitor: {
+        id: MONITOR_ID,
+        status: "paused",
+        consecutive_failures: 0,
+        consecutive_slow: 0,
+        failure_threshold: 1,
+        min_failed_regions: 1,
+        interval_seconds: 60,
+        timeout_seconds: 30,
+        response_time_threshold_ms: null,
+        response_time_threshold_consecutive: 3,
+      },
+    });
+    const result = await applyRegionalCheck(fake.db, {
+      monitorId: MONITOR_ID,
+      region: "us",
+      outcome: { ok: false, responseTimeMs: null, error: "HTTP 500" },
+      now: NOW,
+    });
+    expect(result).toMatchObject({ status: "paused", incident: null, incidents: [] });
+    expect(fake.executeCalls.some((c) => sqlChunksToString(c).includes("UPDATE monitors"))).toBe(false);
   });
 });

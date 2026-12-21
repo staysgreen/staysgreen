@@ -27,6 +27,11 @@ export interface Monitor {
   timeoutSeconds: number;
   /** Consecutive failures required before the monitor flips to "down". */
   failureThreshold: number;
+  /**
+   * Distinct fresh regions that must fail before the monitor flips down.
+   * Default 1; push monitors are region-less and stay 1.
+   */
+  minFailedRegions: number;
   /** Consecutive failed checks so far (reset by any successful check). */
   consecutiveFailures: number;
   /** Response time (ms) above which a successful check counts as slow; null = disabled. */
@@ -208,7 +213,28 @@ export interface Check {
   /** True when the check succeeded but exceeded the monitor's slow threshold. */
   slow?: boolean;
   message: string | null;
+  /** Regional probe name for regional-worker checks; null for legacy/push. */
+  region?: string | null;
   checkedAt: string;
+}
+
+/** Latest persisted probe state for one region (GET /v1/monitors/:id/regions). */
+export interface MonitorRegionStatus {
+  region: string;
+  status: "up" | "degraded" | "down" | "pending";
+  consecutiveFailures: number;
+  lastCheckedAt: string | null;
+  lastOk: boolean | null;
+  lastResponseTimeMs: number | null;
+  lastError: string | null;
+  /** true when the last check is outside the confirmation window. */
+  stale: boolean;
+}
+
+export interface MonitorRegionsResponse {
+  minFailedRegions: number;
+  confirmationWindowSeconds: number;
+  regions: MonitorRegionStatus[];
 }
 
 export interface Incident {

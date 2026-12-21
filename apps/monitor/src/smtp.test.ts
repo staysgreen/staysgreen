@@ -347,6 +347,7 @@ describe("runCheck smtp dispatch", () => {
       timeoutSeconds: 5,
       status: "up",
       failureThreshold: 1,
+    minFailedRegions: 1,
       consecutiveFailures: 0,
     responseTimeThresholdMs: null,
     responseTimeThresholdConsecutive: 3,

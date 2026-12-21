@@ -418,6 +418,9 @@ const monitorCoreShape = {
   intervalSeconds: z.number().int().min(10).max(86400).default(60),
   timeoutSeconds: z.number().int().min(1).max(60).default(30),
   failureThreshold: z.number().int().min(1).max(10).default(1),
+  // regional consensus: distinct failed regions required to flip down
+  // (default 1 = any region; push monitors are region-less and keep 1)
+  minFailedRegions: z.number().int().min(1).max(10).default(1),
   responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
   responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema.default(
     RESPONSE_TIME_THRESHOLD_CONSECUTIVE_DEFAULT,
@@ -515,6 +518,9 @@ function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void
   if (m.type !== "push" && m.graceSeconds != null) {
     add("graceSeconds is only valid for push monitors", ["graceSeconds"]);
   }
+  if (m.type === "push" && m.minFailedRegions !== 1) {
+    add("push monitors are region-less (minFailedRegions must be 1)", ["minFailedRegions"]);
+  }
   if (
     m.type !== "push" &&
     (m.cronExpression != null || m.cronTimezone != null || m.maxRunSeconds != null)
@@ -561,6 +567,8 @@ export const updateMonitorSchema = z
     intervalSeconds: z.number().int().min(10).max(86400).optional(),
     timeoutSeconds: z.number().int().min(1).max(60).optional(),
     failureThreshold: z.number().int().min(1).max(10).optional(),
+    // regional consensus threshold (push monitors reject values != 1 in the route)
+    minFailedRegions: z.number().int().min(1).max(10).optional(),
     responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
     responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema.optional(),
     status: z.enum(["up", "degraded", "down", "paused", "pending"]).optional(),

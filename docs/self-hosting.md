@@ -740,7 +740,8 @@ previous version) if `up -d` fails.
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
   monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated. Each
   replica writes its own heartbeat row; set a unique `WORKER_ID` if hostnames
-  are replicated.
+  are replicated. To run workers in different regions with multi-region
+  confirmation, see [Regional probes](#regional-probes-optional) below.
 - **API:** stateless, with rate limits and login lockouts shared through
   PostgreSQL (`rate_limit_buckets`), so multiple API replicas enforce the same
   budgets. Worker self-monitoring transitions also use an atomic database
@@ -764,6 +765,83 @@ previous version) if `up -d` fails.
 - **Retention:** raw checks default to 14 days (`CHECKS_RETENTION_DAYS` or a
   workspace override); hourly rollups are kept separately and audit/MCP logs
   default to 90 days.
+
+### Regional probes (optional)
+
+Run `monitor` workers in multiple regions and require confirmation from several
+distinct regions before a monitor flips down (or to `degraded`), avoiding false
+positives from one-sided network or latency failures.
+
+Set `PROBE_REGION` on each worker (e.g. `eu-west`, `us-east-1`; trimmed,
+lowercased, characters `[a-z0-9._-]`, max 64). `PROBE_ID` is an optional
+descriptive instance label for logs (defaults to the hostname) and is also a
+fallback region name when `PROBE_REGION` is unset. `WORKER_REGION` continues to
+label the worker heartbeat (it falls back to the probe region when unset).
+Leave these unset for the legacy single-worker behavior — scheduling and
+alerting are unchanged.
+
+How it behaves:
+
+- Each regional worker checks every due monitor on its own per-region schedule
+  (`monitor_probe_schedules`). Workers with the same `PROBE_REGION` share one
+  schedule and never double-check; configure `WORKER_ID` per replica.
+- Per-monitor **Confirming regions** (`minFailedRegions`, 1–10, default 1)
+  sets how many distinct fresh regions must be `down` before the monitor flips
+  down and opens an availability incident. The same count applies to
+  `degraded` (a performance incident) when response-time degradation is enabled;
+  an availability outage wins if both reach consensus.
+- `failureThreshold` and the response-time degradation settings are applied
+  per region. Regional failure/slow counters persist in
+  `monitor_region_states`, so worker restarts do not lose them.
+- A regional state counts only inside the monitor's bounded confirmation
+  window: `max(2 × interval, effectiveThreshold × interval + 2 × timeout)`
+  seconds (`effectiveThreshold` is the larger of `failureThreshold` and the
+  slow-success threshold when degradation is enabled). Stale states are flagged
+  in the UI and ignored by consensus.
+- Recovery: a `down` monitor closes its availability incident when fresh
+  failed regions drop below `minFailedRegions` and at least one fresh region is
+  availability-OK (`up` or `degraded`); a `degraded` monitor returns to `up`
+  when fewer than `minFailedRegions` fresh regions are degraded and at least
+  one fresh region reports `up`. Letting failures expire without a success does
+  not silently close an incident.
+- Set `minFailedRegions` no higher than the number of regions you actually run
+  — if it exceeds the regions reporting, the monitor can never confirm an
+  outage/degradation. Push/heartbeat monitors are region-less and must keep 1.
+- The dashboard monitor detail page shows a **Regional probes** panel (region,
+  status, response time, last check, staleness) plus region tags on recent
+  checks. The same data is available at `GET /v1/monitors/:id/regions`.
+
+Example Compose override (`docker-compose.regional.yml`) adding a second
+region and enabling the first on the default `monitor` service:
+
+```yaml
+services:
+  monitor:
+    environment:
+      PROBE_REGION: eu-west
+      PROBE_ID: worker-eu
+  monitor-us:
+    image: ghcr.io/staysgreen/monitor:${STAYSGREEN_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-monitoring}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-monitoring}
+      PROBE_REGION: us-east
+      PROBE_ID: worker-us
+    depends_on:
+      api:
+        condition: service_healthy
+```
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.regional.yml up -d
+```
+
+All regions share the same PostgreSQL database and API; do not run a
+legacy-mode (no `PROBE_REGION`) worker alongside regional workers unless you
+intend legacy thresholding for its checks.
 
 ## 13. Troubleshooting
 

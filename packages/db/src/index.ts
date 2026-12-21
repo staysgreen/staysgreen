@@ -23,6 +23,7 @@ export function createDb(databaseUrl: string, options?: { maxPoolSize?: number }
 
 export * from "./schema";
 export * from "./ops";
+export * from "./regions";
 export * from "./maintenance";
 export * from "./digest";
 export * from "./subscribers";

@@ -48,6 +48,7 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors �
 - Response-time degradation alerts: slow-but-successful checks flip a monitor
   to `degraded` (performance incident) after a configurable threshold and
   consecutive count
+- Regional multi-probe monitoring: `PROBE_REGION` workers in multiple regions and a per-monitor `minFailedRegions` confirmation threshold to avoid single-region false positives
 - Import / export, bulk actions, search, filters and a command palette
 
 **Incidents and alerting**
@@ -178,6 +179,7 @@ and see [docs/self-hosting.md](docs/self-hosting.md) for the full reference.
 Highlights:
 
 - `DATABASE_URL`, `JWT_SECRET` — required
+- `PROBE_REGION` (optional, worker) — enables regional multi-probe mode for that worker (e.g. `eu-west`); unset keeps single-worker behavior. Pair with each monitor's "Confirming regions" (`minFailedRegions`) setting
 - `STATUSPAGE_PUBLIC_URL` — absolute public URL of the status-page app
 - `SMTP_*` — e-mail notifications, invites, digests, subscriptions, password resets and e-mail verification
 - `DASHBOARD_URL` — public dashboard URL used in password-reset/verification e-mails and OAuth redirects

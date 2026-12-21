@@ -5,6 +5,7 @@ export * from "./two-factor";
 export * from "./audit-logs";
 export * from "./user-events";
 export * from "./monitors";
+export * from "./probes";
 export * from "./checks";
 export * from "./incidents";
 export * from "./incident-updates";

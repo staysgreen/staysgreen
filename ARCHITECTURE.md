@@ -31,8 +31,8 @@ self-host-friendly deployment.
 | API docs | **Committed OpenAPI 3.1 + markdown guide** | `docs/openapi.json` is the authored spec, served publicly at `GET /openapi.json` (and `/v1/openapi.json`). `docs/API.md` covers the quickstart, scopes, curl examples, public/push endpoints and rate-limit notes. Both ship in the API image and the spec is unit-tested for structure/refs. |
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
-| Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. BullMQ repeatable jobs proved unreliable in development and were removed. |
-| Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches with optional 5-field cron schedules (IANA timezone) and start/finish job-lifecycle heartbeats. |
+| Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. With `PROBE_REGION` set, per-region schedule rows (`monitor_probe_schedules`, keyed by monitor + region) let every configured region check every monitor on its own cadence while the monitor row lock still prevents same-region double checks; unset keeps the legacy single-worker schedule. BullMQ repeatable jobs proved unreliable in development and were removed. |
+| Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches with optional 5-field cron schedules (IANA timezone) and start/finish job-lifecycle heartbeats. `checks.region` records the reporting region (`null` for legacy single-worker checks and push heartbeats). |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
@@ -99,6 +99,75 @@ self-host-friendly deployment.
   at most one incident stays open per monitor condition and channels are not
   sent a misleading recovery notice for the escalation. Failures below the
   failure threshold keep `degraded` and reset the slow streak.
+- **Regional multi-probe monitoring (optional):** set `PROBE_REGION` (or
+  `PROBE_ID` as fallback region name; trimmed, lowercased,
+  `[a-z0-9][a-z0-9._-]{0,63}`; `PROBE_ID` otherwise labels the instance in
+  logs, defaulting to hostname) on a worker. With unset variables the worker
+  stays in the legacy single-probe mode: same global `claimDueMonitors` query,
+  `decideWithThreshold` state machine, region-less checks and alert semantics.
+  - **Scheduling:** regional workers claim via `claimDueMonitorsForRegion`.
+    Every `(monitor_id, region)` pair has a row in `monitor_probe_schedules`
+    (`last_claimed_at`, PK `(monitor_id, region)`, index on
+    `(region, last_claimed_at)`). The claim query left-joins that schedule for
+    the worker's region, selects due active non-push monitors, locks monitor
+    rows with `FOR UPDATE OF m SKIP LOCKED` and upserts the schedule stamp in
+    one statement. Workers in the same region share one logical schedule and
+    never double-check; workers in different regions each get an independent
+    due time, so every configured region checks every monitor on its own
+    cadence. `monitors.last_checked_at` is still stamped for ordering.
+  - **Per-region state:** `monitor_region_states` stores `(monitor_id, region)`
+    → `status` (`up`/`degraded`/`down`/`pending`), `consecutive_failures`,
+    `consecutive_slow`, `last_checked_at`, latest `last_ok`,
+    `last_response_time_ms`, `last_error` (PK `(monitor_id, region)`, FK
+    cascade, never `paused`). Both `failure_threshold` and the response-time
+    degradation settings are applied **per region** with the legacy rules:
+    Nth consecutive failure flips a region `down`, Nth consecutive slow success
+    flips it `degraded`, any fast/normal success resets it to `up`. State
+    survives worker restarts.
+  - **Consensus (`monitors.min_failed_regions`, 1–10, default 1):** the monitor
+    flips to `down` and opens an availability incident only when at least
+    `min_failed_regions` **distinct** fresh regions are `down`; it flips to
+    `degraded` and opens a performance incident when at least
+    `min_failed_regions` fresh regions are `degraded` (availability outage wins
+    if both reach consensus). Freshness uses a bounded confirmation window of
+    `max(2 × interval_seconds, effectiveThreshold × interval_seconds + 2 × timeout_seconds)`
+    seconds, where `effectiveThreshold` is the larger of `failure_threshold`
+    and the slow-success threshold when degradation is enabled; older states
+    are ignored as stale. Default `1` keeps "any failing region alerts"; `2`
+    with three regions ignores a single region's failure/degradation. If the
+    setting exceeds the number of active reporting regions the monitor can
+    never confirm an outage/degradation (documented for self-hosters). Push
+    monitors are region-less and must keep the default `1`.
+  - **Recovery and flapping rules:** once `down`, the monitor leaves `down`
+    when fresh failed regions drop below `min_failed_regions` **and** at least
+    one fresh region reports an availability-OK state (`up` or `degraded`) — it
+    lands on `degraded` if degraded regions also reach consensus, else `up`
+    (closing availability and optionally opening performance). Once `degraded`,
+    it returns `up` when fewer than `min_failed_regions` fresh regions are
+    degraded and at least one fresh region reports `up` (fast success).
+    Merely letting failures go stale with no fresh success never silently
+    closes an open incident. While neither down nor degraded, any fresh `up`
+    promotes/keeps `up`; otherwise previous status is preserved; `paused` is
+    never transitioned. With `min_failed_regions = 1`, a success in one region
+    does not recover the monitor while another region is still freshly failing.
+  - **Atomic transitions:** `applyRegionalCheck` runs in one transaction: lock
+    the monitor row (`FOR UPDATE`), load/update this region's state, recompute
+    consensus across all stored region states, persist monitor status +
+    aggregate `consecutive_failures` / `consecutive_slow` (max across fresh
+    regions), and return the incident directives for the worker processor.
+    The monitor row lock serializes concurrent regions, so only one region
+    observes a transition and two regions cannot double-open an incident or
+    double-notify. Returned directives flow through the same processor
+    incident/notification pipeline as legacy checks (kinds, reminders, snooze,
+    delivery history, subscribers, auto-resolve messages). Pure rules and
+    tests live in `packages/db/src/regions.ts`.
+  - **API/UI:** `GET /v1/monitors/:id/regions` returns the monitor's
+    `minFailedRegions`, `confirmationWindowSeconds` and each region's latest
+    status, failures, response time, error and `stale` flag. The dashboard
+    monitor form exposes "Confirming regions" (`minFailedRegions`), the monitor
+    detail page renders a Regional probes panel and marks `region` on recent
+    checks. Individual export/import and workspace config export/import carry
+    `minFailedRegions` (missing in older payloads defaults to 1).
 - **Incident kinds:** `incidents.kind` is `availability` (default, existing
   rows unchanged) or `performance`. Both kinds follow the same open/resolve
   lifecycle, synthetic auto-resolve timeline updates, subscriber fan-out and
@@ -109,7 +178,9 @@ self-host-friendly deployment.
   + IANA `cron_timezone`, default UTC; null = interval + grace mode) and run
   lifecycle columns (`max_run_seconds`, `last_started_at`, `last_finished_at`,
   `last_duration_ms`). External jobs call `GET|POST /v1/push/:token` (no auth;
-  the token is the secret). Without an `event` parameter the call is a legacy
+  the token is the secret). Push monitors remain region-less: their checks
+  have `region = null`, `min_failed_regions` must stay 1, and the late/recovered
+  push claim stays globally locked so only one worker evaluates a heartbeat. Without an `event` parameter the call is a legacy
   single ping (treated as finish/success); `?event=start` / `?event=finish`
   (or JSON body `{"event":"start"|"finish","msg":"…"}`) enable two-point
   start/finish heartbeats. Start stamps `last_started_at`; finish stamps
@@ -352,8 +423,9 @@ and restore a versioned JSON document covering the workspace's configuration.
   `POST /v1/workspace-config/import?dryRun=true`. The dashboard exposes both
   under **Settings → Import & export** for owners/admins.
 - **Format v1:** workspace settings (retention override, digest day/enabled),
-  monitors (including response-time degradation thresholds and alert
-  reminder/escalation policy; without status/history/snooze state),
+  monitors (including response-time degradation thresholds, regional
+  `minFailedRegions` consensus and alert reminder/escalation policy; without
+  status/history/snooze state),
   notification channels of every type (Slack, Telegram, e-mail, webhook,
   Discord, ntfy, Gotify, Teams, PagerDuty), monitor↔channel assignments,
   status pages (branding, announcement, upcoming-maintenance toggle, component

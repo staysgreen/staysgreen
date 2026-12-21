@@ -1,4 +1,5 @@
 import type { Monitor, MonitorType } from "./api";
+import { normalizeMinFailedRegions } from "./regions";
 
 export const MONITOR_TYPE_LABELS: Record<MonitorType, string> = {
   http: "HTTP(S)",
@@ -59,6 +60,8 @@ export interface MonitorFormState {
   intervalSeconds: string;
   timeoutSeconds: string;
   failureThreshold: string;
+  /** Regional consensus: distinct failing regions required (string form input). */
+  minFailedRegions: string;
   expiryReminderDays: string;
   ignoreTlsErrors: boolean;
   keyword: string;
@@ -115,6 +118,8 @@ export function buildMonitorPayload(
     intervalSeconds: Number(state.intervalSeconds),
     timeoutSeconds: Number(state.timeoutSeconds),
     failureThreshold: Math.min(10, Math.max(1, Number(state.failureThreshold) || 1)),
+    minFailedRegions:
+      type === "push" ? 1 : normalizeMinFailedRegions(state.minFailedRegions),
     notificationChannelIds: state.channelIds,
   };
   if (!opts.editing) payload.type = type;
