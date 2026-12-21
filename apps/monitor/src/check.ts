@@ -25,6 +25,7 @@ export async function runCheck(
         headers: monitor.httpHeaders ?? null,
         body: monitor.httpBody ?? null,
         expectedStatus: monitor.httpExpectedStatus ?? null,
+        assertions: monitor.httpAssertions ?? null,
       });
     case "tcp":
       if (!monitor.port) {

@@ -74,6 +74,9 @@ function makeMonitor(overrides: Record<string, unknown> = {}): Monitor {
     httpHeaders: { Authorization: API_HEADER_SECRET, Accept: "application/json" },
     httpBody: '{"token":"body-secret"}',
     httpExpectedStatus: "200-299",
+    httpAssertions: [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+    ],
     lastCheckedAt: new Date("2026-01-02T00:00:00Z"),
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
@@ -163,6 +166,7 @@ function makeSource(): WorkspaceConfigExportSource {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     notifyEmail: null,
     slackWebhookUrl: SLACK_URL,
     pushToken: PUSH_TOKEN,
@@ -313,6 +317,22 @@ describe("buildWorkspaceConfig", () => {
         recurrence: "weekly",
         monitorKeys: null,
       },
+    ]);
+  });
+
+  it("round-trips structured HTTP response assertions through export and import planning", () => {
+    const source = makeSource();
+    const exported = buildWorkspaceConfig(source, { includeSecrets: true });
+    expect(exported.monitors[0]!.httpAssertions).toEqual([
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+    ]);
+    const parsed = parseWorkspaceConfig(exported);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const plan = planWorkspaceConfigImport(parsed.data, emptyContext());
+    expect(plan.ok).toBe(true);
+    expect(plan.apply.monitors[0]!.values?.httpAssertions).toEqual([
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
     ]);
   });
 

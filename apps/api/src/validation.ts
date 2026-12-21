@@ -7,7 +7,11 @@ import {
   MAX_REMINDERS_MIN,
   SNOOZE_MAX_MINUTES,
   SNOOZE_MIN_MINUTES,
+  HTTP_ASSERTIONS_MAX,
+  HTTP_ASSERTION_LIMITS,
   isValidExpectedStatus,
+  parseJsonPath,
+  validateHttpRegexPattern,
 } from "@staysgreen/db";
 
 export const registerSchema = z.object({
@@ -178,17 +182,152 @@ export const httpExpectedStatusSchema = z
     message:
       'invalid expected status spec — use a code ("200"), a class ("2xx"), an inclusive range ("200-299") or a comma mix ("204,301")',
   });
+/**
+ * Structured HTTP response assertions (http monitors only). Discriminated on
+ * `type`; limits and the JSONPath/regex helpers are shared with the worker via
+ * @staysgreen/db so validation and evaluation agree exactly.
+ */
+const jsonPathExpectedValueSchema = z.union([
+  z.string().max(HTTP_ASSERTION_LIMITS.expectedStringMaxLength),
+  z.number().refine((n) => Number.isFinite(n), "expected number must be finite"),
+  z.boolean(),
+]);
+export const jsonPathAssertionSchema = z
+  .object({
+    type: z.literal("json_path"),
+    path: z.string().min(1).max(HTTP_ASSERTION_LIMITS.jsonPathMaxLength),
+    operator: z.enum(["equals", "not_equals", "contains", "exists", "not_exists"]),
+    value: jsonPathExpectedValueSchema.optional(),
+  })
+  .superRefine((assertion, ctx) => {
+    const parsed = parseJsonPath(assertion.path);
+    if (!parsed.ok) {
+      ctx.addIssue({ code: "custom", path: ["path"], message: parsed.error });
+    }
+    const needsValue = assertion.operator !== "exists" && assertion.operator !== "not_exists";
+    if (needsValue && assertion.value === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["value"],
+        message: `value is required for the "${assertion.operator}" operator`,
+      });
+    }
+    if (!needsValue && assertion.value !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["value"],
+        message: `value is not allowed for the "${assertion.operator}" operator`,
+      });
+    }
+  });
+
+export const headerAssertionSchema = z
+  .object({
+    type: z.literal("header"),
+    name: headerNameSchema,
+    operator: z.enum(["equals", "contains", "exists", "not_exists"]),
+    value: z.string().max(HTTP_ASSERTION_LIMITS.headerValueMaxLength).optional(),
+  })
+  .superRefine((assertion, ctx) => {
+    const needsValue = assertion.operator === "equals" || assertion.operator === "contains";
+    if (needsValue && assertion.value === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["value"],
+        message: `value is required for the "${assertion.operator}" operator`,
+      });
+    }
+    if (!needsValue && assertion.value !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["value"],
+        message: `value is not allowed for the "${assertion.operator}" operator`,
+      });
+    }
+  });
+
+export const bodyRegexAssertionSchema = z
+  .object({
+    type: z.literal("body_regex"),
+    pattern: z.string().min(1).max(HTTP_ASSERTION_LIMITS.regexPatternMaxLength),
+    ignoreCase: z.boolean().optional().default(false),
+  })
+  .superRefine((assertion, ctx) => {
+    const check = validateHttpRegexPattern(assertion.pattern, assertion.ignoreCase ?? false);
+    if (!check.ok) {
+      ctx.addIssue({ code: "custom", path: ["pattern"], message: check.error });
+    }
+  });
+
+export const bodySizeAssertionSchema = z
+  .object({
+    type: z.literal("body_size"),
+    minBytes: z
+      .number()
+      .int()
+      .min(0)
+      .max(HTTP_ASSERTION_LIMITS.bodySizeMaxBound)
+      .optional(),
+    maxBytes: z
+      .number()
+      .int()
+      .min(0)
+      .max(HTTP_ASSERTION_LIMITS.bodySizeMaxBound)
+      .optional(),
+  })
+  .superRefine((assertion, ctx) => {
+    if (assertion.minBytes === undefined && assertion.maxBytes === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["minBytes"],
+        message: "body_size requires minBytes or maxBytes",
+      });
+    }
+    if (
+      assertion.minBytes !== undefined &&
+      assertion.maxBytes !== undefined &&
+      assertion.minBytes > assertion.maxBytes
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["maxBytes"],
+        message: "maxBytes must be greater than or equal to minBytes",
+      });
+    }
+  });
+
+export const httpAssertionSchema = z.discriminatedUnion("type", [
+  jsonPathAssertionSchema,
+  headerAssertionSchema,
+  bodyRegexAssertionSchema,
+  bodySizeAssertionSchema,
+]);
+
+export const httpAssertionsSchema = z
+  .array(httpAssertionSchema)
+  .max(HTTP_ASSERTIONS_MAX, `too many assertions (max ${HTTP_ASSERTIONS_MAX})`)
+  .superRefine((assertions, ctx) => {
+    if (JSON.stringify(assertions).length > HTTP_ASSERTION_LIMITS.serializedMaxLength) {
+      ctx.addIssue({
+        code: "custom",
+        message: `assertions payload is too large (max ${HTTP_ASSERTION_LIMITS.serializedMaxLength} chars)`,
+      });
+    }
+  });
+
 const createHttpSchema = {
   httpMethod: httpMethodSchema.nullish().default(null),
   httpHeaders: httpHeadersSchema.nullish().default(null),
   httpBody: z.string().max(8192, "http body too long (max 8192 chars)").nullish().default(null),
   httpExpectedStatus: httpExpectedStatusSchema.nullish().default(null),
+  httpAssertions: httpAssertionsSchema.nullish().default(null),
 };
 const updateHttpSchema = {
   httpMethod: httpMethodSchema.nullish(),
   httpHeaders: httpHeadersSchema.nullish(),
   httpBody: z.string().max(8192, "http body too long (max 8192 chars)").nullish(),
   httpExpectedStatus: httpExpectedStatusSchema.nullish(),
+  httpAssertions: httpAssertionsSchema.nullish(),
 };
 
 /** Reminder interval (minutes): null = reminders off. */
@@ -273,7 +412,8 @@ function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void
     m.httpMethod != null ||
     m.httpHeaders != null ||
     m.httpBody != null ||
-    m.httpExpectedStatus != null;
+    m.httpExpectedStatus != null ||
+    m.httpAssertions != null;
   if (m.type !== "http" && hasHttpFields) {
     add("http fields are only valid for http monitors", ["httpMethod"]);
   }

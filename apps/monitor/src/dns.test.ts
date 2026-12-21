@@ -55,6 +55,7 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     pushToken: null,
     lastPushedAt: null,
     graceSeconds: null,

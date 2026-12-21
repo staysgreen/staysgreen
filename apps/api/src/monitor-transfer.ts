@@ -7,7 +7,7 @@
  * workspaces, self-host instances and the SaaS layer. Re-imported monitors
  * always start fresh.
  */
-import type { Monitor } from "@staysgreen/db";
+import type { HttpAssertion, Monitor } from "@staysgreen/db";
 
 export const EXPORT_FORMAT_VERSION = 1;
 
@@ -40,6 +40,8 @@ export interface ExportedMonitor {
   httpHeaders: Record<string, string> | null;
   httpBody: string | null;
   httpExpectedStatus: string | null;
+  /** http-only structured response assertions (null = none) */
+  httpAssertions: HttpAssertion[] | null;
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   /** dns monitors only (forward-compatible; omitted until the field exists) */
@@ -85,6 +87,7 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     httpHeaders: m.httpHeaders ?? null,
     httpBody: m.httpBody ?? null,
     httpExpectedStatus: m.httpExpectedStatus ?? null,
+    httpAssertions: m.httpAssertions ?? null,
     expiryReminderDays: m.expiryReminderDays,
     ignoreTlsErrors: m.ignoreTlsErrors,
     notifyEmail: m.notifyEmail,

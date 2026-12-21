@@ -1,6 +1,7 @@
 import { headers as nextHeaders } from "next/headers";
 import { getSessionToken, getWorkspaceId } from "./session";
 import { resolveForwardedClientIp } from "./security";
+import type { HttpAssertionPayload } from "./assertions";
 
 export const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -51,6 +52,8 @@ export interface Monitor {
   httpHeaders: Record<string, string> | null;
   httpBody: string | null;
   httpExpectedStatus: string | null;
+  /** Structured response assertions (json_path/header/body_regex/body_size). */
+  httpAssertions?: HttpAssertionPayload[] | null;
   // push (heartbeat) only — pushToken is only returned to canWrite roles
   pushToken: string | null;
   lastPushedAt: string | null;

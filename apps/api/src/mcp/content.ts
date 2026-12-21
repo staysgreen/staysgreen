@@ -20,7 +20,11 @@ const DOCS: Record<string, { title: string; description: string; text: string }>
     description: "HTTP/TCP/ping/SSL/DNS/push monitor configuration reference.",
     text: `# Monitor types
 
-- http: target must be an http(s) URL. Options: httpMethod (GET/POST/PUT/PATCH/HEAD/OPTIONS/DELETE), httpHeaders (object, max 15 headers, header-name tokens), httpBody (max 8192 chars, forbidden for GET/HEAD), httpExpectedStatus ("200", "2xx", "200-299", comma mix), keyword / invertKeyword (case-sensitive body assertion).
+- http: target must be an http(s) URL. Options: httpMethod (GET/POST/PUT/PATCH/HEAD/OPTIONS/DELETE), httpHeaders (object, max 15 headers, header-name tokens), httpBody (max 8192 chars, forbidden for GET/HEAD), httpExpectedStatus ("200", "2xx", "200-299", comma mix), keyword / invertKeyword (case-sensitive body assertion), httpAssertions (array, max 10, evaluated after the status assertion on the final response after redirects). httpAssertions entries are discriminated by their type field (max 8192 chars serialized):
+  - json_path: { type:"json_path", path, operator: equals|not_equals|contains|exists|not_exists, value? (string/number/boolean; required except exists/not_exists) }. Path subset: $, .key, [0], ['key'] / ["key"], max 256 chars / 16 segments; max 512 chars per string value.
+  - header: { type:"header", name (case-insensitive, HTTP token, max 64), operator: equals|contains|exists|not_exists, value? (string, max 512; required for equals/contains) }.
+  - body_regex: { type:"body_regex", pattern (max 512 chars, valid JS regex; no backreferences, lookarounds, nested quantifiers or quantified alternation groups), ignoreCase? }. Scans the first 1 MiB of the body with a 100 ms timeout.
+  - body_size: { type:"body_size", minBytes?, maxBytes? } (integers 0..1000000000, at least one bound, min <= max; measured on response body bytes).
 - tcp: target is hostname, port required (1-65535).
 - ping: target is hostname/IP.
 - ssl: target is a hostname (no scheme/path). Options: expiryReminderDays (1-365), ignoreTlsErrors.

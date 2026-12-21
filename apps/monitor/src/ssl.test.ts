@@ -36,6 +36,7 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     expiryReminderDays: null,
     ignoreTlsErrors: false,
     sslExpiresAt: null,

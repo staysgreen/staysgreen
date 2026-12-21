@@ -32,7 +32,9 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 **Monitoring**
 
 - HTTP(S) checks with custom method, headers, body, status-code assertions
-  (`200`, `2xx`, `200-299`, …), keyword matching and redirect following
+  (`200`, `2xx`, `200-299`, …), keyword matching, structured response
+  assertions (JSON path, response headers, body regex, body size) and redirect
+  following — see [docs/http-checks.md](docs/http-checks.md)
 - TCP port, ICMP ping, DNS record and SSL-certificate expiry checks
 - Push / heartbeat monitors (dead-man's switch) for cron jobs and background
   workers

@@ -1488,6 +1488,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       body.data.httpHeaders !== undefined ||
       body.data.httpBody !== undefined ||
       body.data.httpExpectedStatus !== undefined ||
+      body.data.httpAssertions !== undefined ||
       body.data.status !== undefined;
     if (needsExisting) {
       existing = await repos.getMonitor(id, c.get("workspaceId"));
@@ -1509,7 +1510,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         body.data.httpMethod !== undefined ||
         body.data.httpHeaders !== undefined ||
         body.data.httpBody !== undefined ||
-        body.data.httpExpectedStatus !== undefined;
+        body.data.httpExpectedStatus !== undefined ||
+        body.data.httpAssertions !== undefined;
       if (httpFieldPresent && existing.type !== "http") {
         return c.json(
           {

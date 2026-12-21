@@ -18,6 +18,7 @@ import { workspaces } from "./workspaces";
 import { checks } from "./checks";
 import { incidents } from "./incidents";
 import { notificationChannels } from "./notification-channels";
+import type { HttpAssertion } from "../http-assertions";
 
 export const monitorType = pgEnum("monitor_type", [
   "http",
@@ -107,6 +108,10 @@ export const monitors = pgTable(
     httpHeaders: jsonb("http_headers").$type<Record<string, string>>(),
     httpBody: text("http_body"),
     httpExpectedStatus: text("http_expected_status"),
+    // http-only structured response assertions (json_path/header/body_regex/
+    // body_size), evaluated after the status assertion. null = none; the API
+    // validates max 10 entries and per-type size limits (see http-assertions.ts).
+    httpAssertions: jsonb("http_assertions").$type<HttpAssertion[]>(),
     // alert snooze: while snoozed_until > now() notifications are suppressed
     // (checks, status and incidents keep running); expired snoozes resume
     // automatically. null = not snoozed.

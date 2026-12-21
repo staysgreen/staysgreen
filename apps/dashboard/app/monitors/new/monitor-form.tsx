@@ -23,6 +23,15 @@ import {
 import { toast } from "sonner";
 import type { Monitor, NotificationChannel } from "@/lib/api";
 import { NO_ESCALATION_CHANNEL, parseReminderPolicy } from "@/lib/alert-policy";
+import HttpAssertionsEditor from "@/components/http-assertions-editor";
+import {
+  assertionsFromMonitor,
+  assertionsSerializedSizeError,
+  assertionsToPayload,
+  hasAssertionErrors,
+  validateAssertionRows,
+  type AssertionRow,
+} from "@/lib/assertions";
 
 export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const editing = Boolean(monitor);
@@ -74,6 +83,10 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [httpExpectedStatus, setHttpExpectedStatus] = useState(
     monitor?.httpExpectedStatus ?? "",
   );
+  const [assertions, setAssertions] = useState<AssertionRow[]>(() =>
+    assertionsFromMonitor(monitor?.httpAssertions),
+  );
+  const [showAssertionErrors, setShowAssertionErrors] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(
     Boolean(
       monitor?.httpMethod ||
@@ -143,6 +156,10 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const legacySlack = editing && Boolean(monitor?.slackWebhookUrl);
   const legacyTelegram = editing && Boolean(monitor?.telegramChatId);
 
+  const assertionErrors = showAssertionErrors ? validateAssertionRows(assertions) : {};
+  const assertionSizeError =
+    type === "http" ? assertionsSerializedSizeError(assertions) : null;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const reminder = parseReminderPolicy({
@@ -153,6 +170,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     if (!reminder.ok) {
       toast.error(reminder.error);
       return;
+    }
+    if (type === "http") {
+      const errors = validateAssertionRows(assertions);
+      if (hasAssertionErrors(errors) || assertionSizeError) {
+        setShowAssertionErrors(true);
+        toast.error(
+          assertionSizeError ??
+            "Fix the highlighted response assertion fields and try again.",
+        );
+        return;
+      }
     }
     setBusy(true);
 
@@ -197,18 +225,23 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           dnsRecordType: type === "dns" ? dnsRecordType : null,
           dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
           // advanced http fields: null clears; httpHeaders only sent when at
-          // least one row has a name so an empty editor is a no-op
-          httpMethod: type === "http" ? httpMethod : null,
-          httpHeaders:
-            type === "http" && httpHeaders.some((r) => r.name.trim())
-              ? Object.fromEntries(
-                  httpHeaders
-                    .filter((r) => r.name.trim())
-                    .map((r) => [r.name.trim(), r.value]),
-                )
-              : null,
-          httpBody: type === "http" && httpBody ? httpBody : null,
-          httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
+          // least one row has a name so an empty editor is a no-op. Omitted
+          // entirely for non-http monitors (PATCH rejects http fields there).
+          ...(type === "http"
+            ? {
+                httpMethod,
+                httpHeaders: httpHeaders.some((r) => r.name.trim())
+                  ? Object.fromEntries(
+                      httpHeaders
+                        .filter((r) => r.name.trim())
+                        .map((r) => [r.name.trim(), r.value]),
+                    )
+                  : null,
+                httpBody: httpBody ? httpBody : null,
+                httpExpectedStatus: httpExpectedStatus ? httpExpectedStatus : null,
+                httpAssertions: assertionsToPayload(assertions),
+              }
+            : {}),
           graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
           ...reminder.payload,
         }
@@ -232,17 +265,21 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           ...(type === "http" && keyword ? { invertKeyword } : {}),
           dnsRecordType: type === "dns" ? dnsRecordType : null,
           dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
-          httpMethod: type === "http" ? httpMethod : null,
-          httpHeaders:
-            type === "http" && httpHeaders.some((r) => r.name.trim())
-              ? Object.fromEntries(
-                  httpHeaders
-                    .filter((r) => r.name.trim())
-                    .map((r) => [r.name.trim(), r.value]),
-                )
-              : null,
-          httpBody: type === "http" && httpBody ? httpBody : null,
-          httpExpectedStatus: type === "http" && httpExpectedStatus ? httpExpectedStatus : null,
+          ...(type === "http"
+            ? {
+                httpMethod,
+                httpHeaders: httpHeaders.some((r) => r.name.trim())
+                  ? Object.fromEntries(
+                      httpHeaders
+                        .filter((r) => r.name.trim())
+                        .map((r) => [r.name.trim(), r.value]),
+                    )
+                  : null,
+                httpBody: httpBody ? httpBody : null,
+                httpExpectedStatus: httpExpectedStatus ? httpExpectedStatus : null,
+                httpAssertions: assertionsToPayload(assertions),
+              }
+            : {}),
           graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
           ...reminder.payload,
         };
@@ -257,10 +294,21 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     );
 
     if (!res.ok) {
+      const errorBody = (await res.json().catch(() => null)) as
+        | {
+            error?: string;
+            details?: { fieldErrors?: Record<string, string[]>; formErrors?: string[] };
+          }
+        | null;
+      const fieldErrors = errorBody?.details?.fieldErrors
+        ? Object.values(errorBody.details.fieldErrors).flat()
+        : [];
+      const firstError = fieldErrors[0] ?? errorBody?.details?.formErrors?.[0];
       toast.error(
-        editing
-          ? "Monitor could not be saved. Check the fields and try again."
-          : "Could not create the monitor. Check the fields and try again.",
+        firstError ??
+          (editing
+            ? "Monitor could not be saved. Check the fields and try again."
+            : "Could not create the monitor. Check the fields and try again."),
       );
       setBusy(false);
       return;
@@ -474,6 +522,34 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
 
       {type === "http" && (
         <div className="mb-4">
+          <p className="text-[13px] font-medium">
+            Response assertions{" "}
+            <span className="font-normal text-muted-foreground">(optional)</span>
+          </p>
+          <p className="mb-2 mt-1 text-[12px] text-muted-foreground">
+            Evaluated after the status assertion on the final response (after
+            redirects), in order. JSON paths support{" "}
+            <code className="font-mono">$</code>,{" "}
+            <code className="font-mono">.key</code>,{" "}
+            <code className="font-mono">[0]</code> and{" "}
+            <code className="font-mono">[&#39;key&#39;]</code>. Regexes scan the
+            first 1 MiB of the body with a 100 ms timeout.
+          </p>
+          <HttpAssertionsEditor
+            rows={assertions}
+            onChange={setAssertions}
+            errors={assertionErrors}
+          />
+          {assertionSizeError && (
+            <p role="alert" className="mt-2 text-[12px] text-down-text">
+              {assertionSizeError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {type === "http" && (
+        <div className="mb-4">
           <button
             type="button"
             className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -507,13 +583,13 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                 <Label>Headers (max 15)</Label>
                 <div className="mt-1.5 space-y-1.5">
                   {httpHeaders.map((row, idx) => (
-                    <div key={idx} className="flex items-center gap-1.5">
+                    <div key={idx} className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
                       <Input
                         value={row.name}
                         placeholder="Header-Name"
                         aria-label={`Header name ${idx + 1}`}
                         maxLength={64}
-                        className="w-44"
+                        className="w-full font-mono sm:w-44"
                         onChange={(e) =>
                           setHttpHeaders(
                             httpHeaders.map((r, i) =>
@@ -527,7 +603,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                         placeholder="value"
                         aria-label={`Header value ${idx + 1}`}
                         maxLength={512}
-                        className="flex-1"
+                        className="w-full flex-1 font-mono"
                         onChange={(e) =>
                           setHttpHeaders(
                             httpHeaders.map((r, i) =>
@@ -540,6 +616,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="self-end sm:self-auto"
                         aria-label={`Remove header ${idx + 1}`}
                         onClick={() =>
                           setHttpHeaders(httpHeaders.filter((_, i) => i !== idx))

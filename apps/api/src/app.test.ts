@@ -41,6 +41,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     pushToken: null,
     lastPushedAt: null,
     graceSeconds: null,
@@ -1614,6 +1615,74 @@ describe("monitor CRUD", () => {
     );
   });
 
+  it("creates an http monitor with structured response assertions (201)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const httpAssertions = [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "header", name: "Content-Type", operator: "contains", value: "json" },
+      { type: "body_regex", pattern: "\\bok\\b", ignoreCase: true },
+      { type: "body_size", minBytes: 10, maxBytes: 1000 },
+    ];
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "api",
+        type: "http",
+        target: "https://example.com/health",
+        httpAssertions,
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({ httpAssertions }),
+    );
+  });
+
+  it("rejects invalid structured response assertions (400)", async () => {
+    for (const assertion of [
+      { type: "json_path", path: "not-a-path", operator: "exists" },
+      { type: "json_path", path: "$.a", operator: "equals" },
+      { type: "body_regex", pattern: "(a+)+" },
+      { type: "header", name: "bad header", operator: "exists" },
+      { type: "body_size", minBytes: 10, maxBytes: 5 },
+    ]) {
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+      const res = await app.request("/v1/monitors", {
+        method: "POST",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "api",
+          type: "http",
+          target: "https://example.com",
+          httpAssertions: [assertion],
+        }),
+      });
+      expect(res.status, JSON.stringify(assertion)).toBe(400);
+    }
+  });
+
+  it("rejects structured response assertions on a non-http monitor (400)", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "db",
+        type: "tcp",
+        target: "db.internal",
+        port: 5432,
+        httpAssertions: [{ type: "json_path", path: "$.ok", operator: "exists" }],
+      }),
+    });
+    expect(res.status).toBe(400);
+    const details = ((await res.json()) as { details: { fieldErrors: Record<string, string[]> } }).details;
+    expect(JSON.stringify(details)).toContain("http fields are only valid for http monitors");
+  });
+
   it("defaults advanced http fields when not provided (GET, no body, 2xx)", async () => {
     const repos = fakeRepos();
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
@@ -1631,6 +1700,7 @@ describe("monitor CRUD", () => {
         httpHeaders: null,
         httpBody: null,
         httpExpectedStatus: null,
+        httpAssertions: null,
       }),
     );
   });
@@ -1731,6 +1801,21 @@ describe("monitor CRUD", () => {
     expect(res.status).toBe(200);
     const list = (await res.json()) as Array<{ keyword: string | null; invertKeyword: boolean }>;
     expect(list[0]).toMatchObject({ keyword: "ok", invertKeyword: true });
+  });
+
+  it("returns structured response assertions in monitor GET responses", async () => {
+    const httpAssertions = [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "body_size", minBytes: 10 },
+    ];
+    const repos = fakeRepos({
+      listMonitors: vi.fn().mockResolvedValue([makeMonitor({ type: "http", httpAssertions })]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const list = (await res.json()) as Array<{ httpAssertions: unknown }>;
+    expect(list[0]).toMatchObject({ httpAssertions });
   });
 
   // ---- dns monitors ----
@@ -1926,6 +2011,47 @@ describe("monitor CRUD", () => {
       httpBody: null,
       httpExpectedStatus: null,
     });
+  });
+
+  it("updates structured response assertions via PATCH", async () => {
+    const httpAssertions = [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "body_regex", pattern: "ok", ignoreCase: false },
+    ];
+    const repos = fakeRepos({ getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "http" })) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ httpAssertions }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, { httpAssertions });
+  });
+
+  it("clears structured response assertions via PATCH (null)", async () => {
+    const repos = fakeRepos({ getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "http" })) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ httpAssertions: null }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(MONITOR_ID, WS_ID, { httpAssertions: null });
+  });
+
+  it("rejects structured response assertions PATCH for a tcp monitor (400)", async () => {
+    const repos = fakeRepos({ getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: "tcp", port: 5432 })) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ httpAssertions: [{ type: "json_path", path: "$.ok", operator: "exists" }] }),
+    });
+    expect(res.status).toBe(400);
+    const details = ((await res.json()) as { details: { fieldErrors: Record<string, string[]> } }).details;
+    expect(JSON.stringify(details)).toContain("http fields are only valid for http monitors");
   });
 
   it("rejects an advanced http fields PATCH for a dns monitor (400)", async () => {
@@ -2342,6 +2468,28 @@ describe("monitor export & import", () => {
     expect(body.monitors[1]).toMatchObject({ httpMethod: "GET", httpHeaders: null, httpBody: null, httpExpectedStatus: null });
   });
 
+  it("exports structured http assertions", async () => {
+    const httpAssertions = [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "header", name: "X-Version", operator: "exists" },
+      { type: "body_size", maxBytes: 500 },
+    ];
+    const monitors = [
+      makeMonitor({ name: "api", type: "http", target: "https://example.com", httpAssertions }),
+      makeMonitor({ id: OTHER_ID, name: "db", type: "tcp", target: "db.internal", port: 5432 }),
+    ];
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos: fakeRepos({ listMonitors: vi.fn().mockResolvedValue(monitors) }),
+    });
+    const res = await app.request("/v1/monitors/export", { headers: authed(await authedToken()) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { monitors: Array<Record<string, unknown>> };
+    expect(body.monitors[0]).toMatchObject({ httpAssertions });
+    expect(body.monitors[1]).toMatchObject({ httpAssertions: null });
+  });
+
   it("allows viewers to export (read-only operation)", async () => {
     const repos = viewerRepos();
     const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
@@ -2407,7 +2555,13 @@ describe("monitor export & import", () => {
     expect(repos.insertMonitor).toHaveBeenCalledWith(
       WS_ID,
       USER_ID,
-      expect.objectContaining({ httpMethod: null, httpHeaders: null, httpBody: null, httpExpectedStatus: null }),
+      expect.objectContaining({
+        httpMethod: null,
+        httpHeaders: null,
+        httpBody: null,
+        httpExpectedStatus: null,
+        httpAssertions: null,
+      }),
     );
   });
 
@@ -2442,6 +2596,41 @@ describe("monitor export & import", () => {
         httpBody: '{"ping":true}',
         httpExpectedStatus: "2xx,4xx",
       }),
+    );
+  });
+
+  it("imports structured http assertions and reports invalid assertion rows", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const httpAssertions = [
+      { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+      { type: "body_size", minBytes: 1, maxBytes: 100 },
+    ];
+    const res = await app.request("/v1/monitors/import", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        monitors: [
+          { name: "good", type: "http", target: "https://example.com", httpAssertions },
+          {
+            name: "bad",
+            type: "http",
+            target: "https://example.com",
+            httpAssertions: [{ type: "body_regex", pattern: "(" }],
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { created: number; failed: Array<{ index: number; error: string }> };
+    expect(body.created).toBe(1);
+    expect(body.failed).toHaveLength(1);
+    expect(body.failed[0]).toMatchObject({ index: 1 });
+    expect(body.failed[0]!.error).toContain("invalid regular expression");
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({ name: "good", httpAssertions }),
     );
   });
 

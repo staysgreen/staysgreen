@@ -340,6 +340,7 @@ describe("scheduler alert reminders", () => {
           httpHeaders: null,
           httpBody: null,
           httpExpectedStatus: null,
+          httpAssertions: null,
           snoozedUntil: null,
           snoozedAt: null,
           snoozedBy: null,

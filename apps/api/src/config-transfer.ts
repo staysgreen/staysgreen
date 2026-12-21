@@ -95,6 +95,7 @@ export interface ExportedWorkspaceMonitor {
   httpHeaders: Record<string, string> | null;
   httpBody: string | null;
   httpExpectedStatus: string | null;
+  httpAssertions: Monitor["httpAssertions"];
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   graceSeconds: number | null;
@@ -479,6 +480,7 @@ function toExportedMonitor(
     httpHeaders: isHttp ? httpHeaders : null,
     httpBody: isHttp ? httpBody : null,
     httpExpectedStatus: isHttp ? (monitor.httpExpectedStatus ?? null) : null,
+    httpAssertions: isHttp ? (monitor.httpAssertions ?? null) : null,
     expiryReminderDays: monitor.expiryReminderDays ?? null,
     ignoreTlsErrors: monitor.ignoreTlsErrors ?? false,
     graceSeconds: isPush ? (monitor.graceSeconds ?? null) : null,
@@ -712,6 +714,7 @@ export interface MonitorImportValues {
   httpHeaders: Record<string, string> | null;
   httpBody: string | null;
   httpExpectedStatus: string | null;
+  httpAssertions: Monitor["httpAssertions"];
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   graceSeconds: number | null;
@@ -853,6 +856,7 @@ function toMonitorImportValues(monitor: ExportedWorkspaceMonitor): MonitorImport
     httpHeaders: monitor.httpHeaders,
     httpBody: monitor.httpBody,
     httpExpectedStatus: monitor.httpExpectedStatus,
+    httpAssertions: monitor.httpAssertions ?? null,
     expiryReminderDays: monitor.expiryReminderDays,
     ignoreTlsErrors: monitor.ignoreTlsErrors,
     graceSeconds: monitor.graceSeconds,

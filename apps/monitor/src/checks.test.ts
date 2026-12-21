@@ -36,6 +36,7 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     httpHeaders: null,
     httpBody: null,
     httpExpectedStatus: null,
+    httpAssertions: null,
     pushToken: null,
     lastPushedAt: null,
     graceSeconds: null,
@@ -73,6 +74,12 @@ beforeAll(async () => {
     } else if (req.url === "/json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"status":"ok"}');
+    } else if (req.url === "/assertions-json") {
+      res.writeHead(200, { "content-type": "application/json", "x-version": "2" });
+      res.end('{"status":"ok","count":3}');
+    } else if (req.url === "/redirect-assertions") {
+      res.writeHead(302, { location: `/assertions-json` });
+      res.end();
     } else if (req.url === "/binary") {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.end(Buffer.from([0x00, 0x01, 0x02]));
@@ -279,6 +286,73 @@ describe("runHttpCheck", () => {
     expect(outcome.ok).toBe(true);
   });
 
+  it("evaluates structured response assertions after the status assertion", async () => {
+    const good = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/assertions-json`, 3000, {
+      assertions: [
+        { type: "header", name: "X-Version", operator: "equals", value: "2" },
+        { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+        { type: "json_path", path: "$.count", operator: "equals", value: 3 },
+        { type: "body_regex", pattern: '"count":\\d+' },
+        { type: "body_size", minBytes: 10, maxBytes: 100 },
+      ],
+    });
+    expect(good.ok).toBe(true);
+    expect(good.error).toBeNull();
+
+    const bad = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/assertions-json`, 3000, {
+      assertions: [
+        { type: "json_path", path: "$.status", operator: "equals", value: "down" },
+      ],
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toBe(
+      'assertion 1 (json_path $.status): expected value "down", got "ok"',
+    );
+  });
+
+  it("runs the keyword assertion before structured assertions and shares the body", async () => {
+    const outcome = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/assertions-json`, 3000, {
+      keyword: { keyword: "\"status\":\"ok\"", invert: false },
+      assertions: [{ type: "json_path", path: "$.count", operator: "equals", value: 99 }],
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toContain("assertion 1 (json_path $.count)");
+
+    const keywordFails = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/assertions-json`, 3000, {
+      keyword: { keyword: "missing", invert: false },
+      assertions: [{ type: "json_path", path: "$.missing", operator: "exists" }],
+    });
+    expect(keywordFails.error).toBe('keyword "missing" not found in response body');
+  });
+
+  it("fails on the status assertion before evaluating structured assertions", async () => {
+    const outcome = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/error`, 3000, {
+      assertions: [{ type: "json_path", path: "$.never", operator: "exists" }],
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toBe("expected 2xx, got 500");
+  });
+
+  it("applies structured assertions to the final response after redirects", async () => {
+    const good = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/redirect-assertions`, 3000, {
+      assertions: [{ type: "json_path", path: "$.status", operator: "equals", value: "ok" }],
+    });
+    expect(good.ok).toBe(true);
+
+    const bad = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/redirect-assertions`, 3000, {
+      assertions: [{ type: "json_path", path: "$.status", operator: "equals", value: "down" }],
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toContain("assertion 1 (json_path $.status)");
+  });
+
+  it("supports body_size assertions on binary responses without text decoding", async () => {
+    const outcome = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/binary`, 3000, {
+      assertions: [{ type: "body_size", minBytes: 3, maxBytes: 3 }],
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
   it("fails with a clear reason on binary content-types", async () => {
     const outcome = await runHttpCheck(`http://127.0.0.1:${HTTP_PORT}/binary`, 3000, {
       keyword: { keyword: "anything", invert: false },
@@ -348,6 +422,31 @@ describe("runCheck dispatch", () => {
     expect(echoed.method).toBe("POST");
     expect(echoed.headers["x-advanced"]).toBe("yes");
     expect(echoed.body).toBe('{"advanced":true}');
+  });
+
+  it("routes monitor httpAssertions through runCheck", async () => {
+    const outcome = await runCheck(
+      makeMonitor({
+        type: "http",
+        target: `http://127.0.0.1:${HTTP_PORT}/assertions-json`,
+        httpAssertions: [
+          { type: "json_path", path: "$.status", operator: "equals", value: "ok" },
+        ],
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+
+    const miss = await runCheck(
+      makeMonitor({
+        type: "http",
+        target: `http://127.0.0.1:${HTTP_PORT}/assertions-json`,
+        httpAssertions: [
+          { type: "json_path", path: "$.status", operator: "equals", value: "down" },
+        ],
+      }),
+    );
+    expect(miss.ok).toBe(false);
+    expect(miss.error).toContain('expected value "down", got "ok"');
   });
 
   it("status mismatch fails before the keyword is evaluated", async () => {
