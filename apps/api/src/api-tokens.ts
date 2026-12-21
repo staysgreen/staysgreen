@@ -257,6 +257,7 @@ const ROUTE_RULES: RouteRule[] = [
   { method: "DELETE", pattern: /^\/v1\/auth\/sessions\/[^/]+$/, access: sessionOnly },
   { method: "POST", pattern: /^\/v1\/auth\/logout$/, access: sessionOnly },
   { method: "GET", pattern: /^\/v1\/features$/, access: scopes("workspace:read") },
+  { method: "GET", pattern: /^\/v1\/onboarding$/, access: scopes("workspace:read") },
 
   // API token management itself is session-only (a PAT cannot mint credentials).
   { method: "GET", pattern: /^\/v1\/api-tokens\/meta$/, access: scopes("account:read") },

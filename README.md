@@ -53,6 +53,8 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
   and slow-check markers from retained raw checks, with the degraded
   response-time threshold reference line), 90-day uptime heatmap and incident
   duration/MTTR summary
+- Monitor templates: website uptime, API health endpoint, TCP service, SSL
+  certificate expiry, DNS record and heartbeat/cron presets
 - Import / export, bulk actions, search, filters and a command palette
 
 **Incidents and alerting**
@@ -96,6 +98,8 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 **Teams and operations**
 
 - Workspaces with owner / admin / member / viewer roles
+- First-run setup checklist derived from live workspace data (monitor,
+  notification channel, status page, teammate invite), dismissible per workspace
 - E-mail invites, GitHub OAuth login, revocable sessions
 - Password reset and e-mail verification flows (generic responses, single-use hashed tokens, all-session revocation)
 - Optional TOTP two-factor authentication with a locally rendered QR code, single-use recovery codes and a short-lived login challenge

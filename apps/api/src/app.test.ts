@@ -7339,3 +7339,143 @@ describe("regional multi-probe monitor API", () => {
     );
   });
 });
+
+describe("GET /v1/onboarding", () => {
+  function channelFixture() {
+    return {
+      id: "99999999-9999-9999-9999-999999999999",
+      workspaceId: WS_ID,
+      name: "Ops Slack",
+      type: "slack",
+      slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",
+      telegramChatId: null,
+      emailTo: null,
+      webhookUrl: null,
+      webhookSecret: null,
+      discordWebhookUrl: null,
+      notifyOn: "all",
+      createdAt: new Date(),
+    };
+  }
+
+  function statusPageFixture() {
+    return {
+      id: PAGE_ID,
+      workspaceId: WS_ID,
+      userId: USER_ID,
+      slug: "status",
+      name: "Status",
+      logoUrl: null,
+      accentColor: null,
+      backgroundColor: null,
+      createdAt: new Date(),
+    };
+  }
+
+  function memberRow(userId: string, role: string) {
+    return {
+      member: { workspaceId: WS_ID, userId, role, createdAt: new Date() },
+      user: { id: userId, email: `${userId}@example.com`, name: null },
+    };
+  }
+
+  it("requires authentication (401)", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request("/v1/onboarding");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns live workspace counts for an owner", async () => {
+    const repos = fakeRepos({
+      listMonitors: vi.fn().mockResolvedValue([makeMonitor()]),
+      listNotificationChannels: vi.fn().mockResolvedValue([channelFixture()] as never),
+      listStatusPages: vi.fn().mockResolvedValue([statusPageFixture()] as never),
+      listMembers: vi
+        .fn()
+        .mockResolvedValue([memberRow(USER_ID, "owner"), memberRow(OTHER_ID, "member")] as never),
+      countActiveInvites: vi.fn().mockResolvedValue(1),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/onboarding", {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      workspaceId: WS_ID,
+      canWrite: true,
+      canManage: true,
+      counts: { monitors: 1, channels: 1, statusPages: 1, members: 2, pendingInvites: 1 },
+    });
+    expect(repos.listMonitors).toHaveBeenCalledWith(WS_ID);
+    expect(repos.listNotificationChannels).toHaveBeenCalledWith(WS_ID);
+    expect(repos.listStatusPages).toHaveBeenCalledWith(WS_ID);
+    expect(repos.listMembers).toHaveBeenCalledWith(WS_ID);
+    expect(repos.countActiveInvites).toHaveBeenCalledWith(WS_ID);
+  });
+
+  it("reports an empty fresh workspace snapshot", async () => {
+    const repos = fakeRepos({
+      listMonitors: vi.fn().mockResolvedValue([]),
+      listStatusPages: vi.fn().mockResolvedValue([]),
+      listNotificationChannels: vi.fn().mockResolvedValue([]),
+      listMembers: vi.fn().mockResolvedValue([memberRow(USER_ID, "owner")] as never),
+      countActiveInvites: vi.fn().mockResolvedValue(0),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/onboarding", {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      workspaceId: WS_ID,
+      canWrite: true,
+      canManage: true,
+      counts: { monitors: 0, channels: 0, statusPages: 0, members: 1, pendingInvites: 0 },
+    });
+  });
+
+  it("omits invite counts for members who cannot manage the workspace", async () => {
+    const repos = fakeRepos({
+      getMember: vi
+        .fn()
+        .mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "member", createdAt: new Date() }),
+      countActiveInvites: vi.fn().mockResolvedValue(4),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/onboarding", {
+      headers: { ...authed(await authedToken()), "x-workspace-id": WS_ID },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      workspaceId: WS_ID,
+      canWrite: true,
+      canManage: false,
+      counts: { monitors: 1, channels: 0, statusPages: 0, members: 1, pendingInvites: 0 },
+    });
+    expect(repos.countActiveInvites).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty snapshot for viewers without loading workspace lists", async () => {
+    const repos = fakeRepos({
+      getMember: vi
+        .fn()
+        .mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+      listMonitors: vi.fn().mockResolvedValue([makeMonitor()]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/onboarding", {
+      headers: { ...authed(await authedToken()), "x-workspace-id": WS_ID },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      workspaceId: WS_ID,
+      canWrite: false,
+      canManage: false,
+      counts: { monitors: 0, channels: 0, statusPages: 0, members: 0, pendingInvites: 0 },
+    });
+    expect(repos.listMonitors).not.toHaveBeenCalled();
+    expect(repos.listNotificationChannels).not.toHaveBeenCalled();
+    expect(repos.listStatusPages).not.toHaveBeenCalled();
+    expect(repos.listMembers).not.toHaveBeenCalled();
+  });
+});

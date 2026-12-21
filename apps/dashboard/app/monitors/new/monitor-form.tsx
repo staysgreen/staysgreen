@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import {
   Button,
   Checkbox,
@@ -44,6 +44,16 @@ import {
   validateAssertionRows,
   type AssertionRow,
 } from "@/lib/assertions";
+import {
+  MONITOR_INTERVAL_OPTIONS,
+  MONITOR_TIMEOUT_OPTIONS,
+  needsAdvancedHttp,
+  parseTemplateId,
+  resolveMonitorFormValues,
+  type MonitorFormValues,
+  type MonitorTemplateId,
+} from "@/lib/monitor-templates";
+import { TemplatePicker } from "./template-picker";
 
 function HeadersEditor({
   rows,
@@ -92,7 +102,7 @@ function HeadersEditor({
               aria-label={`Remove header ${idx + 1}`}
               onClick={() => onChange(rows.filter((_, i) => i !== idx))}
             >
-              ✕
+              <X className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
         </div>
@@ -110,79 +120,131 @@ function HeadersEditor({
   );
 }
 
-export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
+export default function MonitorForm({
+  monitor,
+  initialTemplateId,
+}: {
+  monitor?: Monitor;
+  /** Optional `?template=` query value used to prefill a new monitor. */
+  initialTemplateId?: string | null;
+}) {
   const editing = Boolean(monitor);
   const router = useRouter();
-  const [name, setName] = useState(monitor?.name ?? "");
-  const [type, setType] = useState<MonitorType>(monitor?.type ?? "http");
-  const [target, setTarget] = useState(monitor?.target ?? "");
-  const [port, setPort] = useState(monitor?.port?.toString() ?? "");
+  const initialTemplate = editing ? null : parseTemplateId(initialTemplateId);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<MonitorTemplateId | null>(
+    initialTemplate,
+  );
+  const [initialValues] = useState<MonitorFormValues | null>(() =>
+    editing ? null : resolveMonitorFormValues(initialTemplate),
+  );
+  const [name, setName] = useState(monitor?.name ?? initialValues?.name ?? "");
+  const [type, setType] = useState<MonitorType>(
+    monitor?.type ?? initialValues?.type ?? "http",
+  );
+  const [target, setTarget] = useState(
+    monitor?.target ?? initialValues?.target ?? "",
+  );
+  const [port, setPort] = useState(
+    monitor?.port?.toString() ?? initialValues?.port ?? "",
+  );
   const [expiryReminderDays, setExpiryReminderDays] = useState(
-    monitor?.expiryReminderDays?.toString() ?? "30",
+    monitor?.expiryReminderDays?.toString() ??
+      initialValues?.expiryReminderDays ??
+      "30",
   );
   const [ignoreTlsErrors, setIgnoreTlsErrors] = useState(
-    monitor?.ignoreTlsErrors ?? false,
+    monitor?.ignoreTlsErrors ?? initialValues?.ignoreTlsErrors ?? false,
   );
   const [interval, setIntervalSec] = useState(
-    monitor?.intervalSeconds?.toString() ?? "60",
+    monitor?.intervalSeconds?.toString() ??
+      initialValues?.intervalSeconds ??
+      "60",
   );
   const [timeout_, setTimeoutSec] = useState(
-    monitor?.timeoutSeconds?.toString() ?? "30",
+    monitor?.timeoutSeconds?.toString() ??
+      initialValues?.timeoutSeconds ??
+      "30",
   );
   const [failureThreshold, setFailureThreshold] = useState(
-    monitor?.failureThreshold?.toString() ?? "1",
+    monitor?.failureThreshold?.toString() ??
+      initialValues?.failureThreshold ??
+      "1",
   );
   const [minFailedRegions, setMinFailedRegions] = useState(
-    monitor?.minFailedRegions?.toString() ?? "1",
+    monitor?.minFailedRegions?.toString() ??
+      initialValues?.minFailedRegions ??
+      "1",
   );
   const [responseTimeThresholdMs, setResponseTimeThresholdMs] = useState(
-    monitor?.responseTimeThresholdMs?.toString() ?? "",
+    monitor?.responseTimeThresholdMs?.toString() ??
+      initialValues?.responseTimeThresholdMs ??
+      "",
   );
   const [responseTimeThresholdConsecutive, setResponseTimeThresholdConsecutive] = useState(
-    monitor?.responseTimeThresholdConsecutive?.toString() ?? "3",
+    monitor?.responseTimeThresholdConsecutive?.toString() ??
+      initialValues?.responseTimeThresholdConsecutive ??
+      "3",
   );
   const [notifyEmail, setNotifyEmail] = useState(monitor?.notifyEmail ?? "");
-  const [keyword, setKeyword] = useState(monitor?.keyword ?? "");
+  const [keyword, setKeyword] = useState(
+    monitor?.keyword ?? initialValues?.keyword ?? "",
+  );
   const [invertKeyword, setInvertKeyword] = useState(
-    monitor?.invertKeyword ?? false,
+    monitor?.invertKeyword ?? initialValues?.invertKeyword ?? false,
   );
   const [dnsRecordType, setDnsRecordType] = useState(
-    monitor?.dnsRecordType ?? "A",
+    monitor?.dnsRecordType ?? initialValues?.dnsRecordType ?? "A",
   );
   const [dnsExpectedValue, setDnsExpectedValue] = useState(
-    monitor?.dnsExpectedValue ?? "",
+    monitor?.dnsExpectedValue ?? initialValues?.dnsExpectedValue ?? "",
   );
   // http-only advanced request options (collapsible section below); httpHeaders
   // is shared with websocket upgrade-request headers
-  const [httpMethod, setHttpMethod] = useState(monitor?.httpMethod ?? "GET");
-  const [httpHeaders, setHttpHeaders] = useState<HeaderRow[]>(
-    Object.entries(monitor?.httpHeaders ?? {}).map(([name, value]) => ({
-      name,
-      value,
-    })),
+  const [httpMethod, setHttpMethod] = useState(
+    monitor?.httpMethod ?? initialValues?.httpMethod ?? "GET",
   );
-  const [httpBody, setHttpBody] = useState(monitor?.httpBody ?? "");
+  const [httpHeaders, setHttpHeaders] = useState<HeaderRow[]>(
+    monitor
+      ? Object.entries(monitor.httpHeaders ?? {}).map(([name, value]) => ({
+          name,
+          value,
+        }))
+      : (initialValues?.httpHeaders ?? []).map((row) => ({ ...row })),
+  );
+  const [httpBody, setHttpBody] = useState(
+    monitor?.httpBody ?? initialValues?.httpBody ?? "",
+  );
   const [httpExpectedStatus, setHttpExpectedStatus] = useState(
-    monitor?.httpExpectedStatus ?? "",
+    monitor?.httpExpectedStatus ?? initialValues?.httpExpectedStatus ?? "",
   );
   const [assertions, setAssertions] = useState<AssertionRow[]>(() =>
     assertionsFromMonitor(monitor?.httpAssertions),
   );
   const [showAssertionErrors, setShowAssertionErrors] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(
-    Boolean(
-      monitor?.httpMethod ||
-      (monitor?.httpHeaders && Object.keys(monitor.httpHeaders).length > 0) ||
-      monitor?.httpBody ||
-      monitor?.httpExpectedStatus,
-    ),
+    monitor
+      ? Boolean(
+          monitor.httpMethod ||
+            (monitor.httpHeaders && Object.keys(monitor.httpHeaders).length > 0) ||
+            monitor.httpBody ||
+            monitor.httpExpectedStatus,
+        )
+      : initialValues
+        ? needsAdvancedHttp(initialValues)
+        : false,
   );
   // grpc / whois / smtp type-specific fields
-  const [grpcService, setGrpcService] = useState(monitor?.grpcService ?? "");
-  const [grpcTls, setGrpcTls] = useState(monitor?.grpcTls ?? false);
-  const [whoisServer, setWhoisServer] = useState(monitor?.whoisServer ?? "");
+  const [grpcService, setGrpcService] = useState(
+    monitor?.grpcService ?? initialValues?.grpcService ?? "",
+  );
+  const [grpcTls, setGrpcTls] = useState(
+    monitor?.grpcTls ?? initialValues?.grpcTls ?? false,
+  );
+  const [whoisServer, setWhoisServer] = useState(
+    monitor?.whoisServer ?? initialValues?.whoisServer ?? "",
+  );
   const [smtpStartTls, setSmtpStartTls] = useState(
-    monitor?.smtpStartTls ?? false,
+    monitor?.smtpStartTls ?? initialValues?.smtpStartTls ?? false,
   );
   const [slackWebhookUrl, setSlackWebhookUrl] = useState(
     monitor?.slackWebhookUrl ?? "",
@@ -191,16 +253,16 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     monitor?.telegramChatId ?? "",
   );
   const [graceSeconds, setGraceSeconds] = useState(
-    monitor?.graceSeconds?.toString() ?? "",
+    monitor?.graceSeconds?.toString() ?? initialValues?.graceSeconds ?? "",
   );
   const [cronExpression, setCronExpression] = useState(
-    monitor?.cronExpression ?? "",
+    monitor?.cronExpression ?? initialValues?.cronExpression ?? "",
   );
   const [cronTimezone, setCronTimezone] = useState(
-    monitor?.cronTimezone ?? "UTC",
+    monitor?.cronTimezone ?? initialValues?.cronTimezone ?? "UTC",
   );
   const [maxRunSeconds, setMaxRunSeconds] = useState(
-    monitor?.maxRunSeconds?.toString() ?? "",
+    monitor?.maxRunSeconds?.toString() ?? initialValues?.maxRunSeconds ?? "",
   );
   const [now, setNow] = useState<Date | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
@@ -213,13 +275,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   );
   // Alert reminder + escalation policy
   const [alertReminderMinutes, setAlertReminderMinutes] = useState(
-    monitor?.alertReminderMinutes != null ? String(monitor.alertReminderMinutes) : "",
+    monitor?.alertReminderMinutes != null
+      ? String(monitor.alertReminderMinutes)
+      : (initialValues?.alertReminderMinutes ?? ""),
   );
   const [maxReminders, setMaxReminders] = useState(
-    String(monitor?.maxReminders ?? 3),
+    monitor ? String(monitor.maxReminders ?? 3) : (initialValues?.maxReminders ?? "3"),
   );
   const [escalationChannelId, setEscalationChannelId] = useState(
-    monitor?.escalationChannelId ?? NO_ESCALATION_CHANNEL,
+    monitor?.escalationChannelId ??
+      initialValues?.escalationChannelId ??
+      NO_ESCALATION_CHANNEL,
   );
 
   // Client-side next-run preview (mounted-time clock avoids SSR hydration drift).
@@ -250,6 +316,50 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     setChannelIds((prev) =>
       checked ? [...prev, id] : prev.filter((x) => x !== id),
     );
+  }
+
+  /**
+   * Apply a template preset (or null for the blank form) to every controlled
+   * field. Runs only in create mode; all fields remain editable afterwards.
+   */
+  function applyTemplate(templateId: MonitorTemplateId | null) {
+    const values = resolveMonitorFormValues(templateId);
+    setSelectedTemplateId(templateId);
+    setName(values.name);
+    setType(values.type);
+    setTarget(values.target);
+    setPort(values.port);
+    setExpiryReminderDays(values.expiryReminderDays);
+    setIgnoreTlsErrors(values.ignoreTlsErrors);
+    setIntervalSec(values.intervalSeconds);
+    setTimeoutSec(values.timeoutSeconds);
+    setFailureThreshold(values.failureThreshold);
+    setMinFailedRegions(values.minFailedRegions);
+    setResponseTimeThresholdMs(values.responseTimeThresholdMs);
+    setResponseTimeThresholdConsecutive(values.responseTimeThresholdConsecutive);
+    setKeyword(values.keyword);
+    setInvertKeyword(values.invertKeyword);
+    setDnsRecordType(values.dnsRecordType);
+    setDnsExpectedValue(values.dnsExpectedValue);
+    setHttpMethod(values.httpMethod);
+    setHttpHeaders(values.httpHeaders.map((row) => ({ ...row })));
+    setHttpBody(values.httpBody);
+    setHttpExpectedStatus(values.httpExpectedStatus);
+    setGraceSeconds(values.graceSeconds);
+    setCronExpression(values.cronExpression);
+    setCronTimezone(values.cronTimezone);
+    setMaxRunSeconds(values.maxRunSeconds);
+    setGrpcService(values.grpcService);
+    setGrpcTls(values.grpcTls);
+    setWhoisServer(values.whoisServer);
+    setSmtpStartTls(values.smtpStartTls);
+    setAlertReminderMinutes(values.alertReminderMinutes);
+    setMaxReminders(values.maxReminders);
+    setEscalationChannelId(values.escalationChannelId);
+    setAssertions([]);
+    setShowAssertionErrors(false);
+    setFieldErrors({});
+    setAdvancedOpen(needsAdvancedHttp(values));
   }
 
   function channelTriggerLabel(): string {
@@ -456,12 +566,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
 
   return (
     <form onSubmit={submit}>
+      {!editing && (
+        <TemplatePicker selectedId={selectedTemplateId} onSelect={applyTemplate} />
+      )}
+
       <div className="mb-4">
         <Label htmlFor="m-name" className="text-[13px]">
           Name
         </Label>
         <Input
           id="m-name"
+          data-testid="monitor-name-input"
           required
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -507,6 +622,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           </Label>
           <Input
             id="m-target"
+            data-testid="monitor-target-input"
             required
             value={target}
             onChange={(e) => setTarget(e.target.value)}
@@ -573,6 +689,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           </Label>
           <Input
             id="m-port"
+            data-testid="monitor-port-input"
             type="number"
             min={1}
             max={65535}
@@ -582,6 +699,11 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             placeholder={type === "grpc" ? "443" : type === "smtp" ? "25" : "5432"}
             className="mt-1.5 w-32 font-mono text-[13px]"
           />
+          {type === "tcp" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Common ports: PostgreSQL 5432 · Redis 6379 · MySQL 3306 · SSH 22
+            </p>
+          )}
           {type === "smtp" && (
             <p className="mt-1.5 text-[12px] text-muted-foreground">
               Leave empty to use port 25.
@@ -813,6 +935,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           </Label>
           <Input
             id="m-keyword"
+            data-testid="monitor-keyword-input"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="e.g. 200 OK"
@@ -886,6 +1009,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             type="button"
             className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
             aria-expanded={advancedOpen}
+            data-testid="advanced-http-toggle"
             onClick={() => setAdvancedOpen(!advancedOpen)}
           >
             <span className="inline-flex size-3.5 items-center justify-center" aria-hidden="true">
@@ -940,10 +1064,11 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                 <Label htmlFor="m-http-expected-status">Expected status</Label>
                 <Input
                   id="m-http-expected-status"
+                  data-testid="http-expected-status-input"
                   value={httpExpectedStatus}
                   placeholder="2xx"
                   maxLength={200}
-                  className="mt-1.5 w-56 font-mono text-[13px]"
+                  className="mt-1.5 w-full font-mono text-[13px] sm:w-56"
                   onChange={(e) => setHttpExpectedStatus(e.target.value)}
                 />
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -1049,6 +1174,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
               </Label>
               <Input
                 id="m-grace"
+                data-testid="monitor-grace-input"
                 type="number"
                 min={0}
                 max={86400}
@@ -1110,16 +1236,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           <Select value={interval} onValueChange={setIntervalSec}>
             <SelectTrigger
               id="m-interval"
+              data-testid="monitor-interval-select"
               className="mt-1.5 w-full font-mono text-[13px]"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="10">10s</SelectItem>
-              <SelectItem value="30">30s</SelectItem>
-              <SelectItem value="60">60s</SelectItem>
-              <SelectItem value="120">120s</SelectItem>
-              <SelectItem value="300">300s</SelectItem>
+              {MONITOR_INTERVAL_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -1131,15 +1258,17 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             <Select value={timeout_} onValueChange={setTimeoutSec}>
               <SelectTrigger
                 id="m-timeout"
+                data-testid="monitor-timeout-select"
                 className="mt-1.5 w-full font-mono text-[13px]"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="5">5s</SelectItem>
-                <SelectItem value="10">10s</SelectItem>
-                <SelectItem value="30">30s</SelectItem>
-                <SelectItem value="60">60s</SelectItem>
+                {MONITOR_TIMEOUT_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

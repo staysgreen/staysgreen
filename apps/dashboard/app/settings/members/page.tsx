@@ -39,12 +39,19 @@ function InviteBadge({ state }: { state: WorkspaceInvite["state"] }) {
   );
 }
 
-export default async function MembersSettingsPage() {
+export default async function MembersSettingsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { workspace } = await getActiveWorkspace();
   if (!workspace) redirect("/workspaces");
   const id = workspace.id;
   const myRole = workspace.role;
   const canManage = myRole === "owner" || myRole === "admin";
+  const sp = searchParams ? await searchParams : {};
+  // Onboarding deep link: /settings/members?invite=1#invite focuses the form.
+  const autoFocusInvite = sp.invite === "1";
 
   const [membersRes, invitesRes, meRes] = await Promise.all([
     apiFetch(`/v1/workspaces/${id}/members`),
@@ -190,12 +197,12 @@ export default async function MembersSettingsPage() {
       </Card>
 
       {canManage && (
-        <Card>
+        <Card id="invite" className="scroll-mt-20">
           <CardHeader>
             <MicroLabel className="block">Invite someone</MicroLabel>
           </CardHeader>
           <CardContent className="pt-0">
-            <InviteForm workspaceId={id} />
+            <InviteForm workspaceId={id} autoFocus={autoFocusInvite} />
             {invites.length > 0 && (
               <div className="mt-5">
                 <div className="mb-2 text-[13px] font-medium">Invites</div>
