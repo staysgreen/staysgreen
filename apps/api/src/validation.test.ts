@@ -5,6 +5,7 @@ import {
   createNotificationChannelSchema,
   loginSchema,
   registerSchema,
+  snoozeMonitorSchema,
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
   updateNotificationChannelSchema,
@@ -853,5 +854,60 @@ describe("createNotificationChannelSchema — ntfy, Gotify, Teams and PagerDuty"
     expect(createNotificationChannelSchema.safeParse({ ...pagerduty, teamsWebhookUrl: teams.teamsWebhookUrl }).success).toBe(false);
     expect(createNotificationChannelSchema.safeParse({ ...slack, ntfyToken: "tk" }).success).toBe(false);
     expect(createNotificationChannelSchema.safeParse({ ...webhook, gotifyPriority: 3 }).success).toBe(false);
+  });
+});
+
+describe("alert reminder + snooze validation", () => {
+  const base = { name: "x", type: "http", target: "https://a.b" };
+
+  it("defaults reminder policy on create (off, max 3, no escalation channel)", () => {
+    const parsed = createMonitorSchema.parse(base);
+    expect(parsed.alertReminderMinutes).toBeNull();
+    expect(parsed.maxReminders).toBe(3);
+    expect(parsed.escalationChannelId).toBeNull();
+  });
+
+  it("accepts reminder policy bounds", () => {
+    const parsed = createMonitorSchema.parse({
+      ...base,
+      alertReminderMinutes: 15,
+      maxReminders: 5,
+      escalationChannelId: "99999999-9999-9999-9999-999999999999",
+    });
+    expect(parsed.alertReminderMinutes).toBe(15);
+    expect(parsed.maxReminders).toBe(5);
+    expect(parsed.escalationChannelId).toBe("99999999-9999-9999-9999-999999999999");
+    expect(createMonitorSchema.safeParse({ ...base, alertReminderMinutes: 1, maxReminders: 1 }).success).toBe(true);
+    expect(createMonitorSchema.safeParse({ ...base, alertReminderMinutes: 1440, maxReminders: 10 }).success).toBe(true);
+  });
+
+  it("rejects out-of-bounds reminder fields and bad channel ids", () => {
+    expect(createMonitorSchema.safeParse({ ...base, alertReminderMinutes: 0 }).success).toBe(false);
+    expect(createMonitorSchema.safeParse({ ...base, alertReminderMinutes: 1441 }).success).toBe(false);
+    expect(createMonitorSchema.safeParse({ ...base, alertReminderMinutes: 1.5 }).success).toBe(false);
+    expect(createMonitorSchema.safeParse({ ...base, maxReminders: 0 }).success).toBe(false);
+    expect(createMonitorSchema.safeParse({ ...base, maxReminders: 11 }).success).toBe(false);
+    expect(createMonitorSchema.safeParse({ ...base, escalationChannelId: "nope" }).success).toBe(false);
+  });
+
+  it("accepts reminder policy patches (including null clears)", () => {
+    expect(updateMonitorSchema.safeParse({ alertReminderMinutes: 30 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ alertReminderMinutes: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ maxReminders: 1 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ escalationChannelId: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ alertReminderMinutes: 0 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ maxReminders: 11 }).success).toBe(false);
+  });
+
+  it("validates snooze duration bounds (15..43200) and reason length", () => {
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 15 }).success).toBe(true);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 43200, reason: "maintenance" }).success).toBe(true);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 60, reason: null }).success).toBe(true);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 14 }).success).toBe(false);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 43201 }).success).toBe(false);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 60.5 }).success).toBe(false);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 60, reason: "x".repeat(501) }).success).toBe(false);
+    expect(snoozeMonitorSchema.safeParse({ durationMinutes: 60, reason: "x".repeat(500) }).success).toBe(true);
+    expect(snoozeMonitorSchema.safeParse({}).success).toBe(false);
   });
 });

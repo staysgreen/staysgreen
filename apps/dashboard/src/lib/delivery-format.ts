@@ -30,6 +30,7 @@ export function formatDeliveryTime(iso: string): string {
 const EVENT_LABELS: Record<NotificationDeliveryEvent, string> = {
   incident_opened: "Incident opened",
   incident_resolved: "Incident resolved",
+  incident_reminder: "Incident reminder",
   test: "Test send",
 };
 
@@ -112,7 +113,10 @@ export function parseDeliverySearchParams(
     ...(isUuid(monitorId) ? { monitorId } : {}),
     ...(isUuid(incidentId) ? { incidentId } : {}),
     ...(status === "success" || status === "failed" ? { status } : {}),
-    ...(event === "incident_opened" || event === "incident_resolved" || event === "test"
+    ...(event === "incident_opened" ||
+    event === "incident_resolved" ||
+    event === "incident_reminder" ||
+    event === "test"
       ? { event }
       : {}),
   };

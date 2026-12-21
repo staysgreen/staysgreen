@@ -149,3 +149,23 @@ describe("notifySlack", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("reminder payloads", () => {
+  it("builds a reminder attachment with reminder + escalation metadata", () => {
+    const payload = incidentSlackPayload(
+      monitor,
+      "reminder",
+      { responseTimeMs: null, error: "HTTP 500" },
+      "https://dash.example/monitors/m1",
+      { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+    );
+    expect(payload.text).toContain("Reminder 1/3");
+    expect(payload.text).toContain("still DOWN");
+    const attachment = (payload.attachments as Array<{ color: string }>)[0]!;
+    expect(attachment.color).toBe("#dc2626");
+    const json = JSON.stringify(payload);
+    expect(json).toContain("Reminder 1 of 3");
+    expect(json).toContain("escalated");
+    expect(json).toContain("HTTP 500");
+  });
+});

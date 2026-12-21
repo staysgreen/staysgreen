@@ -488,3 +488,31 @@ describe("createChannelSender — ntfy, Gotify, Teams and PagerDuty", () => {
     ).toMatchObject({ ok: false, error: "missing_config" });
   });
 });
+
+describe("createChannelSender — incident_reminder retry", () => {
+  it("re-sends a reminder snapshot with event reminder and reminder metadata", async () => {
+    const sender = createChannelSender(null, null);
+    const reminderPayload: NotificationDeliveryPayload = {
+      version: 1,
+      kind: "incident",
+      event: "incident_reminder",
+      monitor,
+      outcome: { responseTimeMs: null, error: "HTTP 500" },
+      link: "https://dash.example/monitors/m1",
+      reminder: { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+    };
+    const result = await sender(
+      makeChannel({ type: "webhook", slackWebhookUrl: null, webhookUrl: "https://hooks.example/x" }),
+      reminderPayload,
+    );
+    expect(result.ok).toBe(true);
+    expect(deliverWithRetry).toHaveBeenCalledWith(
+      "https://hooks.example/x",
+      expect.objectContaining({
+        event: "incident.reminder",
+        reminder: { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+      }),
+      expect.any(Object),
+    );
+  });
+});

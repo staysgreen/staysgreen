@@ -1,6 +1,7 @@
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -10,11 +11,13 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
 import { workspaces } from "./workspaces";
 import { checks } from "./checks";
 import { incidents } from "./incidents";
+import { notificationChannels } from "./notification-channels";
 
 export const monitorType = pgEnum("monitor_type", [
   "http",
@@ -104,6 +107,22 @@ export const monitors = pgTable(
     httpHeaders: jsonb("http_headers").$type<Record<string, string>>(),
     httpBody: text("http_body"),
     httpExpectedStatus: text("http_expected_status"),
+    // alert snooze: while snoozed_until > now() notifications are suppressed
+    // (checks, status and incidents keep running); expired snoozes resume
+    // automatically. null = not snoozed.
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
+    snoozedAt: timestamp("snoozed_at", { withTimezone: true }),
+    snoozedBy: uuid("snoozed_by").references(() => users.id, { onDelete: "set null" }),
+    snoozeReason: text("snooze_reason"),
+    // alert reminder/escalation policy: repeat unacknowledged incident
+    // notifications every N minutes (null = off), at most max_reminders
+    // times; escalation_channel_id is notified with the first reminder.
+    alertReminderMinutes: integer("alert_reminder_minutes"),
+    maxReminders: integer("max_reminders").notNull().default(3),
+    escalationChannelId: uuid("escalation_channel_id").references(
+      (): AnyPgColumn => notificationChannels.id,
+      { onDelete: "set null" },
+    ),
     lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -113,6 +132,14 @@ export const monitors = pgTable(
     index("monitors_user_id_idx").on(table.userId),
     // push endpoint resolves monitors by token on every heartbeat — indexed unique
     uniqueIndex("monitors_push_token_idx").on(table.pushToken),
+    check(
+      "monitors_max_reminders_bounds",
+      sql`${table.maxReminders} >= 1 and ${table.maxReminders} <= 10`,
+    ),
+    check(
+      "monitors_alert_reminder_minutes_bounds",
+      sql`${table.alertReminderMinutes} is null or (${table.alertReminderMinutes} >= 1 and ${table.alertReminderMinutes} <= 1440)`,
+    ),
   ],
 );
 

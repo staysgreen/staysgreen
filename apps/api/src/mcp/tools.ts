@@ -17,6 +17,7 @@ import {
   createStatusPageSchema,
   importMonitorsSchema,
   reorderStatusPageGroupsSchema,
+  snoozeMonitorSchema,
   updateIncidentSchema,
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
@@ -375,6 +376,31 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
         const { id: _id, ...patch } = input as { id: string } & Record<string, unknown>;
         return patch;
       },
+    }),
+    apiTool(runtime, {
+      name: "monitors_snooze",
+      title: "Snooze monitor alerts",
+      description:
+        "Temporarily suppress notifications for a monitor (15 minutes to 30 days) with an optional reason. Checks, status, incidents and status pages keep updating; expired snoozes resume automatically.",
+      inputSchema: snoozeMonitorSchema.extend({ id: z.guid() }),
+      scopes: ["monitors:write"],
+      annotations: { idempotentHint: false },
+      method: "POST",
+      path: (input) => `/v1/monitors/${enc(input.id)}/snooze`,
+      body: (input) => {
+        const { id: _id, ...body } = input as { id: string } & Record<string, unknown>;
+        return body;
+      },
+    }),
+    apiTool(runtime, {
+      name: "monitors_unsnooze",
+      title: "Unsnooze monitor alerts",
+      description: "Clear a monitor's snooze immediately so notifications resume.",
+      inputSchema: idSchema,
+      scopes: ["monitors:write"],
+      annotations: { idempotentHint: true },
+      method: "DELETE",
+      path: (input) => `/v1/monitors/${enc(input.id)}/snooze`,
     }),
     apiTool(runtime, {
       name: "monitors_delete",

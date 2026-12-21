@@ -7,14 +7,15 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@staysgreen/ui";
 import { ConfirmAction } from "@/components/confirm-action";
+import SnoozeButton from "@/components/snooze-control";
 import type { Monitor } from "@/lib/api";
 
-/** Inline pause/resume/delete controls (list + detail). */
+/** Inline snooze/pause/resume/delete controls (list + detail). */
 export default function MonitorActions({
   monitor,
   compact = false,
 }: {
-  monitor: Pick<Monitor, "id" | "status">;
+  monitor: Pick<Monitor, "id" | "name" | "status" | "snoozedUntil" | "snoozeReason">;
   compact?: boolean;
 }) {
   const router = useRouter();
@@ -56,7 +57,7 @@ export default function MonitorActions({
   const labelClass = compact ? "hidden sm:inline" : "";
 
   return (
-    <span className={compact ? "inline-flex gap-1" : "inline-flex gap-1.5"}>
+    <span className={compact ? "inline-flex gap-1" : "inline-flex flex-wrap justify-end gap-1.5"}>
       <Button
         variant="outline"
         size={size}
@@ -68,6 +69,7 @@ export default function MonitorActions({
           <span className={labelClass}>Edit</span>
         </Link>
       </Button>
+      <SnoozeButton monitor={monitor} compact={compact} />
       {monitor.status === "paused" ? (
         <Button
           variant="outline"

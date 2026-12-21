@@ -14,6 +14,7 @@ import {
   type IncidentEvent,
   type MonitorInfo,
   type NotifyOutcome,
+  type ReminderInfo,
 } from "./notify";
 
 export type { DeliveryOptions };
@@ -45,13 +46,14 @@ export function incidentPagerDutyPayload(
   outcome: NotifyOutcome,
   link?: string,
   timestamp: string = new Date().toISOString(),
+  reminder?: ReminderInfo | null,
 ): Record<string, unknown> {
   const action = pagerDutyEventAction(event);
   const down = action === "trigger";
   const performance = outcome.kind === "performance" || event === "degraded";
   const summary =
     event === "reminder"
-      ? `Reminder: ${monitor.name} incident is still open`
+      ? `Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} incident is still open`
       : performance
         ? down
           ? `${monitor.name} is DEGRADED`
@@ -80,6 +82,16 @@ export function incidentPagerDutyPayload(
         kind: outcome.kind ?? "availability",
         error: outcome.error,
         responseTimeMs: outcome.responseTimeMs,
+        ...(reminder
+          ? {
+              reminder: {
+                number: reminder.number,
+                max: reminder.max,
+                intervalMinutes: reminder.intervalMinutes,
+                escalated: reminder.escalated === true,
+              },
+            }
+          : {}),
       },
     },
   };
@@ -120,10 +132,11 @@ export async function notifyPagerDuty(
   outcome: NotifyOutcome,
   options: DeliveryOptions = {},
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
   return deliverWithRetry(
     PAGERDUTY_EVENTS_URL,
-    incidentPagerDutyPayload(config.routingKey, monitor, event, outcome, link),
+    incidentPagerDutyPayload(config.routingKey, monitor, event, outcome, link, undefined, reminder),
     options,
   );
 }

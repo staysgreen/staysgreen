@@ -12,6 +12,7 @@ import {
   deliverTextWithRetry,
   deliverWithRetry,
   gotifyMessageUrl,
+  isDownEvent,
   incidentDiscordPayload,
   incidentEmailMessage,
   incidentGotifyPayload,
@@ -241,20 +242,30 @@ export function createChannelSender(
       return sendEmail(mailer, channel, testEmailMessage(name));
     }
 
-    // incident_opened / incident_resolved snapshot
+    // incident_opened / incident_resolved / incident_reminder snapshot
     if (!snapshot.monitor || !snapshot.outcome) return failed("invalid_payload");
-    if (snapshot.event !== "incident_opened" && snapshot.event !== "incident_resolved") {
+    if (
+      snapshot.event !== "incident_opened" &&
+      snapshot.event !== "incident_resolved" &&
+      snapshot.event !== "incident_reminder"
+    ) {
       return failed("invalid_payload");
     }
-    const event = snapshot.event === "incident_opened" ? "opened" : "resolved";
+    const event =
+      snapshot.event === "incident_opened"
+        ? "opened"
+        : snapshot.event === "incident_reminder"
+          ? "reminder"
+          : "resolved";
     const { monitor, outcome } = snapshot;
     const link = snapshot.link ?? undefined;
+    const reminder = snapshot.reminder ?? null;
 
     if (channel.type === "slack") {
       if (!channel.slackWebhookUrl) return failed("missing_config");
       return runHttp(
         channel.slackWebhookUrl,
-        incidentSlackPayload(monitor, event, outcome, link),
+        incidentSlackPayload(monitor, event, outcome, link, reminder),
       );
     }
     if (channel.type === "telegram") {
@@ -262,12 +273,12 @@ export function createChannelSender(
       if (!channel.telegramChatId) return failed("missing_config");
       return runHttp(
         `https://api.telegram.org/bot${telegramToken}/sendMessage`,
-        incidentTelegramPayload(channel.telegramChatId, monitor, event, outcome, link),
+        incidentTelegramPayload(channel.telegramChatId, monitor, event, outcome, link, reminder),
       );
     }
     if (channel.type === "webhook") {
       if (!channel.webhookUrl) return failed("missing_config");
-      const body = incidentWebhookPayload(monitor, event, outcome);
+      const body = incidentWebhookPayload(monitor, event, outcome, reminder);
       return runHttp(
         channel.webhookUrl,
         body,
@@ -278,20 +289,23 @@ export function createChannelSender(
       if (!channel.discordWebhookUrl) return failed("missing_config");
       return runHttp(
         channel.discordWebhookUrl,
-        incidentDiscordPayload(monitor, event, outcome, link),
+        incidentDiscordPayload(monitor, event, outcome, link, reminder),
       );
     }
     if (channel.type === "ntfy") {
       if (!channel.ntfyServerUrl || !channel.ntfyTopic) return failed("missing_config");
       const performance = outcome.kind === "performance";
-      const down = event === "opened";
-      const title = performance
-        ? down
-          ? `${monitor.name} is DEGRADED`
-          : `${monitor.name} is back to normal`
-        : down
-          ? `${monitor.name} is DOWN`
-          : `${monitor.name} is back UP`;
+      const down = isDownEvent(event);
+      const title =
+        event === "reminder"
+          ? `Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+          : performance
+            ? down
+              ? `${monitor.name} is DEGRADED`
+              : `${monitor.name} is back to normal`
+            : down
+              ? `${monitor.name} is DOWN`
+              : `${monitor.name} is back UP`;
       const headers = ntfyHeaders(
         {
           token: channel.ntfyToken,
@@ -303,7 +317,7 @@ export function createChannelSender(
       );
       return runText(
         ntfyTopicUrl(channel.ntfyServerUrl, channel.ntfyTopic),
-        incidentNtfyMessage(monitor, event, outcome, link),
+        incidentNtfyMessage(monitor, event, outcome, link, reminder),
         headers,
       );
     }
@@ -311,7 +325,7 @@ export function createChannelSender(
       if (!channel.gotifyServerUrl || !channel.gotifyAppToken) return failed("missing_config");
       return runHttp(
         gotifyMessageUrl(channel.gotifyServerUrl),
-        incidentGotifyPayload(monitor, event, outcome, channel.gotifyPriority, link),
+        incidentGotifyPayload(monitor, event, outcome, channel.gotifyPriority, link, reminder),
         { "X-Gotify-Key": channel.gotifyAppToken },
       );
     }
@@ -319,20 +333,28 @@ export function createChannelSender(
       if (!channel.teamsWebhookUrl) return failed("missing_config");
       return runHttp(
         channel.teamsWebhookUrl,
-        incidentTeamsPayload(monitor, event, outcome, link),
+        incidentTeamsPayload(monitor, event, outcome, link, reminder),
       );
     }
     if (channel.type === "pagerduty") {
       if (!channel.pagerdutyRoutingKey) return failed("missing_config");
       return runHttp(
         PAGERDUTY_EVENTS_URL,
-        incidentPagerDutyPayload(channel.pagerdutyRoutingKey, monitor, event, outcome, link),
+        incidentPagerDutyPayload(
+          channel.pagerdutyRoutingKey,
+          monitor,
+          event,
+          outcome,
+          link,
+          undefined,
+          reminder,
+        ),
       );
     }
     return sendEmail(
       mailer,
       channel,
-      incidentEmailMessage(monitor, event, outcome.error, outcome.kind),
+      incidentEmailMessage(monitor, event, outcome.error, outcome.kind, reminder),
     );
   };
 }

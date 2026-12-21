@@ -55,3 +55,32 @@ describe("incidentEmailMessage", () => {
     expect(resolved.text).toContain("back to normal");
   });
 });
+
+describe("incidentEmailMessage — reminder", () => {
+  const monitor = { name: "My site", target: "https://example.com", type: "http" };
+
+  it("builds a reminder subject/body with escalation note", () => {
+    const msg = incidentEmailMessage(monitor, "reminder", "HTTP 500", "availability", {
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: true,
+    });
+    expect(msg.subject).toBe("[REMINDER 1/3] My site is still down");
+    expect(msg.text).toContain("Reminder 1/3");
+    expect(msg.text).toContain("STILL DOWN");
+    expect(msg.text).toContain("HTTP 500");
+    expect(msg.text).toContain("escalated");
+  });
+
+  it("omits escalation wording when not escalated", () => {
+    const msg = incidentEmailMessage(monitor, "reminder", "timeout", "availability", {
+      number: 2,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: false,
+    });
+    expect(msg.subject).toContain("still down");
+    expect(msg.text).not.toContain("escalated");
+  });
+});

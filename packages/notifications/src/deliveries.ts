@@ -4,7 +4,7 @@
  * abstraction with sink injection for tests, and bounded/timeout-safe
  * recording that never breaks real notifications.
  */
-import type { IncidentEvent, MonitorInfo, NotifyOutcome } from "./notify";
+import type { IncidentEvent, MonitorInfo, NotifyOutcome, ReminderInfo } from "./notify";
 import {
   MAX_DELIVERY_ERROR_LENGTH,
   MAX_DELIVERY_TARGET_LENGTH,
@@ -16,6 +16,7 @@ import {
 export const NOTIFICATION_DELIVERY_EVENTS = [
   "incident_opened",
   "incident_resolved",
+  "incident_reminder",
   "test",
 ] as const;
 export type NotificationDeliveryEvent = (typeof NOTIFICATION_DELIVERY_EVENTS)[number];
@@ -57,6 +58,13 @@ export type NotificationDeliveryPayload = {
   };
   /** Dashboard link included in the message, if any. */
   link?: string | null;
+  /** Reminder metadata for incident_reminder deliveries/retries. */
+  reminder?: {
+    number: number;
+    max: number;
+    intervalMinutes: number;
+    escalated: boolean;
+  };
 };
 
 export interface NotificationDeliveryRecordInput {
@@ -117,18 +125,40 @@ function sanitizeOutcomeSnapshot(outcome: NotifyOutcome): NonNullable<Notificati
   return snapshot;
 }
 
+function sanitizeReminderSnapshot(
+  reminder: ReminderInfo,
+): NonNullable<NotificationDeliveryPayload["reminder"]> {
+  const int = (value: number, min: number, max: number, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.min(max, Math.max(min, Math.round(value)))
+      : fallback;
+  return {
+    number: int(reminder.number, 1, 10_000, 1),
+    max: int(reminder.max, 1, 10_000, 1),
+    intervalMinutes: int(reminder.intervalMinutes, 0, 100_000, 0),
+    escalated: reminder.escalated === true,
+  };
+}
+
 /** Builds a secret-free, retryable payload snapshot for an incident notification. */
 export function buildIncidentDeliveryPayload(input: {
-  event: IncidentEvent | "incident_opened" | "incident_resolved";
+  event:
+    | IncidentEvent
+    | "incident_opened"
+    | "incident_resolved"
+    | "incident_reminder";
   monitor: MonitorInfo;
   outcome: NotifyOutcome;
   link?: string | null;
+  reminder?: ReminderInfo | null;
 }): NotificationDeliveryPayload {
   const event: NotificationDeliveryEvent =
     input.event === "opened" || input.event === "incident_opened"
       ? "incident_opened"
-      : "incident_resolved";
-  return {
+      : input.event === "reminder" || input.event === "incident_reminder"
+        ? "incident_reminder"
+        : "incident_resolved";
+  const payload: NotificationDeliveryPayload = {
     version: 1,
     kind: "incident",
     event,
@@ -136,6 +166,10 @@ export function buildIncidentDeliveryPayload(input: {
     outcome: sanitizeOutcomeSnapshot(input.outcome),
     link: input.link ? sanitizeDeliveryText(input.link, 1000) : null,
   };
+  if (input.reminder) {
+    payload.reminder = sanitizeReminderSnapshot(input.reminder);
+  }
+  return payload;
 }
 
 /** Builds a secret-free, retryable payload snapshot for a channel test-send. */
@@ -169,6 +203,9 @@ export function sanitizeDeliveryPayload(payload: NotificationDeliveryPayload): N
   }
   if (payload.link !== undefined) {
     base.link = payload.link === null ? null : sanitizeDeliveryText(payload.link, 1000);
+  }
+  if (payload.kind !== "test" && payload.reminder) {
+    base.reminder = sanitizeReminderSnapshot(payload.reminder);
   }
   return base;
 }

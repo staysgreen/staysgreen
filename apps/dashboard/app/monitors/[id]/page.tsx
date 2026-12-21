@@ -17,6 +17,8 @@ import NotificationDeliveries from "@/components/notification-deliveries";
 import { SslBadge } from "@/components/ssl-badge";
 import PushMonitorPanel from "@/components/push-monitor-panel";
 import ResponseTimePanel from "@/components/response-time-panel";
+import { SnoozeBanner } from "@/components/snooze-control";
+import { describeReminderPolicy } from "@/lib/alert-policy";
 import {
   StatusBadge,
   MicroLabel,
@@ -162,10 +164,9 @@ async function MonitorDetailContent({
   };
   const buckets: UptimeBucket[] = uptime?.buckets ?? [];
 
-  // Channel names for the metadata line (ids come annotated on the monitor)
-  const channelNames = (
-    (channelsRes.ok ? ((await channelsRes.json()) as NotificationChannel[]) : [])
-  )
+  // Channel names for the metadata line + escalation policy summary
+  const channels = channelsRes.ok ? ((await channelsRes.json()) as NotificationChannel[]) : [];
+  const channelNames = channels
     .filter((ch) => (monitor.notificationChannelIds ?? []).includes(ch.id))
     .map((ch) => ch.name);
   const deliveriesPage = deliveriesRes.ok
@@ -173,6 +174,9 @@ async function MonitorDetailContent({
     : null;
   const me = meRes.ok ? ((await meRes.json()) as { role?: string }) : null;
   const canRetryDeliveries = Boolean(me?.role && me.role !== "viewer");
+  const escalationChannelName = monitor.escalationChannelId
+    ? channels.find((ch) => ch.id === monitor.escalationChannelId)?.name ?? null
+    : null;
 
   const total = checks.length;
   const okCount = checks.filter((c) => c.ok).length;
@@ -251,6 +255,9 @@ async function MonitorDetailContent({
           : ""}
       </p>
 
+      {/* Active snooze: countdown + unsnooze (expired snoozes hide automatically) */}
+      <SnoozeBanner monitor={monitor} />
+
       {/* Push (heartbeat) monitors: push URL + regenerate + last received */}
       {monitor.type === "push" && monitor.pushToken && (
         <PushMonitorPanel
@@ -300,6 +307,22 @@ async function MonitorDetailContent({
             }
           />
         )}
+        <div className="col-span-2 flex flex-col gap-1 sm:col-auto">
+          <MicroLabel>Alert reminders</MicroLabel>
+          <span className="text-[12.5px]" data-testid="reminder-policy-summary">
+            {describeReminderPolicy(
+              monitor.alertReminderMinutes,
+              monitor.maxReminders,
+              escalationChannelName,
+            )}
+          </span>
+          <Link
+            href={`/monitors/${monitor.id}/edit`}
+            className="w-fit text-[11.5px] text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Edit alert policy
+          </Link>
+        </div>
         <div className="col-span-2 flex flex-col gap-1 sm:col-auto sm:ml-auto">
           <MicroLabel>Retry / failure threshold</MicroLabel>
           <ThresholdEditor monitorId={monitor.id} value={monitor.failureThreshold} />

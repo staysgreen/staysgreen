@@ -318,3 +318,32 @@ describe("shared payload / message builders", () => {
     expect(email.subject).toContain("back up");
   });
 });
+
+describe("reminder delivery payloads", () => {
+  it("maps reminder events and preserves sanitized reminder metadata", () => {
+    const payload = buildIncidentDeliveryPayload({
+      event: "reminder",
+      monitor,
+      outcome: { responseTimeMs: null, error: "HTTP 500" },
+      link: "https://dash.example/monitors/m1",
+      reminder: { number: 2, max: 3, intervalMinutes: 15, escalated: false },
+    });
+    expect(payload.event).toBe("incident_reminder");
+    expect(payload.reminder).toEqual({
+      number: 2,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: false,
+    });
+    const sanitized = sanitizeDeliveryPayload({
+      ...payload,
+      reminder: { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+    });
+    expect(sanitized.reminder).toEqual({
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: true,
+    });
+  });
+});

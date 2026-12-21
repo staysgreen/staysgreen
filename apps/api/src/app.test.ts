@@ -52,6 +52,13 @@ function makeMonitor(overrides: Record<string, unknown> = {}) {
     responseTimeThresholdMs: null,
     responseTimeThresholdConsecutive: 3,
     consecutiveSlow: 0,
+    snoozedUntil: null,
+    snoozedAt: null,
+    snoozedBy: null,
+    snoozeReason: null,
+    alertReminderMinutes: null,
+    maxReminders: 3,
+    escalationChannelId: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   };
@@ -119,6 +126,19 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     getMonitor: vi.fn().mockResolvedValue(makeMonitor()),
     updateMonitor: vi.fn().mockResolvedValue(makeMonitor({ status: "paused" })),
     deleteMonitor: vi.fn().mockResolvedValue(true),
+    snoozeMonitor: vi
+      .fn()
+      .mockImplementation((id: string, _ws: string, values: Record<string, unknown>) =>
+        Promise.resolve(makeMonitor({ id, ...values })) as never,
+      ),
+    unsnoozeMonitor: vi
+      .fn()
+      .mockImplementation((id: string) =>
+        Promise.resolve(
+          makeMonitor({ id, snoozedUntil: null, snoozedAt: null, snoozedBy: null, snoozeReason: null }),
+        ) as never,
+      ),
+    rescheduleOpenIncidentReminders: vi.fn().mockResolvedValue(0),
     bulkUpdateStatus: vi.fn().mockResolvedValue([MONITOR_ID]),
     bulkDelete: vi.fn().mockResolvedValue([MONITOR_ID]),
     listChecks: vi.fn().mockResolvedValue([{ id: "c1", monitorId: MONITOR_ID, ok: true, responseTimeMs: 12, message: "certificate expires in 10 day(s) on 2026-12-12", checkedAt: new Date() }]),

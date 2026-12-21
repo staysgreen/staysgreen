@@ -211,6 +211,63 @@ export async function getMonitorUptime7d(db: Db, monitorId: string, now: Date = 
 }
 
 /**
+ * Raw SQL RETURNING m.* yields snake_case columns; map explicitly to the
+ * camelCase Monitor shape. Every raw-SQL monitor claim shares this mapper so
+ * new columns can never silently go missing (a plain cast once produced NaN
+ * timeouts in production).
+ */
+function mapMonitorRow(r: Record<string, unknown>): Monitor {
+  return {
+    id: r.id as string,
+    userId: (r.user_id as string | null) ?? null,
+    workspaceId: r.workspace_id as string,
+    name: r.name as string,
+    type: r.type as Monitor["type"],
+    target: r.target as string,
+    port: (r.port as number | null) ?? null,
+    // numeric coercions: a NaN timeout/interval would break scheduling
+    intervalSeconds: Number(r.interval_seconds ?? 60),
+    timeoutSeconds: Number(r.timeout_seconds ?? 30),
+    status: r.status as Monitor["status"],
+    failureThreshold: Number(r.failure_threshold ?? 1),
+    consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    responseTimeThresholdMs:
+      r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
+    responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
+    consecutiveSlow: Number(r.consecutive_slow ?? 0),
+    notifyEmail: (r.notify_email as string | null) ?? null,
+    slackWebhookUrl: (r.slack_webhook_url as string | null) ?? null,
+    telegramChatId: (r.telegram_chat_id as string | null) ?? null,
+    expiryReminderDays: r.expiry_reminder_days != null ? Number(r.expiry_reminder_days) : null,
+    ignoreTlsErrors: r.ignore_tls_errors === true,
+    sslExpiresAt: r.ssl_expires_at ? new Date(r.ssl_expires_at as string) : null,
+    keyword: (r.keyword as string | null) ?? null,
+    invertKeyword: (r.invert_keyword as boolean | null) ?? false,
+    pushToken: (r.push_token as string | null) ?? null,
+    lastPushedAt: r.last_pushed_at ? new Date(r.last_pushed_at as string) : null,
+    graceSeconds: r.grace_seconds != null ? Number(r.grace_seconds) : null,
+    dnsRecordType: (r.dns_record_type as string | null) ?? null,
+    dnsExpectedValue: (r.dns_expected_value as string | null) ?? null,
+    // jsonb comes back as a parsed object; defensive cast (validation keeps it
+    // a flat string→string map)
+    httpMethod: (r.http_method as string | null) ?? null,
+    httpHeaders: (r.http_headers as Record<string, string> | null) ?? null,
+    httpBody: (r.http_body as string | null) ?? null,
+    httpExpectedStatus: (r.http_expected_status as string | null) ?? null,
+    snoozedUntil: r.snoozed_until ? new Date(r.snoozed_until as string) : null,
+    snoozedAt: r.snoozed_at ? new Date(r.snoozed_at as string) : null,
+    snoozedBy: (r.snoozed_by as string | null) ?? null,
+    snoozeReason: (r.snooze_reason as string | null) ?? null,
+    alertReminderMinutes:
+      r.alert_reminder_minutes != null ? Number(r.alert_reminder_minutes) : null,
+    maxReminders: Number(r.max_reminders ?? 3),
+    escalationChannelId: (r.escalation_channel_id as string | null) ?? null,
+    lastCheckedAt: r.last_checked_at ? new Date(r.last_checked_at as string) : null,
+    createdAt: r.created_at ? new Date(r.created_at as string) : new Date(0),
+  };
+}
+
+/**
  * Claims due monitors for check execution.
  *
  * Uses FOR UPDATE SKIP LOCKED so multiple workers can run concurrently
@@ -236,48 +293,7 @@ export async function claimDueMonitors(db: Db, limit = 50): Promise<Monitor[]> {
     RETURNING m.*
   `);
   const rows = (result.rows ?? result) as Record<string, unknown>[];
-  // Raw SQL returns snake_case columns; map explicitly to the camelCase
-  // Monitor shape — a plain cast here produced NaN timeouts in production.
-  return rows.map((r) => ({
-    id: r.id as string,
-    userId: (r.user_id as string | null) ?? null,
-    workspaceId: r.workspace_id as string,
-    name: r.name as string,
-    type: r.type as Monitor["type"],
-    target: r.target as string,
-    port: (r.port as number | null) ?? null,
-    // numeric coercions: a NaN timeout/interval would break scheduling
-    intervalSeconds: Number(r.interval_seconds ?? 60),
-    timeoutSeconds: Number(r.timeout_seconds ?? 30),
-    status: r.status as Monitor["status"],
-    failureThreshold: Number(r.failure_threshold ?? 1),
-    consecutiveFailures: Number(r.consecutive_failures ?? 0),
-    responseTimeThresholdMs:
-      r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
-    responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
-    consecutiveSlow: Number(r.consecutive_slow ?? 0),
-    notifyEmail: (r.notify_email as string | null) ?? null,
-    slackWebhookUrl: (r.slack_webhook_url as string | null) ?? null,
-    telegramChatId: (r.telegram_chat_id as string | null) ?? null,
-    expiryReminderDays: (r.expiry_reminder_days as number | null) ?? null,
-    ignoreTlsErrors: r.ignore_tls_errors === true,
-    sslExpiresAt: r.ssl_expires_at ? new Date(r.ssl_expires_at as string) : null,
-    keyword: (r.keyword as string | null) ?? null,
-    invertKeyword: (r.invert_keyword as boolean | null) ?? false,
-    pushToken: (r.push_token as string | null) ?? null,
-    lastPushedAt: r.last_pushed_at ? new Date(r.last_pushed_at as string) : null,
-    graceSeconds: (r.grace_seconds as number | null) ?? null,
-    dnsRecordType: (r.dns_record_type as string | null) ?? null,
-    dnsExpectedValue: (r.dns_expected_value as string | null) ?? null,
-    // jsonb comes back as a parsed object; defensive cast (validation keeps it
-    // a flat string→string map)
-    httpMethod: (r.http_method as string | null) ?? null,
-    httpHeaders: (r.http_headers as Record<string, string> | null) ?? null,
-    httpBody: (r.http_body as string | null) ?? null,
-    httpExpectedStatus: (r.http_expected_status as string | null) ?? null,
-    lastCheckedAt: (r.last_checked_at as Date | null) ?? null,
-    createdAt: r.created_at as Date,
-  }));
+  return rows.map(mapMonitorRow);
 }
 
 /**
@@ -328,42 +344,84 @@ export async function claimLatePushMonitors(db: Db, limit = 50): Promise<Monitor
   `);
   const rows = (result.rows ?? result) as Record<string, unknown>[];
   // Same explicit snake_case mapping as claimDueMonitors (raw SQL).
+  return rows.map(mapMonitorRow);
+}
+
+/**
+ * A reminder due for delivery, claimed atomically by `claimDueReminders`.
+ * `reminderNumber` is 1-based and already persisted in incidents.reminders_sent.
+ */
+export interface DueReminder {
+  incidentId: string;
+  monitor: Monitor;
+  reminderNumber: number;
+  incidentKind: "availability" | "performance";
+  incidentMessage: string | null;
+  incidentStartedAt: Date;
+  nextReminderAt: Date | null;
+}
+
+/**
+ * Atomically claims due incident reminders.
+ *
+ * Uses FOR UPDATE OF i SKIP LOCKED so multiple workers never claim the same
+ * reminder. The UPDATE both increments `reminders_sent` (at-most-once claim)
+ * and advances `next_reminder_at` to now() + the monitor's interval (or null
+ * once max_reminders is reached), so a crashed worker skips rather than
+ * duplicates. Conditions:
+ * - open + unacknowledged incidents only (ack/resolve stops reminders)
+ * - monitors with alert_reminder_minutes set and reminders remaining
+ * - snoozed monitors are skipped (the due row stays queued and resumes after
+ *   the snooze expires)
+ * Raw SQL returns snake_case rows; monitor + incident fields are mapped
+ * explicitly (see mapMonitorRow).
+ */
+export async function claimDueReminders(db: Db, limit = 50): Promise<DueReminder[]> {
+  const result = await db.execute(sql`
+    WITH due AS (
+      SELECT i.id
+      FROM incidents i
+      JOIN monitors m ON m.id = i.monitor_id
+      WHERE i.resolved_at IS NULL
+        AND i.acknowledged_at IS NULL
+        AND i.next_reminder_at IS NOT NULL
+        AND i.next_reminder_at <= now()
+        AND m.alert_reminder_minutes IS NOT NULL
+        AND m.max_reminders > 0
+        AND i.reminders_sent < m.max_reminders
+        AND (m.snoozed_until IS NULL OR m.snoozed_until <= now())
+      ORDER BY i.next_reminder_at ASC
+      LIMIT ${limit}
+      FOR UPDATE OF i SKIP LOCKED
+    )
+    UPDATE incidents i
+    SET reminders_sent = i.reminders_sent + 1,
+        last_reminded_at = now(),
+        next_reminder_at = CASE
+          WHEN i.reminders_sent + 1 >= m.max_reminders THEN NULL
+          ELSE now() + make_interval(mins => m.alert_reminder_minutes)
+        END
+    FROM due, monitors m
+    WHERE i.id = due.id AND m.id = i.monitor_id
+    RETURNING i.id AS incident_id,
+              i.kind AS incident_kind,
+              i.reminders_sent AS reminder_number,
+              i.started_at AS incident_started_at,
+              i.message AS incident_message,
+              i.next_reminder_at,
+              m.*
+  `);
+  const rows = (result.rows ?? result) as Record<string, unknown>[];
   return rows.map((r) => ({
-    id: r.id as string,
-    userId: (r.user_id as string | null) ?? null,
-    workspaceId: r.workspace_id as string,
-    name: r.name as string,
-    type: r.type as Monitor["type"],
-    target: r.target as string,
-    port: (r.port as number | null) ?? null,
-    intervalSeconds: Number(r.interval_seconds ?? 60),
-    timeoutSeconds: Number(r.timeout_seconds ?? 30),
-    status: r.status as Monitor["status"],
-    failureThreshold: Number(r.failure_threshold ?? 1),
-    consecutiveFailures: Number(r.consecutive_failures ?? 0),
-    responseTimeThresholdMs:
-      r.response_time_threshold_ms == null ? null : Number(r.response_time_threshold_ms),
-    responseTimeThresholdConsecutive: Number(r.response_time_threshold_consecutive ?? 3),
-    consecutiveSlow: Number(r.consecutive_slow ?? 0),
-    notifyEmail: (r.notify_email as string | null) ?? null,
-    slackWebhookUrl: (r.slack_webhook_url as string | null) ?? null,
-    telegramChatId: (r.telegram_chat_id as string | null) ?? null,
-    expiryReminderDays: (r.expiry_reminder_days as number | null) ?? null,
-    ignoreTlsErrors: r.ignore_tls_errors === true,
-    sslExpiresAt: r.ssl_expires_at ? new Date(r.ssl_expires_at as string) : null,
-    keyword: (r.keyword as string | null) ?? null,
-    invertKeyword: (r.invert_keyword as boolean | null) ?? false,
-    dnsRecordType: (r.dns_record_type as string | null) ?? null,
-    dnsExpectedValue: (r.dns_expected_value as string | null) ?? null,
-    httpMethod: (r.http_method as string | null) ?? null,
-    httpHeaders: (r.http_headers as Record<string, string> | null) ?? null,
-    httpBody: (r.http_body as string | null) ?? null,
-    httpExpectedStatus: (r.http_expected_status as string | null) ?? null,
-    pushToken: (r.push_token as string | null) ?? null,
-    lastPushedAt: r.last_pushed_at ? new Date(r.last_pushed_at as string) : null,
-    graceSeconds: (r.grace_seconds as number | null) ?? null,
-    lastCheckedAt: (r.last_checked_at as Date | null) ?? null,
-    createdAt: r.created_at as Date,
+    incidentId: r.incident_id as string,
+    monitor: mapMonitorRow(r),
+    reminderNumber: Number(r.reminder_number ?? 1),
+    incidentKind: r.incident_kind === "performance" ? "performance" : "availability",
+    incidentMessage: (r.incident_message as string | null) ?? null,
+    incidentStartedAt: r.incident_started_at
+      ? new Date(r.incident_started_at as string)
+      : new Date(0),
+    nextReminderAt: r.next_reminder_at ? new Date(r.next_reminder_at as string) : null,
   }));
 }
 
@@ -442,10 +500,16 @@ export async function openIncident(
   monitorId: string,
   message: string | null,
   kind: (typeof incidents.$inferSelect)["kind"] = "availability",
+  options: { nextReminderAt?: Date | null } = {},
 ): Promise<string | null> {
   const rows = await db
     .insert(incidents)
-    .values({ monitorId, kind, message })
+    .values({
+      monitorId,
+      kind,
+      message,
+      nextReminderAt: options.nextReminderAt ?? null,
+    })
     .returning({ id: incidents.id });
   return rows[0]?.id ?? null;
 }
@@ -515,7 +579,7 @@ export async function resolveOpenIncidents(
 
   await db
     .update(incidents)
-    .set({ resolvedAt: new Date() })
+    .set({ resolvedAt: new Date(), nextReminderAt: null })
     .where(and(...conditions));
   return open.map((incident) => incident.id);
 }
@@ -1102,33 +1166,60 @@ export interface ChannelConfig {
  */
 export async function listMonitorNotificationChannels(db: Db, monitorId: string): Promise<ChannelConfig[]> {
   return db
-    .select({
-      id: notificationChannels.id,
-      workspaceId: notificationChannels.workspaceId,
-      name: notificationChannels.name,
-      type: notificationChannels.type,
-      slackWebhookUrl: notificationChannels.slackWebhookUrl,
-      telegramChatId: notificationChannels.telegramChatId,
-      emailTo: notificationChannels.emailTo,
-      webhookUrl: notificationChannels.webhookUrl,
-      webhookSecret: notificationChannels.webhookSecret,
-      discordWebhookUrl: notificationChannels.discordWebhookUrl,
-      ntfyServerUrl: notificationChannels.ntfyServerUrl,
-      ntfyTopic: notificationChannels.ntfyTopic,
-      ntfyToken: notificationChannels.ntfyToken,
-      ntfyPriority: notificationChannels.ntfyPriority,
-      ntfyTags: notificationChannels.ntfyTags,
-      gotifyServerUrl: notificationChannels.gotifyServerUrl,
-      gotifyAppToken: notificationChannels.gotifyAppToken,
-      gotifyPriority: notificationChannels.gotifyPriority,
-      teamsWebhookUrl: notificationChannels.teamsWebhookUrl,
-      pagerdutyRoutingKey: notificationChannels.pagerdutyRoutingKey,
-      notifyOn: notificationChannels.notifyOn,
-    })
+    .select(channelConfigSelection())
     .from(monitorNotificationChannels)
     .innerJoin(notificationChannels, eq(monitorNotificationChannels.channelId, notificationChannels.id))
     .where(eq(monitorNotificationChannels.monitorId, monitorId))
     .orderBy(asc(notificationChannels.name));
+}
+
+/** Shared column selection for ChannelConfig rows (drizzle select, camelCase). */
+function channelConfigSelection() {
+  return {
+    id: notificationChannels.id,
+    workspaceId: notificationChannels.workspaceId,
+    name: notificationChannels.name,
+    type: notificationChannels.type,
+    slackWebhookUrl: notificationChannels.slackWebhookUrl,
+    telegramChatId: notificationChannels.telegramChatId,
+    emailTo: notificationChannels.emailTo,
+    webhookUrl: notificationChannels.webhookUrl,
+    webhookSecret: notificationChannels.webhookSecret,
+    discordWebhookUrl: notificationChannels.discordWebhookUrl,
+    ntfyServerUrl: notificationChannels.ntfyServerUrl,
+    ntfyTopic: notificationChannels.ntfyTopic,
+    ntfyToken: notificationChannels.ntfyToken,
+    ntfyPriority: notificationChannels.ntfyPriority,
+    ntfyTags: notificationChannels.ntfyTags,
+    gotifyServerUrl: notificationChannels.gotifyServerUrl,
+    gotifyAppToken: notificationChannels.gotifyAppToken,
+    gotifyPriority: notificationChannels.gotifyPriority,
+    teamsWebhookUrl: notificationChannels.teamsWebhookUrl,
+    pagerdutyRoutingKey: notificationChannels.pagerdutyRoutingKey,
+    notifyOn: notificationChannels.notifyOn,
+  };
+}
+
+/**
+ * Resolves one workspace-scoped notification channel as ChannelConfig.
+ * Used by the worker for a monitor's escalation channel (first reminder).
+ */
+export async function getNotificationChannelConfig(
+  db: Db,
+  workspaceId: string,
+  channelId: string,
+): Promise<ChannelConfig | null> {
+  const rows = await db
+    .select(channelConfigSelection())
+    .from(notificationChannels)
+    .where(
+      and(
+        eq(notificationChannels.id, channelId),
+        eq(notificationChannels.workspaceId, workspaceId),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 /** Maps used for the "Legacy <type>" backfill channel names. */

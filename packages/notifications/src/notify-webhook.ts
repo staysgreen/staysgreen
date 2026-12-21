@@ -16,6 +16,7 @@ import {
   type IncidentEvent,
   type MonitorInfo,
   type NotifyOutcome,
+  type ReminderInfo,
 } from "./notify";
 
 export type { DeliveryOptions };
@@ -27,12 +28,27 @@ export function incidentWebhookPayload(
   monitor: MonitorInfo,
   event: IncidentEvent,
   outcome: NotifyOutcome,
+  reminder?: ReminderInfo | null,
 ): Record<string, unknown> {
-  return {
-    event: event === "opened" ? "incident.opened" : "incident.resolved",
+  const payload: Record<string, unknown> = {
+    event:
+      event === "opened"
+        ? "incident.opened"
+        : event === "reminder"
+          ? "incident.reminder"
+          : "incident.resolved",
     monitor,
     outcome,
   };
+  if (reminder) {
+    payload.reminder = {
+      number: reminder.number,
+      max: reminder.max,
+      intervalMinutes: reminder.intervalMinutes,
+      escalated: reminder.escalated === true,
+    };
+  }
+  return payload;
 }
 
 /**
@@ -62,10 +78,10 @@ export async function notifyWebhookChannel(
   monitor: MonitorInfo,
   event: IncidentEvent,
   outcome: NotifyOutcome,
-  options: DeliveryOptions & { secret?: string | null } = {},
+  options: DeliveryOptions & { secret?: string | null; reminder?: ReminderInfo | null } = {},
 ): Promise<boolean> {
-  const payload = incidentWebhookPayload(monitor, event, outcome);
-  const { secret, ...delivery } = options;
+  const { secret, reminder, ...delivery } = options;
+  const payload = incidentWebhookPayload(monitor, event, outcome, reminder);
   if (secret) {
     delivery.headers = { ...delivery.headers, [SIGNATURE_HEADER]: webhookSignatureHeader(payload, secret) };
   }

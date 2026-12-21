@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { isValidExpectedStatus } from "@staysgreen/db";
+import {
+  ALERT_REMINDER_MAX_MINUTES,
+  ALERT_REMINDER_MIN_MINUTES,
+  DEFAULT_MAX_REMINDERS,
+  MAX_REMINDERS_MAX,
+  MAX_REMINDERS_MIN,
+  SNOOZE_MAX_MINUTES,
+  SNOOZE_MIN_MINUTES,
+  isValidExpectedStatus,
+} from "@staysgreen/db";
 
 export const registerSchema = z.object({
   email: z.string().email().max(255),
@@ -182,6 +191,19 @@ const updateHttpSchema = {
   httpExpectedStatus: httpExpectedStatusSchema.nullish(),
 };
 
+/** Reminder interval (minutes): null = reminders off. */
+export const alertReminderMinutesSchema = z
+  .number()
+  .int()
+  .min(ALERT_REMINDER_MIN_MINUTES)
+  .max(ALERT_REMINDER_MAX_MINUTES);
+
+/** Maximum reminders per incident (bounded 1..10, default 3). */
+export const maxRemindersSchema = z.number().int().min(MAX_REMINDERS_MIN).max(MAX_REMINDERS_MAX);
+
+/** Workspace-scoped notification channel id (validated for ownership in routes). */
+const escalationChannelIdSchema = z.guid().nullable();
+
 export const createMonitorSchema = z
   .object({
     name: z.string().min(1).max(100),
@@ -208,6 +230,10 @@ export const createMonitorSchema = z
     // relational notification channels (workspace-scoped); validated for
     // ownership in the route (channel_not_owned → 403)
     notificationChannelIds: z.array(z.guid()).max(20).optional(),
+    // alert reminders + escalation channel (ownership validated in the route)
+    alertReminderMinutes: alertReminderMinutesSchema.nullish().default(null),
+    maxReminders: maxRemindersSchema.default(DEFAULT_MAX_REMINDERS),
+    escalationChannelId: escalationChannelIdSchema.nullish().default(null),
     ...createDnsSchema,
     ...createHttpSchema,
   })
@@ -305,6 +331,10 @@ export const updateMonitorSchema = z
     ...updateKeywordSchema,
     // present (even empty array) = replace the channel selection
     notificationChannelIds: z.array(z.guid()).max(20).optional(),
+    // alert reminder policy + escalation channel (null clears / disables)
+    alertReminderMinutes: alertReminderMinutesSchema.nullish(),
+    maxReminders: maxRemindersSchema.optional(),
+    escalationChannelId: escalationChannelIdSchema.nullish(),
     ...updateDnsSchema,
     ...updateHttpSchema,
   })
@@ -316,6 +346,17 @@ export const updateMonitorSchema = z
       path: ["httpBody"],
     },
   );
+
+// ---- monitor alert snooze ----
+
+/**
+ * POST /v1/monitors/:id/snooze — silence notifications for 15 minutes to
+ * 30 days with an optional reason. Checks/status/incidents keep running.
+ */
+export const snoozeMonitorSchema = z.object({
+  durationMinutes: z.number().int().min(SNOOZE_MIN_MINUTES).max(SNOOZE_MAX_MINUTES),
+  reason: z.string().trim().max(500).nullable().optional(),
+});
 
 // ---- bulk monitor actions ----
 
@@ -714,6 +755,7 @@ export const updateNotificationChannelSchema = z
 export const notificationDeliveryEventSchema = z.enum([
   "incident_opened",
   "incident_resolved",
+  "incident_reminder",
   "test",
 ]);
 export const notificationDeliveryStatusSchema = z.enum(["success", "failed"]);
@@ -747,7 +789,7 @@ export const notificationDeliveryPayloadSchema = z.discriminatedUnion("kind", [
   z.object({
     version: z.literal(1),
     kind: z.literal("incident"),
-    event: z.enum(["incident_opened", "incident_resolved"]),
+    event: z.enum(["incident_opened", "incident_resolved", "incident_reminder"]),
     monitor: z.object({
       id: z.string().max(100),
       name: z.string().max(200),
@@ -760,6 +802,14 @@ export const notificationDeliveryPayloadSchema = z.discriminatedUnion("kind", [
       kind: z.enum(["availability", "performance"]).optional(),
     }),
     link: z.string().max(1000).nullable().optional(),
+    reminder: z
+      .object({
+        number: z.number().int().min(1).max(10000),
+        max: z.number().int().min(1).max(10000),
+        intervalMinutes: z.number().int().min(0).max(100000),
+        escalated: z.boolean(),
+      })
+      .optional(),
   }),
 ]);
 

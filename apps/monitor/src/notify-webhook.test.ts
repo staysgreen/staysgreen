@@ -174,3 +174,56 @@ describe("notifyWebhookChannel", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("reminder webhook payloads", () => {
+  const monitor = { id: "m1", name: "example", target: "https://example.com", type: "http" };
+
+  it("uses event incident.reminder and includes reminder fields", () => {
+    const payload = incidentWebhookPayload(monitor, "reminder", { responseTimeMs: null, error: "HTTP 500" }, {
+      number: 1,
+      max: 3,
+      intervalMinutes: 15,
+      escalated: true,
+    });
+    expect(payload).toEqual({
+      event: "incident.reminder",
+      monitor,
+      outcome: { responseTimeMs: null, error: "HTTP 500" },
+      reminder: { number: 1, max: 3, intervalMinutes: 15, escalated: true },
+    });
+  });
+
+  it("does not add reminder to opened/resolved payloads", () => {
+    expect(incidentWebhookPayload(monitor, "opened", { responseTimeMs: null, error: null })).not.toHaveProperty(
+      "reminder",
+    );
+  });
+
+  it("notifyWebhookChannel passes reminder to the signed payload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const ok = await notifyWebhookChannel(
+        "https://hooks.example/x",
+        monitor,
+        "reminder",
+        { responseTimeMs: null, error: "boom" },
+        {
+          secret: "s3cret",
+          reminder: { number: 2, max: 3, intervalMinutes: 15, escalated: false },
+        },
+      );
+      expect(ok).toBe(true);
+      const [, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
+      const body = JSON.parse(init.body as string) as { event: string; reminder: unknown };
+      expect(body.event).toBe("incident.reminder");
+      expect(body.reminder).toEqual({ number: 2, max: 3, intervalMinutes: 15, escalated: false });
+      const headers = init.headers as Record<string, string>;
+      expect(headers[SIGNATURE_HEADER]).toBe(
+        `sha256=${createHmac("sha256", "s3cret").update(init.body as string).digest("hex")}`,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

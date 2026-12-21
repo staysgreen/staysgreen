@@ -4,7 +4,16 @@
  * not per monitor — when it is unset the feature is off (mirrors
  * SMTP_HOST unset = e-mail disabled). Per-monitor state is just the chat id.
  */
-import { deliverWithRetry, type DeliveryOptions, type IncidentEvent, type MonitorInfo, type NotifyOutcome } from "./notify";
+import {
+  deliverWithRetry,
+  isDownEvent,
+  reminderSummary,
+  type DeliveryOptions,
+  type IncidentEvent,
+  type MonitorInfo,
+  type NotifyOutcome,
+  type ReminderInfo,
+} from "./notify";
 
 export type { DeliveryOptions };
 
@@ -29,16 +38,20 @@ export function incidentTelegramMessage(
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  reminder?: ReminderInfo | null,
 ): string {
-  const down = event === "opened";
+  const down = isDownEvent(event);
   const performance = outcome.kind === "performance";
-  const title = performance
-    ? down
-      ? `🟡 ${monitor.name} is DEGRADED`
-      : `🟢 ${monitor.name} is back to normal`
-    : down
-      ? `🔴 ${monitor.name} is DOWN`
-      : `🟢 ${monitor.name} is back UP`;
+  const title =
+    event === "reminder"
+      ? `⏰ Reminder${reminder ? ` ${reminder.number}/${reminder.max}` : ""}: ${monitor.name} is still ${performance ? "DEGRADED" : "DOWN"}`
+      : performance
+        ? down
+          ? `🟡 ${monitor.name} is DEGRADED`
+          : `🟢 ${monitor.name} is back to normal`
+        : down
+          ? `🔴 ${monitor.name} is DOWN`
+          : `🟢 ${monitor.name} is back UP`;
   const lines = [
     `<b>${escapeTelegramHtml(title)}</b>`,
     `Target: <code>${escapeTelegramHtml(monitor.target)}</code> (${monitor.type})`,
@@ -49,6 +62,7 @@ export function incidentTelegramMessage(
   if (!down || performance) {
     lines.push(`Response time: ${outcome.responseTimeMs !== null ? `${outcome.responseTimeMs} ms` : "–"}`);
   }
+  if (reminder) lines.push(escapeTelegramHtml(reminderSummary(reminder)));
   if (link) lines.push(link);
   return lines.join("\n");
 }
@@ -70,10 +84,11 @@ export function incidentTelegramPayload(
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Record<string, unknown> {
   return {
     chat_id: chatId,
-    text: incidentTelegramMessage(monitor, event, outcome, link),
+    text: incidentTelegramMessage(monitor, event, outcome, link, reminder),
     parse_mode: "HTML",
     disable_web_page_preview: true,
   };
@@ -88,9 +103,10 @@ export async function notifyTelegram(
   outcome: NotifyOutcome,
   options: DeliveryOptions = {},
   link?: string,
+  reminder?: ReminderInfo | null,
 ): Promise<boolean> {
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const payload = incidentTelegramPayload(chatId, monitor, event, outcome, link);
+  const payload = incidentTelegramPayload(chatId, monitor, event, outcome, link, reminder);
   return deliverWithRetry(url, payload, options);
 }
 
@@ -102,9 +118,10 @@ export type TelegramSender = (
   outcome: NotifyOutcome,
   link?: string,
   options?: DeliveryOptions,
+  reminder?: ReminderInfo | null,
 ) => Promise<boolean>;
 
 export function createTelegramSender(token: string): TelegramSender {
-  return (chatId, monitor, event, outcome, link, options = {}) =>
-    notifyTelegram(token, chatId, monitor, event, outcome, options, link);
+  return (chatId, monitor, event, outcome, link, options = {}, reminder) =>
+    notifyTelegram(token, chatId, monitor, event, outcome, options, link, reminder);
 }

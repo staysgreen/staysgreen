@@ -505,6 +505,7 @@ export default function NotificationDeliveries({
                   <SelectItem value="all">All events</SelectItem>
                   <SelectItem value="incident_opened">Incident opened</SelectItem>
                   <SelectItem value="incident_resolved">Incident resolved</SelectItem>
+                  <SelectItem value="incident_reminder">Incident reminder</SelectItem>
                   <SelectItem value="test">Test send</SelectItem>
                 </SelectContent>
               </Select>

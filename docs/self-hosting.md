@@ -251,6 +251,14 @@ redirect); set it to your public dashboard URL so links are clickable.
 `STATUSPAGE_PUBLIC_URL` is required for clickable confirm/unsubscribe links in
 subscriber e-mails. Restart the API and worker after changing SMTP settings.
 
+Alert snooze, reminders and escalation are configured per monitor in the
+dashboard (no extra environment variables). While a monitor is snoozed, checks,
+incidents and status pages keep updating but notifications are suppressed until
+the snooze expires or is cleared. Reminder intervals and max reminder counts
+are bounded; the optional escalation channel is a workspace notification
+channel notified with the first reminder. All state lives in PostgreSQL and is
+handled by the existing worker — no Redis or extra service is required.
+
 ### Password reset and e-mail verification
 
 - **Password reset:** the dashboard login page links to **Forgot password?**

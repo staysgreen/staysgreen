@@ -64,7 +64,22 @@ export interface DeliveryAttemptReport {
 }
 
 /** Incident lifecycle events shared by every notification channel. */
-export type IncidentEvent = "opened" | "resolved";
+export type IncidentEvent = "opened" | "resolved" | "reminder";
+
+/**
+ * Reminder/escalation metadata attached to reminder notifications. `escalated`
+ * is true when the monitor's escalation channel is being notified WITH this
+ * reminder (defined as reminder number 1).
+ */
+export interface ReminderInfo {
+  /** 1-based reminder number (matches incidents.reminders_sent). */
+  number: number;
+  /** Configured max reminders for the monitor. */
+  max: number;
+  /** Configured reminder interval in minutes. */
+  intervalMinutes: number;
+  escalated?: boolean;
+}
 
 /** Minimal monitor info passed to notification formatters/senders. */
 export interface MonitorInfo {
@@ -95,6 +110,17 @@ export const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 export const DEFAULT_MAX_ATTEMPTS = 4;
 /** Overall wall-clock budget for a delivery (attempts + waits). */
 export const DEFAULT_MAX_TOTAL_MS = 30_000;
+
+/** Pure: both openings and reminders are "down" (alerting) events. */
+export function isDownEvent(event: IncidentEvent): boolean {
+  return event === "opened" || event === "reminder";
+}
+
+/** Pure: concise human label for reminder metadata. */
+export function reminderSummary(reminder: ReminderInfo): string {
+  const escalated = reminder.escalated ? " · escalated" : "";
+  return `Reminder ${reminder.number} of ${reminder.max}${escalated}`;
+}
 
 export function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

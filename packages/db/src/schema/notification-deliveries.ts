@@ -29,6 +29,7 @@ import { workspaces } from "./workspaces";
 export const notificationDeliveryEvent = pgEnum("notification_delivery_event", [
   "incident_opened",
   "incident_resolved",
+  "incident_reminder",
   "test",
 ]);
 
