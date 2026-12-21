@@ -63,6 +63,7 @@ function makeMonitor(overrides: Record<string, unknown> = {}): Monitor {
     expiryReminderDays: 14,
     ignoreTlsErrors: false,
     sslExpiresAt: new Date("2026-05-01T00:00:00Z"),
+    domainExpiresAt: null,
     keyword: "healthy",
     invertKeyword: true,
     pushToken: null,
@@ -70,6 +71,10 @@ function makeMonitor(overrides: Record<string, unknown> = {}): Monitor {
     graceSeconds: null,
     dnsRecordType: null,
     dnsExpectedValue: null,
+    grpcService: null,
+    grpcTls: false,
+    whoisServer: null,
+    smtpStartTls: false,
     httpMethod: "POST",
     httpHeaders: { Authorization: API_HEADER_SECRET, Accept: "application/json" },
     httpBody: '{"token":"body-secret"}',
@@ -1064,5 +1069,143 @@ describe("workspace config — current schema fields (degraded/alerting/channel 
     expect(reimport.ok).toBe(true);
     expect(reimport.summary.channels).toEqual({ created: 0, updated: 0, skipped: 4 });
     expect(reimport.warnings).toEqual([]);
+  });
+});
+
+describe("workspace config — new monitor types (grpc, websocket, whois, smtp)", () => {
+  function sourceWithNewTypes(): WorkspaceConfigExportSource {
+    return {
+      workspace: { name: "Acme", retentionDays: null, digestEnabled: false, digestDay: 1 },
+      notificationChannels: [],
+      monitorChannelMap: new Map(),
+      statusPages: [],
+      maintenanceWindows: [],
+      monitors: [
+        makeMonitor({
+          id: "33333333-3333-3333-3333-333333333341",
+          name: "gRPC",
+          type: "grpc",
+          target: "grpc.example.com",
+          port: 443,
+          keyword: null,
+          invertKeyword: false,
+          httpMethod: null,
+          httpHeaders: null,
+          httpBody: null,
+          httpExpectedStatus: null,
+          httpAssertions: null,
+          dnsRecordType: null,
+          dnsExpectedValue: null,
+          grpcService: "my.Service",
+          grpcTls: true,
+          notifyEmail: null,
+          expiryReminderDays: null,
+          status: "up",
+        }),
+        makeMonitor({
+          id: "33333333-3333-3333-3333-333333333342",
+          name: "WebSocket",
+          type: "websocket",
+          target: "wss://ws.example.com/live",
+          port: null,
+          keyword: null,
+          invertKeyword: false,
+          httpMethod: null,
+          httpHeaders: { Authorization: "Bearer secret", "X-Trace": "trace-1" },
+          httpBody: null,
+          httpExpectedStatus: null,
+          httpAssertions: null,
+          dnsRecordType: null,
+          dnsExpectedValue: null,
+          notifyEmail: null,
+          expiryReminderDays: null,
+          status: "up",
+        }),
+        makeMonitor({
+          id: "33333333-3333-3333-3333-333333333343",
+          name: "WHOIS",
+          type: "whois",
+          target: "example.com",
+          port: 43,
+          keyword: null,
+          invertKeyword: false,
+          httpMethod: null,
+          httpHeaders: null,
+          httpBody: null,
+          httpExpectedStatus: null,
+          httpAssertions: null,
+          dnsRecordType: null,
+          dnsExpectedValue: null,
+          whoisServer: "whois.example.com",
+          expiryReminderDays: 30,
+          notifyEmail: null,
+          status: "up",
+        }),
+        makeMonitor({
+          id: "33333333-3333-3333-3333-333333333344",
+          name: "SMTP",
+          type: "smtp",
+          target: "smtp.example.com",
+          port: 2525,
+          keyword: null,
+          invertKeyword: false,
+          httpMethod: null,
+          httpHeaders: null,
+          httpBody: null,
+          httpExpectedStatus: null,
+          httpAssertions: null,
+          dnsRecordType: null,
+          dnsExpectedValue: null,
+          smtpStartTls: true,
+          notifyEmail: null,
+          expiryReminderDays: null,
+          status: "up",
+        }),
+      ],
+    };
+  }
+
+  it("exports, redacts websocket headers and round-trips new type fields", () => {
+    const exported = buildWorkspaceConfig(sourceWithNewTypes(), { includeSecrets: false });
+    const byName = new Map(exported.monitors.map((m) => [m.name, m]));
+    expect(byName.get("gRPC")).toMatchObject({
+      grpcService: "my.Service",
+      grpcTls: true,
+      httpHeaders: null,
+    });
+    expect(byName.get("WebSocket")).toMatchObject({
+      type: "websocket",
+      httpHeaders: { "X-Trace": "trace-1" },
+      redactedFields: ["httpHeaders"],
+    });
+    expect(JSON.stringify(exported.monitors[1])).not.toContain("Bearer secret");
+    expect(byName.get("WHOIS")).toMatchObject({
+      whoisServer: "whois.example.com",
+      expiryReminderDays: 30,
+      port: 43,
+    });
+    expect(byName.get("SMTP")).toMatchObject({ smtpStartTls: true, port: 2525 });
+
+    const parsed = parseWorkspaceConfig(exported);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const plan = planWorkspaceConfigImport(parsed.data, {
+      workspaceId: WS_ID,
+      currentSettings: { retentionDays: null, digestEnabled: false, digestDay: 1 },
+      monitors: [],
+      notificationChannels: [],
+      monitorChannelMap: new Map(),
+      statusPages: [],
+      maintenanceWindows: [],
+    });
+    expect(plan.ok).toBe(true);
+    const values = new Map(plan.apply.monitors.map((m) => [m.values?.name, m.values]));
+    expect(values.get("gRPC")).toMatchObject({ grpcService: "my.Service", grpcTls: true });
+    expect(values.get("WebSocket")).toMatchObject({ httpHeaders: { "X-Trace": "trace-1" } });
+    expect(values.get("WHOIS")).toMatchObject({
+      whoisServer: "whois.example.com",
+      expiryReminderDays: 30,
+    });
+    expect(values.get("SMTP")).toMatchObject({ smtpStartTls: true, port: 2525 });
   });
 });

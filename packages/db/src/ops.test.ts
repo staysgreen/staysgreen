@@ -261,6 +261,28 @@ describe("claimDueMonitors", () => {
     expect(call).toContain("17");
   });
 
+  it("maps grpc/websocket/whois/smtp fields and domain expiry from snake_case rows", async () => {
+    const row = {
+      ...snakeRow,
+      type: "grpc",
+      grpc_service: "my.Service",
+      grpc_tls: true,
+      whois_server: "whois.example.com",
+      smtp_start_tls: true,
+      http_headers: { "X-Api-Key": "secret" },
+      domain_expires_at: "2027-05-06T07:08:09.000Z",
+    };
+    const monitors = await claimDueMonitors(fakeDbWithRows([row]));
+    const m = monitors[0]!;
+    expect(m.type).toBe("grpc");
+    expect(m.grpcService).toBe("my.Service");
+    expect(m.grpcTls).toBe(true);
+    expect(m.whoisServer).toBe("whois.example.com");
+    expect(m.smtpStartTls).toBe(true);
+    expect(m.httpHeaders).toEqual({ "X-Api-Key": "secret" });
+    expect(m.domainExpiresAt).toEqual(new Date("2027-05-06T07:08:09.000Z"));
+  });
+
   it("excludes push monitors from the due-claim (they are never executed)", async () => {
     const db = fakeDbWithRows([]);
     await claimDueMonitors(db);

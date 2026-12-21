@@ -1,10 +1,14 @@
 import type { CheckOutcome, Monitor } from "@staysgreen/db";
 import type { DnsResolveFn, DnsRecordType } from "./checks/dns";
 import { runDnsCheck } from "./checks/dns";
+import { runGrpcCheck } from "./checks/grpc";
 import { runHttpCheck } from "./checks/http";
 import { runPingCheck } from "./checks/ping";
+import { runSmtpCheck } from "./checks/smtp";
 import { runSslCheck } from "./checks/ssl";
 import { runTcpCheck } from "./checks/tcp";
+import { runWebsocketCheck } from "./checks/websocket";
+import { runWhoisCheck } from "./checks/whois";
 
 /** Executes the right check type for a monitor. Injected runners keep ping, ssl and dns testable. */
 export async function runCheck(
@@ -55,5 +59,30 @@ export async function runCheck(
       return runDnsCheck(monitor.target, monitor.dnsRecordType as DnsRecordType, timeoutMs, {
         expectedValue: monitor.dnsExpectedValue,
       }, dnsResolver);
+    case "grpc":
+      if (!monitor.port) {
+        return { ok: false, responseTimeMs: null, error: "grpc monitor requires a port" };
+      }
+      return runGrpcCheck(monitor.target, monitor.port, timeoutMs, {
+        tls: monitor.grpcTls,
+        ignoreTlsErrors: monitor.ignoreTlsErrors,
+        service: monitor.grpcService,
+      });
+    case "websocket":
+      return runWebsocketCheck(monitor.target, timeoutMs, {
+        headers: monitor.httpHeaders,
+        ignoreTlsErrors: monitor.ignoreTlsErrors,
+      });
+    case "whois":
+      return runWhoisCheck(monitor.target, timeoutMs, {
+        server: monitor.whoisServer,
+        port: monitor.port ?? 43,
+        reminderDays: monitor.expiryReminderDays,
+      });
+    case "smtp":
+      return runSmtpCheck(monitor.target, monitor.port ?? 25, timeoutMs, {
+        startTls: monitor.smtpStartTls,
+        ignoreTlsErrors: monitor.ignoreTlsErrors,
+      });
   }
 }

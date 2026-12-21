@@ -48,6 +48,11 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     graceSeconds: null,
     dnsRecordType: null,
     dnsExpectedValue: null,
+    domainExpiresAt: null,
+    grpcService: null,
+    grpcTls: false,
+    whoisServer: null,
+    smtpStartTls: false,
     httpMethod: null,
     httpHeaders: null,
     httpBody: null,
@@ -269,6 +274,34 @@ describe("processCheck — threshold 1 (legacy behavior)", () => {
     );
 
     expect(db.update).not.toHaveBeenCalled(); // status unchanged, no ssl mirror
+  });
+
+  it("mirrors whois domain expiry onto the monitor row for whois monitors", async () => {
+    const { db } = makeDb();
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+    await processCheck(
+      { db },
+      makeMonitor({ type: "whois" }),
+      async () => ({
+        ok: true,
+        responseTimeMs: 12,
+        error: null,
+        message: "domain expires in 30 day(s)",
+        domainExpiresAt: expiresAt,
+      }),
+    );
+
+    expect(db.setCalls).toContainEqual({ domainExpiresAt: expiresAt });
+  });
+
+  it("does not mirror whois expiry for other monitor types", async () => {
+    const { db } = makeDb();
+    await processCheck(
+      { db },
+      makeMonitor({ type: "http" }),
+      async () => ({ ok: true, responseTimeMs: 8, error: null, domainExpiresAt: new Date() }),
+    );
+    expect(db.update).not.toHaveBeenCalled();
   });
 });
 

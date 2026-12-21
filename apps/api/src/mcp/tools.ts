@@ -355,7 +355,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
       name: "monitors_create",
       title: "Create monitor",
       description:
-        "Create an HTTP, TCP, ping, SSL, DNS or push monitor. Uses the same validation rules as the REST API (target formats, type-specific fields including structured HTTP response assertions, failure and response-time thresholds, channel ownership).",
+        "Create an HTTP, TCP, ping, SSL, DNS, push, gRPC, WebSocket, WHOIS or SMTP monitor. Uses the same validation rules as the REST API (target formats, type-specific fields including structured HTTP response assertions, failure and response-time thresholds, channel ownership).",
       inputSchema: createMonitorSchema,
       scopes: ["monitors:write"],
       annotations: { idempotentHint: false },

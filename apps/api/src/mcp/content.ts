@@ -17,7 +17,7 @@ const DOCS: Record<string, { title: string; description: string; text: string }>
   },
   "staysgreen://docs/monitor-types": {
     title: "Monitor types and fields",
-    description: "HTTP/TCP/ping/SSL/DNS/push monitor configuration reference.",
+    description: "HTTP/TCP/ping/SSL/DNS/push/gRPC/WebSocket/WHOIS/SMTP monitor configuration reference.",
     text: `# Monitor types
 
 - http: target must be an http(s) URL. Options: httpMethod (GET/POST/PUT/PATCH/HEAD/OPTIONS/DELETE), httpHeaders (object, max 15 headers, header-name tokens), httpBody (max 8192 chars, forbidden for GET/HEAD), httpExpectedStatus ("200", "2xx", "200-299", comma mix), keyword / invertKeyword (case-sensitive body assertion), httpAssertions (array, max 10, evaluated after the status assertion on the final response after redirects). httpAssertions entries are discriminated by their type field (max 8192 chars serialized):
@@ -30,6 +30,10 @@ const DOCS: Record<string, { title: string; description: string; text: string }>
 - ssl: target is a hostname (no scheme/path). Options: expiryReminderDays (1-365), ignoreTlsErrors.
 - dns: target is a hostname; dnsRecordType (A/AAAA/CNAME/MX/TXT/NS) required; optional dnsExpectedValue.
 - push: dead-man's switch; no target. graceSeconds optional (0-86400, null = one extra interval). Heartbeats go to GET|POST /v1/push/<token>; use monitors_get_push_url (secrets:read) or monitors_regenerate_push_token to get/rotate.
+- grpc: target is a hostname, port required (1-65535). Calls grpc.health.v1.Health/Check and expects SERVING. Options: grpcService (optional service name; null = overall server), grpcTls (boolean, default false = plaintext h2c), ignoreTlsErrors (only relevant with grpcTls).
+- websocket: target must be a ws:// or wss:// URL. Performs a real WebSocket opening handshake (101 + Sec-WebSocket-Accept) then closes cleanly. Options: httpHeaders (optional upgrade-request headers, max 15), ignoreTlsErrors (for wss).
+- whois: target is a domain name (e.g. example.com). Queries port 43 (or port override) for expiry; whoisServer optional (null = IANA referral via whois.iana.org). Options: expiryReminderDays (1-365), port (optional, default 43). Expired domains are down; expiry within expiryReminderDays warns in the check message.
+- smtp: target is a hostname; port optional (default 25). Checks 220 greeting, EHLO 250 and optionally STARTTLS. Options: smtpStartTls (boolean), ignoreTlsErrors (for STARTTLS certificate verification).
 
 Common: name, intervalSeconds (10-86400), timeoutSeconds (1-60), failureThreshold (1-10), responseTimeThresholdMs (50-60000, nullable = disabled; only checks that report responseTimeMs participate), responseTimeThresholdConsecutive (1-10, default 3), notificationChannelIds (workspace-owned channel ids, max 20), alertReminderMinutes (1-1440, null = reminders off), maxReminders (1-10, default 3), escalationChannelId (workspace-owned channel notified with the first reminder). Status can be paused/resumed via monitors_update status; silence notifications with monitors_snooze (durationMinutes 15-43200, optional reason) and end early with monitors_unsnooze. Monitors that stay slower than responseTimeThresholdMs for responseTimeThresholdConsecutive successful checks become degraded.`,
   },
@@ -159,10 +163,13 @@ export function createCorePrompts(): McpPromptDefinition[] {
       name: "create_monitor",
       title: "Create a monitor",
       description: "Guide creating a correctly configured monitor for a target.",
-      argsSchema: z.object({
-        type: z.enum(["http", "tcp", "ping", "ssl", "dns", "push"]).default("http"),
-        target: z.string().max(2000).optional(),
-      }),
+      argsSchema: z
+        .object({
+          type: z
+            .enum(["http", "tcp", "ping", "ssl", "dns", "push", "grpc", "websocket", "whois", "smtp"])
+            .default("http"),
+          target: z.string().max(2000).optional(),
+        }),
       handler: async (_ctx, args) => {
         const type = String(args.type ?? "http");
         const target = args.target ? ` Target: ${String(args.target)}.` : "";

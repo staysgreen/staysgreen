@@ -113,8 +113,9 @@ function isSlackWebhookUrl(value: string): boolean {
 }
 
 /**
- * Hostname only (no scheme, port or path) — used for ssl monitors whose target
- * is the TLS host. Keeps the target shape consistent with tcp/ping monitors.
+ * Hostname only (no scheme, port or path) — used for ssl/dns/grpc/smtp/whois
+ * monitors whose target is a host. Keeps the target shape consistent with
+ * tcp/ping monitors.
  */
 export function isValidHostname(value: string): boolean {
   if (value.length === 0 || value.length > 253) return false;
@@ -123,6 +124,29 @@ export function isValidHostname(value: string): boolean {
     .split(".")
     .every((label) => /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label) && label.length > 0);
 }
+
+/** Registrable-looking domain name for whois checks (must contain a dot). */
+export function isValidDomainName(value: string): boolean {
+  return value.includes(".") && isValidHostname(value);
+}
+
+/** WebSocket target: ws:// or wss:// URL with a hostname. */
+export function isValidWebSocketUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "ws:" || url.protocol === "wss:") && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Optional explicit WHOIS server override (hostname only; IANA referral when null). */
+export const whoisServerSchema = z
+  .string()
+  .max(253)
+  .refine(isValidHostname, {
+    message: "whoisServer must be a hostname (e.g. whois.verisign-grs.com)",
+  });
 
 /**
  * http-only keyword assertion fields.
@@ -345,7 +369,9 @@ const escalationChannelIdSchema = z.guid().nullable();
 
 const monitorCoreShape = {
   name: z.string().min(1).max(100),
-  type: z.enum(["http", "tcp", "ping", "ssl", "dns", "push"]).default("http"),
+  type: z
+    .enum(["http", "tcp", "ping", "ssl", "dns", "push", "grpc", "websocket", "whois", "smtp"])
+    .default("http"),
   // push monitors have no target: the target reports in itself (optional
   // field is rejected for the active types by the refine below)
   target: targetSchema.optional(),
@@ -360,11 +386,20 @@ const monitorCoreShape = {
   notifyEmail: z.string().email().max(255).nullable().optional(),
   slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
   telegramChatId: telegramChatIdSchema.nullable().optional(),
-  // ssl-only options (other types ignore them)
+  // ssl/whois reminder window (legacy fields on other types are accepted and ignored)
   expiryReminderDays: z.number().int().min(1).max(365).nullable().optional(),
+  // accept self-signed/invalid certs for ssl/grpc/websocket/smtp TLS
   ignoreTlsErrors: z.boolean().nullable().optional(),
   // push-only: extra tolerance on top of intervalSeconds; null = interval
   graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+  // grpc-only: optional health check service name (null/empty = overall server)
+  grpcService: z.string().trim().min(1).max(200).nullish().default(null),
+  // grpc-only: connect over TLS (default false = plaintext h2c)
+  grpcTls: z.boolean().nullish().default(false),
+  // whois-only: explicit WHOIS server hostname; null = IANA referral
+  whoisServer: whoisServerSchema.nullish().default(null),
+  // smtp-only: upgrade with STARTTLS when advertised
+  smtpStartTls: z.boolean().nullish().default(false),
   ...createKeywordSchema,
   ...createDnsSchema,
   ...createHttpSchema,
@@ -387,17 +422,32 @@ function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void
   if (m.type === "tcp" && m.port == null) {
     add("tcp monitors require a port", ["port"]);
   }
+  if (m.type === "grpc" && m.port == null) {
+    add("grpc monitors require a port", ["port"]);
+  }
   if (m.type !== "push" && (m.target == null || m.target.length === 0)) {
-    add("target is required for http/tcp/ping/ssl monitors", ["target"]);
+    add("target is required for all monitor types except push", ["target"]);
   }
   if (m.type === "http" && !isValidHttpUrl(m.target ?? "")) {
     add("http monitors require a valid URL", ["target"]);
+  }
+  if (m.type === "websocket" && !isValidWebSocketUrl(m.target ?? "")) {
+    add("websocket monitors require a ws:// or wss:// URL", ["target"]);
   }
   if (m.type === "ssl" && !isValidHostname(m.target ?? "")) {
     add("ssl monitors require a hostname (e.g. example.com)", ["target"]);
   }
   if (m.type === "dns" && !isValidHostname(m.target ?? "")) {
     add("dns monitors require a hostname (e.g. example.com)", ["target"]);
+  }
+  if (m.type === "grpc" && !isValidHostname(m.target ?? "")) {
+    add("grpc monitors require a hostname (e.g. grpc.example.com)", ["target"]);
+  }
+  if (m.type === "smtp" && !isValidHostname(m.target ?? "")) {
+    add("smtp monitors require a hostname (e.g. smtp.example.com)", ["target"]);
+  }
+  if (m.type === "whois" && !isValidDomainName(m.target ?? "")) {
+    add("whois monitors require a domain name (e.g. example.com)", ["target"]);
   }
   if (m.type === "dns" && m.dnsRecordType == null) {
     add("dns monitors require a record type", ["dnsRecordType"]);
@@ -410,22 +460,32 @@ function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void
   }
   const hasHttpFields =
     m.httpMethod != null ||
-    m.httpHeaders != null ||
     m.httpBody != null ||
     m.httpExpectedStatus != null ||
     m.httpAssertions != null;
   if (m.type !== "http" && hasHttpFields) {
     add("http fields are only valid for http monitors", ["httpMethod"]);
   }
-  if (
-    m.type === "http" &&
-    m.httpBody != null &&
-    ["GET", "HEAD"].includes(m.httpMethod ?? "GET")
-  ) {
+  if (m.type !== "http" && m.type !== "websocket" && m.httpHeaders != null) {
+    add("http fields are only valid for http monitors", ["httpHeaders"]);
+  }
+  if (m.type === "http" && m.httpBody != null && ["GET", "HEAD"].includes(m.httpMethod ?? "GET")) {
     add("a request body is not allowed for GET/HEAD requests", ["httpBody"]);
   }
   if (m.type !== "push" && m.graceSeconds != null) {
     add("graceSeconds is only valid for push monitors", ["graceSeconds"]);
+  }
+  if (m.type !== "grpc" && m.grpcService != null) {
+    add("grpc fields are only valid for grpc monitors", ["grpcService"]);
+  }
+  if (m.type !== "grpc" && m.grpcTls) {
+    add("grpcTls is only valid for grpc monitors", ["grpcTls"]);
+  }
+  if (m.type !== "whois" && m.whoisServer != null) {
+    add("whois fields are only valid for whois monitors", ["whoisServer"]);
+  }
+  if (m.type !== "smtp" && m.smtpStartTls) {
+    add("smtp fields are only valid for smtp monitors", ["smtpStartTls"]);
   }
 }
 
@@ -462,6 +522,11 @@ export const updateMonitorSchema = z
     ignoreTlsErrors: z.boolean().optional(),
     // push-only; other types reject it (same pattern as the keyword fields)
     graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+    // type-specific fields validated against the existing row in the route
+    grpcService: z.string().trim().min(1).max(200).nullable().optional(),
+    grpcTls: z.boolean().optional(),
+    whoisServer: whoisServerSchema.nullable().optional(),
+    smtpStartTls: z.boolean().optional(),
     ...updateKeywordSchema,
     // present (even empty array) = replace the channel selection
     notificationChannelIds: z.array(z.guid()).max(20).optional(),

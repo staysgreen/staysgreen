@@ -301,3 +301,48 @@ describe("core MCP tools", () => {
     }
   });
 });
+
+describe("monitor tool schemas for new check types", () => {
+  it("validates grpc/websocket/whois/smtp configs through monitors_create and monitors_update", () => {
+    const tools = createCoreTools(makeRuntime().runtime);
+    const create = tools.find((t) => t.name === "monitors_create")!;
+    const update = tools.find((t) => t.name === "monitors_update")!;
+    const configs = [
+      { name: "g", type: "grpc", target: "grpc.example.com", port: 443, grpcService: "svc", grpcTls: true },
+      { name: "w", type: "websocket", target: "wss://example.com/live", httpHeaders: { "X-A": "1" } },
+      { name: "d", type: "whois", target: "example.com", whoisServer: "whois.example.com", expiryReminderDays: 30 },
+      { name: "s", type: "smtp", target: "smtp.example.com", port: 2525, smtpStartTls: true },
+    ];
+    for (const config of configs) {
+      expect(create.inputSchema.safeParse(config).success, JSON.stringify(config)).toBe(true);
+    }
+    expect(
+      update.inputSchema.safeParse({ id: ID, grpcService: "svc", grpcTls: true }).success,
+    ).toBe(true);
+    expect(
+      update.inputSchema.safeParse({ id: ID, whoisServer: "whois.example.com" }).success,
+    ).toBe(true);
+    expect(
+      update.inputSchema.safeParse({ id: ID, smtpStartTls: true }).success,
+    ).toBe(true);
+    expect(
+      create.inputSchema.safeParse({ name: "bad", type: "grpc", target: "grpc.example.com" }).success,
+    ).toBe(false);
+  });
+
+  it("documents the new types in the MCP monitor-types resource and create prompt", async () => {
+    const { runtime } = makeRuntime();
+    const resources = createCoreResources(runtime);
+    const doc = resources.find((r) => r.uri === "staysgreen://docs/monitor-types")!;
+    const text = (await doc.read(makeCtx())).text;
+    for (const type of ["grpc", "websocket", "whois", "smtp"]) {
+      expect(text).toContain(`- ${type}:`);
+    }
+    const prompts = createCorePrompts();
+    const createPrompt = prompts.find((p) => p.name === "create_monitor")!;
+    expect(createPrompt.argsSchema).toBeDefined();
+    for (const type of ["grpc", "websocket", "whois", "smtp"]) {
+      expect(createPrompt.argsSchema!.safeParse({ type }).success).toBe(true);
+    }
+  });
+});
