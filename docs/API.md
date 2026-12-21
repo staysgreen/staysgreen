@@ -198,7 +198,22 @@ curl -sS -X POST http://localhost:3000/v1/maintenance-windows \
     "endsAt": "2026-12-22T03:00:00Z",
     "recurrence": "none"
   }'
+
+# Notification delivery history (filterable by channel/monitor/incident/status/event)
+curl -sS "http://localhost:3000/v1/notification-deliveries?status=failed&limit=20" \
+  -H "Authorization: Bearer $SG_TOKEN" -H "x-workspace-id: $SG_WS"
+
+# Re-send a recorded delivery through its original channel (write role; 30s cooldown)
+curl -sS -X POST "http://localhost:3000/v1/notification-deliveries/<delivery-id>/retry" \
+  -H "Authorization: Bearer $SG_TOKEN" -H "x-workspace-id: $SG_WS"
 ```
+
+Notification delivery history is recorded for every channel send (incident
+open/resolve, legacy flat-field sends, channel test-sends and manual retries).
+Error excerpts and payload snapshots are sanitized/redacted; a retry returns
+`409 channel_deleted` if the original channel no longer exists, `422
+invalid_payload` for an invalid snapshot and `429 retry_rate_limited` during
+the per-delivery cooldown.
 
 ## Scopes and effective permissions
 

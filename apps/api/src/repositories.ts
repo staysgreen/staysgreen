@@ -18,6 +18,7 @@ import {
   monitorNotificationChannels,
   monitors,
   notificationChannels,
+  notificationDeliveries,
   statusPageDomains,
   statusPageGroups,
   statusPageMonitors,
@@ -50,6 +51,7 @@ import {
   type Monitor,
   type Incident,
   type NotificationChannel,
+  type NotificationDelivery,
   type StatusPage,
   type StatusPageDomain,
   type StatusPageSubscriber,
@@ -103,6 +105,7 @@ import {
   type WorkerHeartbeatRecord,
 } from "@staysgreen/db";
 import type { createMonitorSchema, updateMonitorSchema } from "./validation";
+import type { NotificationDeliveryRecordInput } from "@staysgreen/notifications";
 
 export type Repos = ReturnType<typeof createRepositories>;
 
@@ -900,6 +903,104 @@ export function createRepositories(db: Database["db"]) {
         map.set(row.monitorId, ids);
       }
       return map;
+    },
+
+    // ---- notification deliveries (visibility + manual retry) ----
+
+    async insertNotificationDelivery(
+      values: NotificationDeliveryRecordInput,
+    ): Promise<NotificationDelivery> {
+      const rows = await db
+        .insert(notificationDeliveries)
+        .values({
+          workspaceId: values.workspaceId,
+          channelId: values.channelId,
+          channelName: values.channelName,
+          channelType: values.channelType,
+          monitorId: values.monitorId,
+          incidentId: values.incidentId,
+          eventType: values.eventType,
+          status: values.status,
+          httpStatus: values.httpStatus,
+          errorMessage: values.errorMessage,
+          attemptCount: values.attemptCount,
+          durationMs: values.durationMs,
+          payload: values.payload,
+          retriedFromId: values.retriedFromId ?? null,
+        })
+        .returning();
+      return rows[0]!;
+    },
+
+    async getNotificationDelivery(
+      id: string,
+      workspaceId: string,
+    ): Promise<NotificationDelivery | null> {
+      const rows = await db
+        .select()
+        .from(notificationDeliveries)
+        .where(
+          and(
+            eq(notificationDeliveries.id, id),
+            eq(notificationDeliveries.workspaceId, workspaceId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /**
+     * Newest-first delivery history with optional channel/monitor/incident/
+     * status/event filters. Offset pagination mirrors the dashboard lists.
+     */
+    async listNotificationDeliveries(
+      workspaceId: string,
+      options: {
+        limit?: number;
+        offset?: number;
+        channelId?: string;
+        monitorId?: string;
+        incidentId?: string;
+        status?: "success" | "failed";
+        eventType?: "incident_opened" | "incident_resolved" | "test";
+      } = {},
+    ): Promise<{ deliveries: NotificationDelivery[]; hasMore: boolean }> {
+      const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
+      const offset = Math.max(options.offset ?? 0, 0);
+      const conditions = [eq(notificationDeliveries.workspaceId, workspaceId)];
+      if (options.channelId) conditions.push(eq(notificationDeliveries.channelId, options.channelId));
+      if (options.monitorId) conditions.push(eq(notificationDeliveries.monitorId, options.monitorId));
+      if (options.incidentId) conditions.push(eq(notificationDeliveries.incidentId, options.incidentId));
+      if (options.status) conditions.push(eq(notificationDeliveries.status, options.status));
+      if (options.eventType) conditions.push(eq(notificationDeliveries.eventType, options.eventType));
+      const rows = await db
+        .select()
+        .from(notificationDeliveries)
+        .where(and(...conditions))
+        .orderBy(desc(notificationDeliveries.createdAt), desc(notificationDeliveries.id))
+        .limit(limit + 1)
+        .offset(offset);
+      return { deliveries: rows.slice(0, limit), hasMore: rows.length > limit };
+    },
+
+    /** True when a retry of `sourceId` happened at/after `since` (dedupe cooldown). */
+    async hasRecentDeliveryRetry(
+      workspaceId: string,
+      sourceId: string,
+      since: Date,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: notificationDeliveries.id })
+        .from(notificationDeliveries)
+        .where(
+          and(
+            eq(notificationDeliveries.workspaceId, workspaceId),
+            eq(notificationDeliveries.retriedFromId, sourceId),
+            gte(notificationDeliveries.createdAt, since),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
     },
 
     /**

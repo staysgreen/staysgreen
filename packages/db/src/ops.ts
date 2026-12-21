@@ -7,13 +7,20 @@ import {
   monitorNotificationChannels,
   monitors,
   notificationChannels,
+  notificationDeliveries,
   rollupState,
   statusPageMonitors,
   statusPages,
   users,
 } from "./schema";
 import { isMonitorInMaintenance } from "./maintenance";
-import type { IncidentUpdate, Monitor, NewCheck } from "./schema";
+import type {
+  IncidentUpdate,
+  Monitor,
+  NewCheck,
+  NotificationChannel,
+  NotificationDelivery,
+} from "./schema";
 
 export interface CheckOutcome {
   ok: boolean;
@@ -435,8 +442,12 @@ export async function openIncident(
   monitorId: string,
   message: string | null,
   kind: (typeof incidents.$inferSelect)["kind"] = "availability",
-): Promise<void> {
-  await db.insert(incidents).values({ monitorId, kind, message });
+): Promise<string | null> {
+  const rows = await db
+    .insert(incidents)
+    .values({ monitorId, kind, message })
+    .returning({ id: incidents.id });
+  return rows[0]?.id ?? null;
 }
 
 /**
@@ -477,7 +488,7 @@ export async function resolveOpenIncidents(
   db: Db,
   monitorId: string,
   options: ResolveOpenIncidentsOptions = {},
-): Promise<void> {
+): Promise<string[]> {
   const conditions = [eq(incidents.monitorId, monitorId), isNull(incidents.resolvedAt)];
   if (options.kind) conditions.push(eq(incidents.kind, options.kind));
   const open = await db
@@ -506,6 +517,7 @@ export async function resolveOpenIncidents(
     .update(incidents)
     .set({ resolvedAt: new Date() })
     .where(and(...conditions));
+  return open.map((incident) => incident.id);
 }
 
 // ---- incident timeline updates ----
@@ -973,6 +985,23 @@ export async function pruneOldMcpToolCalls(db: Db, days: number, now: Date = new
   return (result as { rowCount?: number }).rowCount ?? 0;
 }
 
+/**
+ * Deletes notification-delivery history older than the retention window.
+ * Uses the same cutoff helper as audit/MCP logs; the worker prunes daily
+ * when NOTIFICATION_DELIVERY_RETENTION_DAYS > 0 (default 30 days).
+ */
+export async function pruneOldNotificationDeliveries(
+  db: Db,
+  days: number,
+  now: Date = new Date(),
+): Promise<number> {
+  const cutoff = auditRetentionCutoff(days, now).toISOString();
+  const result = await db.execute(
+    sql`DELETE FROM notification_deliveries WHERE created_at < ${cutoff}::timestamptz`,
+  );
+  return (result as { rowCount?: number }).rowCount ?? 0;
+}
+
 export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise<PublicMonitorStatus> {
   const monitor = (await db.select().from(monitors).where(eq(monitors.id, monitorId)).limit(1))[0];
   if (!monitor) {
@@ -1037,6 +1066,7 @@ export async function getPublicMonitorStatus(db: Db, monitorId: string): Promise
 /** The per-type config of a notification channel (see schema/notification-channels.ts). */
 export interface ChannelConfig {
   id: string;
+  workspaceId: string;
   name: string;
   type: "slack" | "telegram" | "email" | "webhook" | "discord" | "ntfy" | "gotify" | "teams" | "pagerduty";
   slackWebhookUrl: string | null;
@@ -1074,6 +1104,7 @@ export async function listMonitorNotificationChannels(db: Db, monitorId: string)
   return db
     .select({
       id: notificationChannels.id,
+      workspaceId: notificationChannels.workspaceId,
       name: notificationChannels.name,
       type: notificationChannels.type,
       slackWebhookUrl: notificationChannels.slackWebhookUrl,
@@ -1203,6 +1234,56 @@ export async function backfillLegacyNotificationChannels(db: Db): Promise<number
     }
   }
   return created;
+}
+
+// ---- notification deliveries (visibility + manual retry) ----
+
+export interface NotificationDeliveryInsert {
+  workspaceId: string;
+  channelId: string | null;
+  channelName: string;
+  channelType: NotificationChannel["type"];
+  monitorId: string | null;
+  incidentId: string | null;
+  eventType: NotificationDelivery["eventType"];
+  status: NotificationDelivery["status"];
+  httpStatus: number | null;
+  errorMessage: string | null;
+  attemptCount: number;
+  durationMs: number;
+  payload: Record<string, unknown>;
+  retriedFromId?: string | null;
+}
+
+/**
+ * Persists one delivery row (worker recording sink). Returns the created id
+ * when available; callers wrap this in createDeliveryRecorder so DB failures
+ * never break notifications.
+ */
+export async function insertNotificationDelivery(
+  db: Db,
+  input: NotificationDeliveryInsert,
+): Promise<string | null> {
+  const rows = await db
+    .insert(notificationDeliveries)
+    .values({
+      workspaceId: input.workspaceId,
+      channelId: input.channelId,
+      channelName: input.channelName,
+      channelType: input.channelType,
+      monitorId: input.monitorId,
+      incidentId: input.incidentId,
+      eventType: input.eventType,
+      status: input.status,
+      httpStatus: input.httpStatus,
+      errorMessage: input.errorMessage,
+      attemptCount: input.attemptCount,
+      durationMs: input.durationMs,
+      payload: input.payload,
+      retriedFromId: input.retriedFromId ?? null,
+    })
+    .returning({ id: notificationDeliveries.id });
+  return rows[0]?.id ?? null;
 }
 
 // ---- user events (in-app notification bell) ----

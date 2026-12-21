@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { Activity, BellRing, Bot, History, KeyRound, Settings2, Users } from "lucide-react";
+import { Activity, BellRing, Bot, History, KeyRound, Send, Settings2, Users } from "lucide-react";
 import { cn } from "@staysgreen/ui";
 
 const NAV_ITEMS = [
@@ -12,6 +12,7 @@ const NAV_ITEMS = [
   { href: "/settings/members", label: "Members & access", icon: Users },
   { href: "/settings/channels", label: "Notification channels", icon: BellRing },
   { href: "/settings/api-tokens", label: "API tokens", icon: KeyRound },
+  { href: "/settings/deliveries", label: "Deliveries", icon: Send },
   { href: "/settings/activity", label: "Activity", icon: History },
   { href: "/settings/mcp", label: "MCP & AI access", icon: Bot },
 ] as const;

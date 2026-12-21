@@ -127,7 +127,9 @@ self-host-friendly deployment.
 - **Retention:** check results are pruned per workspace using its
   `retention_days` override, falling back to `CHECKS_RETENTION_DAYS` (default
   14); audit events by `AUDIT_LOG_RETENTION_DAYS` (default 90; `0` disables
-  pruning). Hourly rollups are kept separately.
+  pruning); notification delivery rows by
+  `NOTIFICATION_DELIVERY_RETENTION_DAYS` (default 30; `0` disables pruning).
+  Hourly rollups are kept separately.
 - **Worker liveness & self-monitoring:** the worker upserts one row per worker
   in `worker_heartbeats` (`worker_id` primary key from `WORKER_ID` or
   `<hostname>-<pid>`, `started_at`, `last_seen_at`, optional `version`/`region`)
@@ -208,6 +210,29 @@ self-host-friendly deployment.
   `telegram_chat_id`) keep working during the transition. On
   startup, a workspace that agrees on one value per type gets an idempotent
   "Legacy *" channel; nothing is silently dropped.
+- **Delivery history & manual retry:** every worker channel send (incident
+  opened/resolved, including legacy flat-field sends) and API channel
+  test-send is recorded in workspace-scoped `notification_deliveries`
+  (channel id/name/type snapshot, monitor id, nullable incident id, event
+  type, status, HTTP status, sanitized bounded error excerpt, attempts,
+  duration, created_at, and a secret-free retryable payload snapshot built by
+  `@staysgreen/notifications`). Recording goes through a thin
+  `DeliveryRecorder` abstraction with a bounded timeout and swallowed errors,
+  so DB failures never break real notifications/selections. Delivery rows use
+  snapshot ids (no FK to channels/monitors/incidents) so history survives
+  deletion, with indexes on `(workspace_id, created_at)`, monitor/incident and
+  channel lookups. `GET /v1/notification-deliveries` lists/filter by channel,
+  monitor, incident, status, event with limit/offset pagination (all roles,
+  including viewers); `POST /v1/notification-deliveries/:id/retry` requires a
+  write-capable role, re-sends via the original channel using the stored
+  payload, records a new row (`retried_from_id`) and audits the action; it
+  returns `409 channel_deleted` when the channel is gone, `422
+  invalid_payload` for corrupted snapshots, and `429 retry_rate_limited` with
+  `Retry-After` for a 30s per-delivery cooldown. The dashboard surfaces
+  history on Settings → Deliveries (filters/pagination), Notification channels
+  (recent deliveries + per-channel history links) and monitor detail pages,
+  with optimistic retry toasts. Pruning follows
+  `NOTIFICATION_DELIVERY_RETENTION_DAYS` (default 30; `0` disables).
 - **Weekly digest:** sent at `DIGEST_HOUR_UTC` on the workspace's digest day.
 - **Status-page subscribers:** double opt-in. Confirm/unsubscribe tokens are
   single-purpose; incident open/resolve e-mails go to confirmed subscribers

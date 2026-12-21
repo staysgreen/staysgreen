@@ -129,6 +129,15 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
       .fn()
       .mockResolvedValue(new Map([[MONITOR_ID, [CHANNEL_ID]]])),
     insertAuditLog: vi.fn().mockResolvedValue(undefined),
+    insertNotificationDelivery: vi.fn().mockImplementation(async (values: Record<string, unknown>) => ({
+      id: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      retriedFromId: null,
+      createdAt: new Date(),
+      ...values,
+    })),
+    getNotificationDelivery: vi.fn().mockResolvedValue(null),
+    listNotificationDeliveries: vi.fn().mockResolvedValue({ deliveries: [], hasMore: false }),
+    hasRecentDeliveryRetry: vi.fn().mockResolvedValue(false),
     ...overrides,
   } as unknown as Repos;
 }

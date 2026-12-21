@@ -13,7 +13,10 @@ import { getPublicMonitorStatus } from "@staysgreen/db";
 import type { Mailer } from "@staysgreen/mailer";
 import {
   SIGNATURE_HEADER,
+  buildTestDeliveryPayload,
+  createDeliveryRecorder,
   deliverWithRetry,
+  sanitizeDeliveryRecord,
   sendGotifyTest,
   sendNtfyTest,
   sendPagerDutyTest,
@@ -21,7 +24,9 @@ import {
   testDiscordPayload,
   testWebhookPayload,
   webhookSignatureHeader,
+  type NotificationDeliveryPayload,
 } from "@staysgreen/notifications";
+import { createChannelSender, type ChannelSendResult } from "./channel-sender";
 import {
   INTERNAL_SECRETS_HEADER,
   isRedactedChannelValue,
@@ -115,6 +120,8 @@ import {
   updateMonitorSchema,
   updateIncidentSchema,
   createIncidentUpdateSchema,
+  listNotificationDeliveriesQuerySchema,
+  notificationDeliveryPayloadSchema,
   updateNotificationChannelSchema,
   updateStatusPageGroupSchema,
   updateStatusPageSchema,
@@ -184,6 +191,17 @@ export interface AppDeps {
    * (Slack/Telegram webhook POSTs) and the workspace-invite mailer (e-mail).
    */
   channelTestSender?: (channel: NotificationChannel) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Sends a test/incident payload through a channel (POST .../test and manual
+   * delivery retry). Injectable in tests; defaults to the shared senders in
+   * @staysgreen/notifications + the optional SMTP mailer.
+   */
+  channelSender?: (
+    channel: NotificationChannel,
+    payload: NotificationDeliveryPayload,
+  ) => Promise<ChannelSendResult>;
+  /** Minimum milliseconds between manual retries of the same delivery (default 30s). */
+  retryCooldownMs?: number;
   /** OAuth login config; github = null keeps the feature off (self-host default). */
   oauth?: OAuthConfig;
   /** Absolute base URL of the statuspage app (STATUSPAGE_PUBLIC_URL); null = relative self-links. */
@@ -437,8 +455,28 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       maxIpFailures: rateLimitConfig.loginIpMaxFailures,
       windowSeconds: rateLimitConfig.loginWindowSeconds,
     });
-  const testSender =
-    deps.channelTestSender ?? createChannelTestSender(mailer, deps.telegramBotToken ?? null);
+  const channelSender =
+    deps.channelSender ?? createChannelSender(mailer, deps.telegramBotToken ?? null);
+  const retryCooldownMs = Math.max(deps.retryCooldownMs ?? 30_000, 0);
+  // Delivery recording is best-effort: sanitized before the sink, errors and
+  // timeouts are warn-logged and never fail the request that triggered a send.
+  const deliveryRecorder = createDeliveryRecorder(
+    async (entry) => {
+      await repos.insertNotificationDelivery(entry);
+    },
+    {
+      onError: (err, entry) =>
+        routeLogger.warn(
+          {
+            err: err instanceof Error ? err.message : String(err),
+            workspaceId: entry.workspaceId,
+            channelId: entry.channelId,
+            eventType: entry.eventType,
+          },
+          "notification delivery recording failed",
+        ),
+    },
+  );
   const publicStatus =
     deps.publicStatus ?? ((monitorId: string) => getPublicMonitorStatus(deps.db.db, monitorId));
 
@@ -1757,7 +1795,27 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!id) return c.json({ error: "invalid_id" }, 400);
     const channel = await repos.getNotificationChannel(id, c.get("workspaceId"));
     if (!channel) return c.json({ error: "not_found" }, 404);
-    const result = await testSender(channel);
+    const testPayload = buildTestDeliveryPayload(channel.name);
+    const startedAt = Date.now();
+    const result = (deps.channelTestSender
+      ? await deps.channelTestSender(channel)
+      : await channelSender(channel, testPayload)) as ChannelSendResult;
+    const durationMs = result.durationMs ?? Math.max(0, Date.now() - startedAt);
+    await deliveryRecorder.record({
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      channelName: channel.name,
+      channelType: channel.type,
+      monitorId: null,
+      incidentId: null,
+      eventType: "test",
+      status: result.ok ? "success" : "failed",
+      httpStatus: result.httpStatus ?? null,
+      errorMessage: result.ok ? null : (result.errorMessage ?? result.error ?? "delivery_failed"),
+      attemptCount: result.attempts ?? (result.ok ? 1 : 0),
+      durationMs,
+      payload: testPayload,
+    });
     await audit(
       c,
       repos,
@@ -1775,6 +1833,137 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   });
 
   app.route("/v1/notification-channels/:id", channelRoutes);
+
+  // ---- notification deliveries (readable by all roles; retry is write-only) ----
+
+  app.get("/v1/notification-deliveries", async (c) => {
+    const query = listNotificationDeliveriesQuerySchema.safeParse({
+      channelId: c.req.query("channelId") || undefined,
+      monitorId: c.req.query("monitorId") || undefined,
+      incidentId: c.req.query("incidentId") || undefined,
+      status: c.req.query("status") || undefined,
+      event: c.req.query("event") || undefined,
+      limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
+    });
+    if (!query.success) {
+      return c.json({ error: "invalid_query", details: query.error.flatten() }, 400);
+    }
+    const { deliveries, hasMore } = await repos.listNotificationDeliveries(
+      c.get("workspaceId"),
+      {
+        channelId: query.data.channelId,
+        monitorId: query.data.monitorId,
+        incidentId: query.data.incidentId,
+        status: query.data.status,
+        eventType: query.data.event,
+        limit: query.data.limit,
+        offset: query.data.offset,
+      },
+    );
+    return c.json({
+      deliveries,
+      hasMore,
+      limit: query.data.limit,
+      offset: query.data.offset,
+    });
+  });
+
+  app.post("/v1/notification-deliveries/:id/retry", async (c) => {
+    if (!canWrite(c.get("role"))) return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const workspaceId = c.get("workspaceId");
+    const delivery = await repos.getNotificationDelivery(id, workspaceId);
+    if (!delivery) return c.json({ error: "not_found" }, 404);
+
+    if (retryCooldownMs > 0) {
+      const since = new Date(Date.now() - retryCooldownMs);
+      if (await repos.hasRecentDeliveryRetry(workspaceId, id, since)) {
+        const retryAfterSeconds = Math.ceil(retryCooldownMs / 1000);
+        c.header("Retry-After", String(retryAfterSeconds));
+        return c.json({ error: "retry_rate_limited", retryAfterSeconds }, 429);
+      }
+    }
+
+    if (!delivery.channelId) {
+      return c.json(
+        { error: "channel_deleted", message: "The original notification channel no longer exists." },
+        409,
+      );
+    }
+    const channel = await repos.getNotificationChannel(delivery.channelId, workspaceId);
+    if (!channel) {
+      return c.json(
+        { error: "channel_deleted", message: "The original notification channel no longer exists." },
+        409,
+      );
+    }
+
+    const parsedPayload = notificationDeliveryPayloadSchema.safeParse(delivery.payload);
+    if (!parsedPayload.success) {
+      return c.json(
+        { error: "invalid_payload", details: parsedPayload.error.flatten() },
+        422,
+      );
+    }
+    const payload = parsedPayload.data as unknown as NotificationDeliveryPayload;
+
+    const startedAt = Date.now();
+    const result = await channelSender(channel, payload);
+    const durationMs = result.durationMs ?? Math.max(0, Date.now() - startedAt);
+    const record = sanitizeDeliveryRecord({
+      workspaceId,
+      channelId: channel.id,
+      channelName: channel.name,
+      channelType: channel.type,
+      monitorId: delivery.monitorId,
+      incidentId: delivery.incidentId,
+      eventType: delivery.eventType,
+      status: result.ok ? "success" : "failed",
+      httpStatus: result.httpStatus ?? null,
+      errorMessage: result.ok ? null : (result.errorMessage ?? result.error ?? "delivery_failed"),
+      attemptCount: result.attempts ?? (result.ok ? 1 : 0),
+      durationMs,
+      payload,
+      retriedFromId: delivery.id,
+    });
+
+    let created = null;
+    try {
+      created = await repos.insertNotificationDelivery(record);
+    } catch (err) {
+      // The retry was already sent; recording failure must not hide that.
+      routeLogger.warn(
+        {
+          err: err instanceof Error ? err.message : String(err),
+          workspaceId,
+          deliveryId: delivery.id,
+        },
+        "notification delivery retry recording failed",
+      );
+    }
+
+    await audit(
+      c,
+      repos,
+      "notification_delivery.retried",
+      { type: "notification_delivery", id: delivery.id },
+      {
+        channelId: channel.id,
+        channelName: channel.name,
+        event: delivery.eventType,
+        status: record.status,
+        newDeliveryId: created?.id ?? null,
+      },
+    );
+
+    return c.json({
+      ok: result.ok,
+      delivery: created,
+      ...(result.ok ? {} : { error: result.error ?? "delivery_failed" }),
+    });
+  });
 
   // ---- status pages ----
   const incidentRoutes = new Hono<AppEnv>();

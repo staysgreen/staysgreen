@@ -1,6 +1,13 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
-import { apiFetch, type NotificationChannel } from "@/lib/api";
+import {
+  apiFetch,
+  type NotificationChannel,
+  type NotificationDeliveriesPage,
+} from "@/lib/api";
+import { getActiveWorkspace } from "@/lib/active-workspace";
 import { getSessionToken } from "@/lib/session";
+import NotificationDeliveries from "@/components/notification-deliveries";
 import NewChannelButton from "./new-channel-button";
 import { ChannelActions } from "./channel-dialog";
 import { isRedactedSecret } from "./channel-utils";
@@ -8,6 +15,8 @@ import {
   Badge,
   Card,
   CardContent,
+  CardHeader,
+  CardTitle,
   Table,
   TableBody,
   TableCell,
@@ -78,9 +87,17 @@ export default async function NotificationChannelsPage() {
   const token = await getSessionToken();
   if (!token) redirect("/login");
 
-  const res = await apiFetch("/v1/notification-channels");
-  if (res.status === 401) redirect("/login");
-  const channels = (res.ok ? ((await res.json()) as NotificationChannel[]) : []);
+  const [{ workspace }, res, deliveriesRes] = await Promise.all([
+    getActiveWorkspace(),
+    apiFetch("/v1/notification-channels"),
+    apiFetch("/v1/notification-deliveries?limit=8"),
+  ]);
+  if (res.status === 401 || deliveriesRes.status === 401) redirect("/login");
+  const channels = res.ok ? ((await res.json()) as NotificationChannel[]) : [];
+  const deliveriesPage = deliveriesRes.ok
+    ? ((await deliveriesRes.json()) as NotificationDeliveriesPage)
+    : null;
+  const canRetry = workspace ? workspace.role !== "viewer" : false;
 
   return (
     <div>
@@ -129,7 +146,13 @@ export default async function NotificationChannelsPage() {
                 <p className="mt-0.5 text-[11.5px] text-muted-foreground">
                   {NOTIFY_ON_LABELS[channel.notifyOn] ?? NOTIFY_ON_LABELS.all} ·{" "}
                   {channel.monitorCount ?? 0} monitor
-                  {(channel.monitorCount ?? 0) === 1 ? "" : "s"}
+                  {(channel.monitorCount ?? 0) === 1 ? "" : "s"} ·{" "}
+                  <Link
+                    href={`/settings/deliveries?channelId=${channel.id}`}
+                    className="underline-offset-4 hover:text-foreground hover:underline"
+                  >
+                    History
+                  </Link>
                 </p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <ChannelActions channel={channel} />
@@ -165,7 +188,13 @@ export default async function NotificationChannelsPage() {
                       {channel.name}
                     </span>
                     <span className="mt-1 block text-[11px] text-muted-foreground">
-                      {NOTIFY_ON_LABELS[channel.notifyOn] ?? NOTIFY_ON_LABELS.all}
+                      {NOTIFY_ON_LABELS[channel.notifyOn] ?? NOTIFY_ON_LABELS.all} ·{" "}
+                      <Link
+                        href={`/settings/deliveries?channelId=${channel.id}`}
+                        className="underline-offset-4 hover:text-foreground hover:underline"
+                      >
+                        Delivery history
+                      </Link>
                     </span>
                   </TableCell>
                   <TableCell
@@ -187,6 +216,32 @@ export default async function NotificationChannelsPage() {
           </Card>
         </>
       )}
+
+      <Card className="mt-6 py-0">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-3">
+          <div>
+            <CardTitle className="text-[13px] font-medium">Recent deliveries</CardTitle>
+            <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+              Latest notification attempts across all channels.
+            </p>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          <NotificationDeliveries
+            initialDeliveries={deliveriesPage?.deliveries ?? []}
+            initialHasMore={deliveriesPage?.hasMore ?? false}
+            initialError={
+              deliveriesRes.ok
+                ? null
+                : `The API returned ${deliveriesRes.status} while loading deliveries.`
+            }
+            canRetry={canRetry}
+            compact
+            limit={8}
+            viewAllHref="/settings/deliveries"
+          />
+        </CardContent>
+      </Card>
     </div>
   );
 }

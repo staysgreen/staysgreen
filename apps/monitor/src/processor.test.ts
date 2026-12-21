@@ -64,7 +64,13 @@ function makeDb() {
     return { where: vi.fn().mockResolvedValue(undefined) };
   });
   const update = vi.fn(() => ({ set }));
-  const values = vi.fn().mockResolvedValue(undefined);
+  const values = vi.fn(() => {
+    const result = Promise.resolve(undefined) as Promise<undefined> & {
+      returning: ReturnType<typeof vi.fn>;
+    };
+    result.returning = vi.fn().mockResolvedValue([{ id: "55555555-5555-5555-5555-555555555555" }]);
+    return result;
+  });
   const insert = vi.fn(() => ({ values }));
   // select() chains used by resolveOpenIncidents: open incidents lookup and
   // latest-timeline-update lookup; fakes resolve empty (no updates → no noise).
@@ -503,6 +509,7 @@ describe("processCheck — status page subscriber notifier", () => {
 function makeChannel(overrides: Partial<import("@staysgreen/db").ChannelConfig> = {}) {
   return {
     id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    workspaceId: "44444444-4444-4444-4444-444444444444",
     name: "Ops Slack",
     type: "slack" as const,
     slackWebhookUrl: "https://hooks.slack.com/services/T/B/X",

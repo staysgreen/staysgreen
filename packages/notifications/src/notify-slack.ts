@@ -64,6 +64,13 @@ export function incidentSlackPayload(
   };
 }
 
+/** Pure: minimal test-send payload for a Slack channel. */
+export function testSlackPayload(channelName: string): Record<string, unknown> {
+  return {
+    text: `✅ Test notification from monitoring — channel "${channelName}" is working.`,
+  };
+}
+
 /** Sends one Slack incident notification (one delayed retry on failure). */
 export async function notifySlack(
   webhookUrl: string,

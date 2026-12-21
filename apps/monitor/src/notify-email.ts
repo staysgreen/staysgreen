@@ -1,8 +1,19 @@
 /**
  * SMTP e-mail notifications. Self-host friendly: when SMTP_HOST is not set,
  * e-mail is disabled and nothing is sent.
+ *
+ * Pure message builders live in @staysgreen/notifications so the API's
+ * test-send and manual delivery retry produce identical messages; the
+ * incident builder is re-exported here for existing imports/tests.
  */
 import { createTransport as createNodemailerTransport, type Transporter } from "nodemailer";
+import {
+  incidentEmailMessage,
+  sanitizeDeliveryError,
+  type DeliveryAttemptReport,
+} from "@staysgreen/notifications";
+
+export { incidentEmailMessage };
 
 export interface EmailConfig {
   host: string;
@@ -36,51 +47,8 @@ export function createTransport(config: EmailConfig): Transporter {
   });
 }
 
-/** Pure: builds the incident notification message (unit-tested). */
-export function incidentEmailMessage(
-  monitor: { name: string; target: string; type: string },
-  event: "opened" | "resolved",
-  outcomeError: string | null,
-  kind: "availability" | "performance" = "availability",
-): { subject: string; text: string } {
-  if (kind === "performance") {
-    if (event === "opened") {
-      return {
-        subject: `[DEGRADED] ${monitor.name} is degraded`,
-        text:
-          `Your monitor "${monitor.name}" is DEGRADED — responses are slower than the configured threshold.\n\n` +
-          `Target: ${monitor.target} (${monitor.type})\n` +
-          `Issue: ${outcomeError ?? "slow response"}\n\n` +
-          `— monitoring`,
-      };
-    }
-    return {
-      subject: `[RECOVERED] ${monitor.name} is back to normal`,
-      text:
-        `Your monitor "${monitor.name}" is back to normal.\n\n` +
-        `Target: ${monitor.target} (${monitor.type})\n` +
-        `Response times are within the configured threshold — the performance incident has been resolved.\n\n` +
-        `— monitoring`,
-    };
-  }
-  if (event === "opened") {
-    return {
-      subject: `[DOWN] ${monitor.name} is down`,
-      text:
-        `Your monitor "${monitor.name}" is DOWN.\n\n` +
-        `Target: ${monitor.target} (${monitor.type})\n` +
-        `Error: ${outcomeError ?? "unknown"}\n\n` +
-        `— monitoring`,
-    };
-  }
-  return {
-    subject: `[UP] ${monitor.name} is back up`,
-    text:
-      `Your monitor "${monitor.name}" is back UP.\n\n` +
-      `Target: ${monitor.target} (${monitor.type})\n` +
-      `Downtime is over — the incident has been resolved.\n\n` +
-      `— monitoring`,
-  };
+export interface EmailSendOptions {
+  onResult?: (report: DeliveryAttemptReport) => void;
 }
 
 export type EmailSender = (
@@ -89,16 +57,45 @@ export type EmailSender = (
   event: "opened" | "resolved",
   outcomeError: string | null,
   kind?: "availability" | "performance",
+  options?: EmailSendOptions,
 ) => Promise<boolean>;
+
+function reportEmailResult(
+  options: EmailSendOptions | undefined,
+  report: DeliveryAttemptReport,
+): void {
+  try {
+    options?.onResult?.(report);
+  } catch {
+    // observer failures must never turn a sent e-mail into a failure
+  }
+}
 
 export function createEmailSender(config: EmailConfig): EmailSender {
   const transport = createTransport(config);
-  return async (to, monitor, event, outcomeError, kind) => {
+  return async (to, monitor, event, outcomeError, kind, options) => {
+    const startedAt = Date.now();
     const { subject, text } = incidentEmailMessage(monitor, event, outcomeError, kind);
     try {
       await transport.sendMail({ from: config.from, to, subject, text });
+      reportEmailResult(options, {
+        ok: true,
+        httpStatus: null,
+        error: null,
+        attempts: 1,
+        durationMs: Date.now() - startedAt,
+      });
       return true;
-    } catch {
+    } catch (err) {
+      reportEmailResult(options, {
+        ok: false,
+        httpStatus: null,
+        error:
+          sanitizeDeliveryError(err instanceof Error ? err.message : String(err)) ??
+          "delivery_failed",
+        attempts: 1,
+        durationMs: Date.now() - startedAt,
+      });
       return false;
     }
   };

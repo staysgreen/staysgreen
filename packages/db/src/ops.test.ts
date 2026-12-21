@@ -15,6 +15,7 @@ import {
   pruneOldAuditLogs,
   pruneOldChecks,
   pruneOldMcpToolCalls,
+  pruneOldNotificationDeliveries,
   resolveOpenIncidents,
 } from "./ops";
 import { incidents, incidentUpdates } from "./schema";
@@ -142,6 +143,22 @@ describe("pruneOldMcpToolCalls", () => {
   it("returns 0 when rowCount is missing", async () => {
     const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
     expect(await pruneOldMcpToolCalls(db, 90)).toBe(0);
+  });
+});
+
+describe("pruneOldNotificationDeliveries", () => {
+  it("deletes old delivery rows with the computed cutoff", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({ rowCount: 9 }) } as unknown as Database["db"];
+    const deleted = await pruneOldNotificationDeliveries(db, 30, new Date("2026-12-02T12:00:00.000Z"));
+    expect(deleted).toBe(9);
+    const call = JSON.stringify((db.execute as ReturnType<typeof vi.fn>).mock.calls[0]);
+    expect(call).toContain("notification_deliveries");
+    expect(call).toContain("2026-11-02T12:00:00.000Z");
+  });
+
+  it("returns 0 when rowCount is missing", async () => {
+    const db = { execute: vi.fn().mockResolvedValue({}) } as unknown as Database["db"];
+    expect(await pruneOldNotificationDeliveries(db, 30)).toBe(0);
   });
 });
 

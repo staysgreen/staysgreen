@@ -37,6 +37,15 @@ Operational helper scripts live in `scripts/`: `backup.sh`, `restore.sh` and
 production Compose file overrides the host to the `postgres` service, so you
 do not need to change it.
 
+### Retention
+
+The worker prunes stored history daily. Raw checks use each workspace's
+`retention_days` override falling back to `CHECKS_RETENTION_DAYS` (default 14);
+audit logs use `AUDIT_LOG_RETENTION_DAYS` (default 90); notification delivery
+history (including sanitized payload snapshots) uses
+`NOTIFICATION_DELIVERY_RETENTION_DAYS` (default 30). Setting a value to `0`
+disables that prune task.
+
 ## 2. Start the stack
 
 ```bash

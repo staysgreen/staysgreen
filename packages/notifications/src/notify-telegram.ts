@@ -53,6 +53,32 @@ export function incidentTelegramMessage(
   return lines.join("\n");
 }
 
+/** Pure: minimal test-send payload for a Telegram channel. */
+export function testTelegramPayload(chatId: string, channelName: string): Record<string, unknown> {
+  return {
+    chat_id: chatId,
+    text: `✅ Test notification from monitoring — channel "${channelName}" is working.`,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+}
+
+/** Pure: incident sendMessage payload for a Telegram chat. */
+export function incidentTelegramPayload(
+  chatId: string,
+  monitor: MonitorInfo,
+  event: IncidentEvent,
+  outcome: NotifyOutcome,
+  link?: string,
+): Record<string, unknown> {
+  return {
+    chat_id: chatId,
+    text: incidentTelegramMessage(monitor, event, outcome, link),
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+}
+
 /** Sends one Telegram incident notification (one delayed retry on failure). */
 export async function notifyTelegram(
   token: string,
@@ -64,12 +90,7 @@ export async function notifyTelegram(
   link?: string,
 ): Promise<boolean> {
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const payload = {
-    chat_id: chatId,
-    text: incidentTelegramMessage(monitor, event, outcome, link),
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-  };
+  const payload = incidentTelegramPayload(chatId, monitor, event, outcome, link);
   return deliverWithRetry(url, payload, options);
 }
 
@@ -80,9 +101,10 @@ export type TelegramSender = (
   event: IncidentEvent,
   outcome: NotifyOutcome,
   link?: string,
+  options?: DeliveryOptions,
 ) => Promise<boolean>;
 
 export function createTelegramSender(token: string): TelegramSender {
-  return (chatId, monitor, event, outcome, link) =>
-    notifyTelegram(token, chatId, monitor, event, outcome, {}, link);
+  return (chatId, monitor, event, outcome, link, options = {}) =>
+    notifyTelegram(token, chatId, monitor, event, outcome, options, link);
 }
