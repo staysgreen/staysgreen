@@ -200,8 +200,10 @@ subscriber e-mails. Restart the API and worker after changing SMTP settings.
   response, whether or not the address exists. Reset links point at
   `/reset-password?token=…`, are valid for 60 minutes, single-use and stored
   only as SHA-256 hashes. Confirming a new password revokes every existing
-  session for the account and records an `account.password_reset` audit event
-  in the user's workspaces.
+  session and pending 2FA challenge for the account and records an
+  `account.password_reset` audit event in the user's workspaces. Password
+  reset never bypasses 2FA or issues a session: signing in afterwards still
+  requires the 2FA challenge.
 - **E-mail verification:** new password registrations and untrusted OAuth
   signups start unverified and receive a 24-hour single-use link when SMTP is
   configured; signed-in users can resend it from `/verify-email`. Verification
@@ -235,7 +237,29 @@ primary *verified* address; if only the unverified profile e-mail fallback is
 available, the account stays unverified and receives a verification link when
 SMTP is configured.
 
-## 7. Telegram and R2 (optional)
+## 7. Two-factor authentication (optional, built in)
+
+TOTP two-factor authentication requires **no configuration or external
+service**. Users opt in under **Account → Security** in the dashboard: generate
+a setup key, scan the locally rendered QR code with any TOTP authenticator app
+(1Password, Bitwarden, Google Authenticator, Authy, …), confirm a 6-digit code,
+and save the 10 single-use recovery codes shown once. GitHub OAuth sign-ins for
+accounts with 2FA enabled also stop at the 2FA challenge.
+
+- Pending login challenges live for 5 minutes, are single-use and lock after 5
+  bad code attempts. For multi-instance deployments, also rate-limit
+  `/v1/auth/login` and `/v1/auth/2fa/verify` at the reverse proxy.
+- Recovery codes are stored as SHA-256 hashes and consumed on use. If a user
+  loses both their authenticator and recovery codes, a self-hoster with database
+  access can reset their 2FA columns out-of-band (`users.two_factor_secret`,
+  `users.two_factor_enabled_at`, `users.two_factor_pending_secret`,
+  `users.two_factor_pending_expires_at`, and the user's rows in
+  `user_recovery_codes` / `two_factor_challenges`).
+- Password reset changes the password and revokes sessions/pending challenges
+  but never disables 2FA or issues a session; the next login still requires the
+  2FA challenge.
+
+## 8. Telegram and R2 (optional)
 
 Telegram notifications:
 
@@ -256,7 +280,7 @@ R2_BUCKET=statuspage-assets
 
 Unset integrations are disabled cleanly; no startup failure.
 
-## 8. MCP server (optional)
+## 9. MCP server (optional)
 
 StaysGreen can expose an MCP (Model Context Protocol) server so AI agents can
 operate monitors, incidents, status pages, channels, maintenance windows and
@@ -315,7 +339,7 @@ Security notes:
   SSE-capable clients/proxies, disable response buffering for `/mcp`
   (`proxy_buffering off` in nginx); the server responds in JSON mode by default.
 
-## 9. Backups and restore
+## 10. Backups and restore
 
 Back up PostgreSQL regularly and test restores. Helper scripts under `scripts/`
 use the production Compose stack by default and also support a direct
@@ -471,7 +495,7 @@ systemctl list-timers staysgreen-backup.timer
 journalctl -u staysgreen-backup.service
 ```
 
-## 10. Upgrades and rollback
+## 11. Upgrades and rollback
 
 Pin `STAYSGREEN_VERSION` in `.env` for predictable upgrades (`latest` tracks
 the newest release; exact tags such as `0.2.0` are recommended for
@@ -572,7 +596,7 @@ previous version) if `up -d` fails.
 > `./scripts/restore.sh`. Node 26 (current LTS) or newer is required to run the
 > services outside Docker.
 
-## 11. Scaling and tuning
+## 12. Scaling and tuning
 
 - **Workers:** run multiple `monitor` replicas; the scheduler claims due
   monitors with `FOR UPDATE SKIP LOCKED`, so work is not duplicated.
@@ -596,7 +620,7 @@ previous version) if `up -d` fails.
   workspace override); hourly rollups are kept separately and audit/MCP logs
   default to 90 days.
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -688,14 +712,15 @@ will serve them:
    status-page app (for example your main `status.example.com`); custom
    domains are resolved through the API.
 
-## 13. Security checklist
+## 14. Security checklist
 
 - Strong `POSTGRES_PASSWORD` and `JWT_SECRET`
 - PostgreSQL and Redis not published to the internet
 - HTTPS everywhere; `COOKIE_SECURE=true`
 - Firewall: expose only 80/443 (and SSH) publicly
 - Keep images and dependencies updated
-- Back up and test restores
+- Back up and test restores (TOTP secrets live in the database; recovery codes are hashed)
+- Encourage 2FA and offline recovery-code storage; no password-reset flow bypasses 2FA
 - If MCP is enabled: keep `MCP_PUBLIC_URL` on HTTPS, review issued tokens and
   connected OAuth apps in Settings, and use least-privilege scopes
 - Review [SECURITY.md](../SECURITY.md)

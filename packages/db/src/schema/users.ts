@@ -13,6 +13,12 @@ export const users = pgTable("users", {
    * verified when the provider supplies a trusted e-mail.
    */
   emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+  // TOTP two-factor authentication (base32 secret; null until enabled).
+  twoFactorSecret: text("two_factor_secret"),
+  twoFactorEnabledAt: timestamp("two_factor_enabled_at", { withTimezone: true }),
+  // Pending enrollment secret, promoted to twoFactorSecret after code verification.
+  twoFactorPendingSecret: text("two_factor_pending_secret"),
+  twoFactorPendingExpiresAt: timestamp("two_factor_pending_expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),

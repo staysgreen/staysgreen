@@ -1,6 +1,7 @@
 export * from "./users";
 export * from "./account-tokens";
 export * from "./user-sessions";
+export * from "./two-factor";
 export * from "./audit-logs";
 export * from "./user-events";
 export * from "./monitors";

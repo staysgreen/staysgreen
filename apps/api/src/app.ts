@@ -5,6 +5,7 @@ import type {
   Monitor,
   NotificationChannel,
   PublicMonitorStatus,
+  User,
   Workspace,
 } from "@staysgreen/db";
 import { backfillLegacyNotificationChannels, isWindowActive } from "@staysgreen/db";
@@ -23,7 +24,19 @@ import {
   verifyPassword,
   verifySessionDetails,
 } from "./auth";
-import { audit } from "./audit";
+import { audit, auditAccountEvent } from "./audit";
+import {
+  RECOVERY_CODE_LENGTH,
+  TWO_FACTOR_CHALLENGE_TTL_SECONDS,
+  TWO_FACTOR_MAX_ATTEMPTS,
+  generateTwoFactorChallengeToken,
+  hasTwoFactorEnabled,
+  hashRecoveryCode,
+  hashTwoFactorChallengeToken,
+  isTotpCodeFormat,
+  normalizeRecoveryCode,
+  verifyTotp,
+} from "./two-factor";
 import { notify } from "./notify";
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -76,6 +89,7 @@ import {
   loginSchema,
   registerSchema,
   reorderStatusPageGroupsSchema,
+  twoFactorVerifySchema,
   updateMaintenanceWindowSchema,
   updateMonitorSchema,
   updateIncidentSchema,
@@ -324,6 +338,31 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     return signSession(userId, deps.jwtSecret, SESSION_TTL_SECONDS, session.id);
   };
 
+  /**
+   * Creates a short-lived, single-use pending challenge after the first factor
+   * (password or OAuth) passed. The returned plaintext token is only sent to
+   * the client; the database stores its SHA-256 hash.
+   */
+  const issueTwoFactorChallenge = async (
+    c: Context,
+    user: Pick<User, "id">,
+    source: "password" | "oauth",
+  ): Promise<{ token: string; expiresAt: Date }> => {
+    const token = generateTwoFactorChallengeToken();
+    const expiresAt = new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_SECONDS * 1000);
+    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    await repos.pruneExpiredTwoFactorChallenges(user.id, new Date());
+    await repos.createTwoFactorChallenge({
+      userId: user.id,
+      tokenHash: hashTwoFactorChallengeToken(token),
+      source,
+      expiresAt,
+      userAgent: c.req.header("user-agent")?.slice(0, 500) ?? null,
+      ip: (forwarded || c.req.header("x-real-ip") || null)?.slice(0, 100) ?? null,
+    });
+    return { token, expiresAt };
+  };
+
 
   // ---- public ----
 
@@ -381,6 +420,76 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     const user = await repos.getUserByEmail(body.data.email);
     if (!user || !user.passwordHash || !(await verifyPassword(body.data.password, user.passwordHash))) {
       return c.json({ error: "invalid_credentials" }, 401);
+    }
+    // Accounts with 2FA enabled do not receive a session until the second
+    // factor is verified; non-2FA login stays exactly as before.
+    if (hasTwoFactorEnabled(user)) {
+      const challenge = await issueTwoFactorChallenge(c, user, "password");
+      return c.json({
+        requiresTwoFactor: true,
+        challengeToken: challenge.token,
+        expiresInSeconds: TWO_FACTOR_CHALLENGE_TTL_SECONDS,
+      });
+    }
+    return c.json({ token: await issueSession(c, user.id) });
+  });
+
+  /**
+   * Completes a pending two-factor login challenge with a TOTP code or a
+   * single-use recovery code. The challenge expires after 5 minutes, can be
+   * used once, and locks after repeated failed attempts.
+   */
+  app.post("/v1/auth/2fa/verify", async (c) => {
+    const body = twoFactorVerifySchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
+    }
+    const challenge = await repos.getTwoFactorChallengeByTokenHash(
+      hashTwoFactorChallengeToken(body.data.challengeToken),
+    );
+    if (!challenge) return c.json({ error: "challenge_invalid" }, 401);
+    if (challenge.usedAt) return c.json({ error: "challenge_used" }, 401);
+    if (challenge.expiresAt.getTime() <= Date.now()) {
+      return c.json({ error: "challenge_expired" }, 401);
+    }
+    if (challenge.failedAttempts >= TWO_FACTOR_MAX_ATTEMPTS) {
+      return c.json({ error: "challenge_locked", attemptsRemaining: 0 }, 429);
+    }
+
+    const user = await repos.getUserById(challenge.userId);
+    if (!user || !hasTwoFactorEnabled(user) || !user.twoFactorSecret) {
+      return c.json({ error: "challenge_invalid" }, 401);
+    }
+
+    const code = body.data.code.trim();
+    const method: "totp" | "recovery" = isTotpCodeFormat(code) ? "totp" : "recovery";
+    let valid = false;
+    if (method === "totp") {
+      valid = verifyTotp(user.twoFactorSecret, code);
+    } else if (normalizeRecoveryCode(code).length === RECOVERY_CODE_LENGTH) {
+      valid = await repos.consumeRecoveryCode(user.id, hashRecoveryCode(code));
+    }
+
+    if (!valid) {
+      const attempts = await repos.incrementTwoFactorChallengeFailures(challenge.id);
+      // Never include the submitted code (or any secret) in audit metadata.
+      await auditAccountEvent(repos, user.id, "two_factor.challenge_failed", { method });
+      if (attempts >= TWO_FACTOR_MAX_ATTEMPTS) {
+        return c.json({ error: "challenge_locked", attemptsRemaining: 0 }, 429);
+      }
+      return c.json(
+        { error: "invalid_code", attemptsRemaining: Math.max(TWO_FACTOR_MAX_ATTEMPTS - attempts, 0) },
+        401,
+      );
+    }
+
+    const claimed = await repos.useTwoFactorChallenge(challenge.id);
+    if (!claimed) return c.json({ error: "challenge_used" }, 401);
+    if (method === "recovery") {
+      await auditAccountEvent(repos, user.id, "two_factor.recovery_code_used", {
+        method: "recovery",
+        context: "login",
+      });
     }
     return c.json({ token: await issueSession(c, user.id) });
   });
@@ -454,6 +563,16 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     } else if (account.emailVerified && !user.emailVerifiedAt) {
       // Signing in with a provider-verified address proves ownership.
       await repos.markEmailVerified(user.id);
+    }
+
+    // OAuth is only the first factor: accounts with 2FA must still complete a
+    // pending challenge instead of receiving a session token here.
+    if (hasTwoFactorEnabled(user)) {
+      const challenge = await issueTwoFactorChallenge(c, user, "oauth");
+      deleteCookie(c, OAUTH_STATE_COOKIE, { path: "/" });
+      return c.redirect(
+        `${oauth.dashboardUrl.replace(/\/+$/, "")}/api/auth/oauth/github/callback?challenge=${encodeURIComponent(challenge.token)}`,
+      );
     }
 
     const token = await issueSession(c, user.id);
@@ -559,6 +678,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       hasPassword: Boolean(user.passwordHash),
       emailVerified: Boolean(user.emailVerifiedAt),
       emailVerifiedAt: user.emailVerifiedAt ?? null,
+      twoFactorEnabled: hasTwoFactorEnabled(user),
       workspaceId: c.get("workspaceId"),
       role: c.get("role"),
     });

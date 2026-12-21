@@ -42,7 +42,7 @@ export default async function AccountLayout({ children }: { children: React.Reac
         </div>
       </header>
       <div className="grid gap-6 md:grid-cols-[200px_minmax(0,1fr)] md:gap-8">
-        <aside>
+        <aside className="min-w-0">
           <AccountNav />
         </aside>
         <div className="min-w-0">{children}</div>

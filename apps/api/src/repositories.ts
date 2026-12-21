@@ -35,7 +35,9 @@ import {
   emailVerificationTokens,
   passwordResetTokens,
   userEvents,
+  userRecoveryCodes,
   userSessions,
+  twoFactorChallenges,
   users,
   workspaceInvites,
   workspaceMembers,
@@ -50,6 +52,7 @@ import {
   type StatusPageGroup,
   type EmailVerificationToken,
   type PasswordResetToken,
+  type TwoFactorChallenge,
   type User,
   type UserEvent,
   type UserSession,
@@ -226,6 +229,152 @@ export function createRepositories(db: Database["db"]) {
 
     async deleteEmailVerificationTokensForUser(userId: string): Promise<void> {
       await db.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, userId));
+    },
+
+
+    // ---- two-factor authentication ----
+
+    /** Stores a fresh pending enrollment secret (not yet active). */
+    async setTwoFactorPending(id: string, secret: string, expiresAt: Date): Promise<boolean> {
+      const rows = await db
+        .update(users)
+        .set({
+          twoFactorPendingSecret: secret,
+          twoFactorPendingExpiresAt: expiresAt,
+        })
+        .where(eq(users.id, id))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** Promotes the verified pending secret to active 2FA. */
+    async activateTwoFactor(id: string, secret: string): Promise<boolean> {
+      const rows = await db
+        .update(users)
+        .set({
+          twoFactorSecret: secret,
+          twoFactorEnabledAt: new Date(),
+          twoFactorPendingSecret: null,
+          twoFactorPendingExpiresAt: null,
+        })
+        .where(eq(users.id, id))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** Disables 2FA and clears any pending enrollment. */
+    async clearTwoFactor(id: string): Promise<boolean> {
+      const rows = await db
+        .update(users)
+        .set({
+          twoFactorSecret: null,
+          twoFactorEnabledAt: null,
+          twoFactorPendingSecret: null,
+          twoFactorPendingExpiresAt: null,
+        })
+        .where(eq(users.id, id))
+        .returning();
+      return rows.length > 0;
+    },
+
+    /** Replaces all recovery codes for a user (stores hashes only). */
+    async replaceRecoveryCodes(userId: string, codeHashes: string[]): Promise<void> {
+      await db.transaction(async (tx) => {
+        await tx.delete(userRecoveryCodes).where(eq(userRecoveryCodes.userId, userId));
+        if (codeHashes.length > 0) {
+          await tx
+            .insert(userRecoveryCodes)
+            .values(codeHashes.map((codeHash) => ({ userId, codeHash })));
+        }
+      });
+    },
+
+    /** Atomically marks one unused recovery code as used; false if already used/unknown. */
+    async consumeRecoveryCode(userId: string, codeHash: string): Promise<boolean> {
+      const rows = await db
+        .update(userRecoveryCodes)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(userRecoveryCodes.userId, userId),
+            eq(userRecoveryCodes.codeHash, codeHash),
+            isNull(userRecoveryCodes.usedAt),
+          ),
+        )
+        .returning();
+      return rows.length > 0;
+    },
+
+    async countUnusedRecoveryCodes(userId: string): Promise<number> {
+      const rows = await db
+        .select({ id: userRecoveryCodes.id })
+        .from(userRecoveryCodes)
+        .where(and(eq(userRecoveryCodes.userId, userId), isNull(userRecoveryCodes.usedAt)));
+      return rows.length;
+    },
+
+    async deleteRecoveryCodes(userId: string): Promise<void> {
+      await db.delete(userRecoveryCodes).where(eq(userRecoveryCodes.userId, userId));
+    },
+
+    // ---- pending two-factor login challenges ----
+
+    async createTwoFactorChallenge(values: {
+      userId: string;
+      tokenHash: string;
+      source: string;
+      expiresAt: Date;
+      userAgent: string | null;
+      ip: string | null;
+    }): Promise<TwoFactorChallenge> {
+      const rows = await db.insert(twoFactorChallenges).values(values).returning();
+      return rows[0]!;
+    },
+
+    async getTwoFactorChallengeByTokenHash(tokenHash: string): Promise<TwoFactorChallenge | null> {
+      const rows = await db
+        .select()
+        .from(twoFactorChallenges)
+        .where(eq(twoFactorChallenges.tokenHash, tokenHash))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /** Increments the failure counter and returns the new value. */
+    async incrementTwoFactorChallengeFailures(id: string): Promise<number> {
+      const rows = await db
+        .update(twoFactorChallenges)
+        .set({ failedAttempts: sql`${twoFactorChallenges.failedAttempts} + 1` })
+        .where(eq(twoFactorChallenges.id, id))
+        .returning();
+      return rows[0]?.failedAttempts ?? 0;
+    },
+
+    /** Single-use claim: only succeeds while unused and unexpired. */
+    async useTwoFactorChallenge(id: string): Promise<boolean> {
+      const rows = await db
+        .update(twoFactorChallenges)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(twoFactorChallenges.id, id),
+            isNull(twoFactorChallenges.usedAt),
+            gt(twoFactorChallenges.expiresAt, new Date()),
+          ),
+        )
+        .returning();
+      return rows.length > 0;
+    },
+
+    async deleteTwoFactorChallenges(userId: string): Promise<void> {
+      await db.delete(twoFactorChallenges).where(eq(twoFactorChallenges.userId, userId));
+    },
+
+    /** Removes expired pending challenges for a user (keeps the table bounded). */
+    async pruneExpiredTwoFactorChallenges(userId: string, now = new Date()): Promise<void> {
+      await db
+        .delete(twoFactorChallenges)
+        .where(and(eq(twoFactorChallenges.userId, userId), lt(twoFactorChallenges.expiresAt, now)));
     },
 
     // ---- login sessions ----
