@@ -13,6 +13,7 @@ import {
   confirmationWindowMs,
   isRegionFresh,
   isWindowActive,
+  parseAnalyticsRange,
   snoozedUntilFrom,
 } from "@staysgreen/db";
 import { getPublicMonitorStatus } from "@staysgreen/db";
@@ -1504,6 +1505,25 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     if (!updated) return c.json({ error: "not_found" }, 404);
     await audit(c, repos, "monitor.unsnoozed", { type: "monitor", id }, { name: updated.name });
     return c.json(await withChannelIds(updated, repos));
+  });
+
+  /**
+   * Authenticated monitor analytics: response-time trend (hourly rollups +
+   * raw p95), 90-day daily uptime heatmap data and incident summary. Readable
+   * by every workspace role (incl. viewer); monitor lookup enforces workspace
+   * isolation. `range` selects the trend/incident window (24h | 7d | 30d).
+   */
+  monitorRoutes.get("/analytics", async (c) => {
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "invalid_id" }, 400);
+    const monitor = await repos.getMonitor(id, c.get("workspaceId"));
+    if (!monitor) return c.json({ error: "not_found" }, 404);
+    const range = parseAnalyticsRange(c.req.query("range") ?? "24h");
+    if (!range) return c.json({ error: "invalid_range" }, 400);
+    const workspace = await repos.getWorkspace(c.get("workspaceId"));
+    const rawRetentionDays =
+      workspace?.retentionDays ?? deps.retentionDefaultDays ?? 14;
+    return c.json(await repos.getMonitorAnalytics(monitor.id, range, rawRetentionDays));
   });
 
   monitorRoutes.patch("/", async (c) => {

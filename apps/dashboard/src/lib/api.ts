@@ -390,6 +390,80 @@ export interface MonitorUptime {
   buckets: UptimeBucket[];
 }
 
+/** Ranges supported by the authenticated monitor analytics endpoint. */
+export type AnalyticsRange = "24h" | "7d" | "30d";
+
+export interface ResponseTrendPoint {
+  /** Bucket start as ISO (UTC). */
+  start: string;
+  /** Average response time from hourly rollups (raw checks for the partial bucket). */
+  avgMs: number | null;
+  /** p95 from retained raw checks; null when raw samples are absent/pruned. */
+  p95Ms: number | null;
+  p95Samples: number;
+  /**
+   * Slow-but-successful checks in the bucket from retained raw checks
+   * (`checks.slow`); null when raw data is absent/pruned for the bucket.
+   */
+  slow: number | null;
+  total: number;
+  ok: number;
+  uptime: number | null;
+}
+
+export interface ResponseTrendSummary {
+  avgMs: number | null;
+  p95Ms: number | null;
+  p95Samples: number;
+  /** False when raw check retention is shorter than the selected range. */
+  p95Complete: boolean;
+  total: number;
+  ok: number;
+  uptime: number | null;
+}
+
+export interface ResponseTimeAnalytics {
+  range: AnalyticsRange;
+  granularity: "hour" | "day";
+  points: ResponseTrendPoint[];
+  summary: ResponseTrendSummary;
+}
+
+export interface DailyUptimeBucket {
+  /** UTC day start as ISO. */
+  date: string;
+  total: number;
+  ok: number;
+  uptime: number | null;
+}
+
+export interface UptimeAnalytics {
+  days: number;
+  daily: DailyUptimeBucket[];
+  uptime: number | null;
+  daysWithData: number;
+}
+
+export interface IncidentAnalytics {
+  range: AnalyticsRange;
+  count: number;
+  ongoing: number;
+  resolved: number;
+  longestMs: number | null;
+  mttrMs: number | null;
+  current: { id: string; startedAt: string; durationMs: number } | null;
+}
+
+export interface MonitorAnalytics {
+  monitorId: string;
+  range: AnalyticsRange;
+  generatedAt: string;
+  rawRetentionDays: number;
+  responseTime: ResponseTimeAnalytics;
+  uptime: UptimeAnalytics;
+  incidents: IncidentAnalytics;
+}
+
 /**
  * Server-side API client: attaches the httpOnly session cookie as a bearer
  * token and always revalidates (no fetch caching for live status data).

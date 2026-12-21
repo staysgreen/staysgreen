@@ -49,6 +49,10 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
   to `degraded` (performance incident) after a configurable threshold and
   consecutive count
 - Regional multi-probe monitoring: `PROBE_REGION` workers in multiple regions and a per-monitor `minFailedRegions` confirmation threshold to avoid single-region false positives
+- Monitor detail analytics: response-time trend (hourly rollup averages + p95
+  and slow-check markers from retained raw checks, with the degraded
+  response-time threshold reference line), 90-day uptime heatmap and incident
+  duration/MTTR summary
 - Import / export, bulk actions, search, filters and a command palette
 
 **Incidents and alerting**

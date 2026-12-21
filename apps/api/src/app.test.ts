@@ -212,6 +212,52 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
       name: "site",
       daily: [{ date: "2026-03-01T00:00:00.000Z", total: 10, ok: 10, uptime: 100 }],
     }),
+    getMonitorAnalytics: vi.fn().mockResolvedValue({
+      monitorId: MONITOR_ID,
+      range: "24h",
+      generatedAt: "2026-03-01T14:23:45.000Z",
+      rawRetentionDays: 14,
+      responseTime: {
+        range: "24h",
+        granularity: "hour",
+        points: [
+          {
+            start: "2026-03-01T13:00:00.000Z",
+            avgMs: 120,
+            p95Ms: 180,
+            p95Samples: 10,
+            slow: 0,
+            total: 10,
+            ok: 10,
+            uptime: 100,
+          },
+        ],
+        summary: {
+          avgMs: 120,
+          p95Ms: 180,
+          p95Samples: 10,
+          p95Complete: true,
+          total: 10,
+          ok: 10,
+          uptime: 100,
+        },
+      },
+      uptime: {
+        days: 90,
+        daily: [{ date: "2026-03-01T00:00:00.000Z", total: 10, ok: 10, uptime: 100 }],
+        uptime: 100,
+        daysWithData: 1,
+      },
+      incidents: {
+        range: "24h",
+        count: 1,
+        ongoing: 0,
+        resolved: 1,
+        longestMs: 60000,
+        mttrMs: 60000,
+        current: null,
+      },
+    }),
     listPublicIncidents: vi.fn().mockResolvedValue({ incidents: [], hasMore: false }),
     listUpcomingMaintenance: vi.fn().mockResolvedValue([]),
     getStatusPageById: vi.fn().mockResolvedValue(null),
@@ -4210,6 +4256,108 @@ describe("monitor uptime windows", () => {
       headers: authed(await authedToken()),
     });
     expect(res.status).toBe(404);
+  });
+});
+
+describe("monitor analytics", () => {
+  it("returns combined analytics for the default 24h range (200)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      monitorId: string;
+      range: string;
+      rawRetentionDays: number;
+      responseTime: { points: Array<{ avgMs: number | null; p95Ms: number | null }>; summary: { p95Complete: boolean } };
+      uptime: { days: number; daysWithData: number };
+      incidents: { count: number; mttrMs: number | null };
+    };
+    expect(body.monitorId).toBe(MONITOR_ID);
+    expect(body.range).toBe("24h");
+    expect(body.rawRetentionDays).toBe(14);
+    expect(body.responseTime.points[0]!.avgMs).toBe(120);
+    expect(body.responseTime.summary.p95Complete).toBe(true);
+    expect(body.uptime).toMatchObject({ days: 90, daysWithData: 1 });
+    expect(body.incidents).toMatchObject({ count: 1, mttrMs: 60000 });
+    expect(repos.getMonitorAnalytics).toHaveBeenCalledWith(MONITOR_ID, "24h", 14);
+  });
+
+  it("passes the selected range and workspace retention override", async () => {
+    const repos = fakeRepos({
+      getWorkspace: vi.fn().mockResolvedValue({
+        id: WS_ID,
+        name: "Test workspace",
+        createdAt: new Date(),
+        digestEnabled: false,
+        digestDay: 1,
+        retentionDays: 30,
+      }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics?range=7d`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.getMonitorAnalytics).toHaveBeenCalledWith(MONITOR_ID, "7d", 30);
+  });
+
+  it("uses the deployment retention default when the workspace has no override", async () => {
+    const repos = fakeRepos();
+    const app = createApp({
+      db: fakeDb,
+      jwtSecret: JWT_SECRET,
+      repos,
+      retentionDefaultDays: 21,
+    });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics?range=30d`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.getMonitorAnalytics).toHaveBeenCalledWith(MONITOR_ID, "30d", 21);
+  });
+
+  it("rejects unsupported ranges (400 invalid_range)", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    for (const range of ["90d", "1h", "24H", ""]) {
+      const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics?range=${range}`, {
+        headers: authed(await authedToken()),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_range" });
+    }
+    expect(repos.getMonitorAnalytics).not.toHaveBeenCalled();
+  });
+
+  it("404s for a monitor outside the workspace and does not query analytics", async () => {
+    const repos = fakeRepos({ getMonitor: vi.fn().mockResolvedValue(null) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics?range=7d`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(404);
+    expect(repos.getMonitorAnalytics).not.toHaveBeenCalled();
+  });
+
+  it("requires authentication (401)", async () => {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: fakeRepos() });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics`);
+    expect(res.status).toBe(401);
+  });
+
+  it("allows read-only viewers to inspect analytics", async () => {
+    const repos = fakeRepos({
+      getMember: vi.fn().mockResolvedValue({ workspaceId: WS_ID, userId: USER_ID, role: "viewer", createdAt: new Date() }),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}/analytics`, {
+      headers: { ...authed(await authedToken()), "x-workspace-id": WS_ID },
+    });
+    expect(res.status).toBe(200);
+    expect(repos.getMonitorAnalytics).toHaveBeenCalled();
   });
 });
 
