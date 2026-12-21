@@ -69,6 +69,12 @@ function makeMonitor(overrides: Record<string, unknown> = {}): Monitor {
     pushToken: null,
     lastPushedAt: null,
     graceSeconds: null,
+    cronExpression: null,
+    cronTimezone: null,
+    maxRunSeconds: null,
+    lastStartedAt: null,
+    lastFinishedAt: null,
+    lastDurationMs: null,
     dnsRecordType: null,
     dnsExpectedValue: null,
     grpcService: null,
@@ -176,6 +182,9 @@ function makeSource(): WorkspaceConfigExportSource {
     slackWebhookUrl: SLACK_URL,
     pushToken: PUSH_TOKEN,
     graceSeconds: 120,
+    cronExpression: "0 2 * * *",
+    cronTimezone: "Europe/Berlin",
+    maxRunSeconds: 600,
     status: "paused",
     createdAt: new Date("2026-01-02T00:00:00Z"),
   });
@@ -288,6 +297,9 @@ describe("buildWorkspaceConfig", () => {
     expect(payload.monitors[0]!.paused).toBe(false);
     expect(payload.monitors[1]!.paused).toBe(true);
     expect(payload.monitors[1]!.graceSeconds).toBe(120);
+    expect(payload.monitors[1]!.cronExpression).toBe("0 2 * * *");
+    expect(payload.monitors[1]!.cronTimezone).toBe("Europe/Berlin");
+    expect(payload.monitors[1]!.maxRunSeconds).toBe(600);
     expect(payload.notificationChannels.map((c) => [c.key, c.name])).toEqual([
       ["channel-1", "On-call e-mail"],
       ["channel-2", "Ops Slack"],

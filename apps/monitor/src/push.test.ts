@@ -30,6 +30,12 @@ function makePushMonitor(overrides: Partial<Monitor> = {}): Monitor {
     pushToken: "22222222-2222-2222-2222-222222222222",
     lastPushedAt: null,
     graceSeconds: null,
+    cronExpression: null,
+    cronTimezone: null,
+    maxRunSeconds: null,
+    lastStartedAt: null,
+    lastFinishedAt: null,
+    lastDurationMs: null,
     dnsRecordType: null,
     dnsExpectedValue: null,
     domainExpiresAt: null,
@@ -121,5 +127,54 @@ describe("pushExpiryOutcome (injected fake clock)", () => {
   it("defaults `now` to the real clock when omitted", () => {
     const m = makePushMonitor({ lastPushedAt: new Date(Date.now() - 1000) });
     expect(pushExpiryOutcome(m).ok).toBe(true);
+  });
+});
+
+describe("pushExpiryOutcome — cron schedule and start/finish", () => {
+  it("waits before the first expected run and only fails after grace when missed", () => {
+    const m = makePushMonitor({
+      cronExpression: "0 2 * * *",
+      cronTimezone: "UTC",
+      createdAt: new Date("2026-06-01T10:00:00Z"),
+      graceSeconds: 300,
+    });
+    expect(pushExpiryOutcome(m, new Date("2026-06-02T01:00:00Z")).ok).toBe(true);
+    expect(pushExpiryOutcome(m, new Date("2026-06-02T02:04:00Z")).ok).toBe(true);
+    const missed = pushExpiryOutcome(m, new Date("2026-06-02T02:06:00Z"));
+    expect(missed.ok).toBe(false);
+    expect(missed.error).toContain("missed scheduled run at 2026-06-02T02:00:00.000Z");
+  });
+
+  it("is healthy while a started run is in progress, then fails past maxRunSeconds", () => {
+    const m = makePushMonitor({
+      lastStartedAt: new Date("2026-06-01T02:00:00Z"),
+      lastFinishedAt: new Date("2026-06-01T01:59:00Z"),
+      lastPushedAt: new Date("2026-06-01T01:59:00Z"),
+      maxRunSeconds: 300,
+    });
+    const running = pushExpiryOutcome(m, new Date("2026-06-01T02:04:00Z"));
+    expect(running.ok).toBe(true);
+    expect(running.message).toContain("in progress");
+    const timeout = pushExpiryOutcome(m, new Date("2026-06-01T02:06:00Z"));
+    expect(timeout.ok).toBe(false);
+    expect(timeout.error).toContain("has not finished after 360s (max 300s)");
+  });
+
+  it("fails a scheduled run whose finish never arrives", () => {
+    const m = makePushMonitor({
+      cronExpression: "0 2 * * *",
+      cronTimezone: "UTC",
+      createdAt: new Date("2026-05-01T00:00:00Z"),
+      graceSeconds: 60,
+      maxRunSeconds: 600,
+      lastStartedAt: new Date("2026-06-02T02:00:00Z"),
+      lastFinishedAt: new Date("2026-06-01T02:00:10Z"),
+      lastPushedAt: new Date("2026-06-01T02:00:10Z"),
+    });
+    // Still running within max run even past schedule grace.
+    expect(pushExpiryOutcome(m, new Date("2026-06-02T02:05:00Z")).ok).toBe(true);
+    const timeout = pushExpiryOutcome(m, new Date("2026-06-02T02:10:01Z"));
+    expect(timeout.ok).toBe(false);
+    expect(timeout.error).toContain("has not finished after");
   });
 });

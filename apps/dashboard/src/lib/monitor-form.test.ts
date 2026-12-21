@@ -27,6 +27,9 @@ function makeState(overrides: Partial<MonitorFormState> = {}): MonitorFormState 
     httpBody: "",
     httpExpectedStatus: "",
     graceSeconds: "",
+    cronExpression: "",
+    cronTimezone: "UTC",
+    maxRunSeconds: "",
     grpcService: "",
     grpcTls: false,
     whoisServer: "",
@@ -255,6 +258,47 @@ describe("monitor form payload builder", () => {
     expect(push).not.toHaveProperty("target");
     expect(push).not.toHaveProperty("httpHeaders");
     expect(push.graceSeconds).toBe(120);
+  });
+
+  it("builds push schedule fields and clears timezone when cron is empty", () => {
+    const scheduled = buildMonitorPayload(
+      makeState({
+        type: "push",
+        graceSeconds: "300",
+        cronExpression: " 0 2 * * * ",
+        cronTimezone: " Europe/Berlin ",
+        maxRunSeconds: "600",
+      }),
+      { editing: false },
+    );
+    expect(scheduled).toMatchObject({
+      type: "push",
+      graceSeconds: 300,
+      cronExpression: "0 2 * * *",
+      cronTimezone: "Europe/Berlin",
+      maxRunSeconds: 600,
+    });
+
+    const simple = buildMonitorPayload(
+      makeState({
+        type: "push",
+        cronExpression: "   ",
+        cronTimezone: "",
+        maxRunSeconds: "",
+      }),
+      { editing: false },
+    );
+    expect(simple).toMatchObject({
+      cronExpression: null,
+      cronTimezone: null,
+      maxRunSeconds: null,
+    });
+
+    const defaultTz = buildMonitorPayload(
+      makeState({ type: "push", cronExpression: "0 * * * *", cronTimezone: "  " }),
+      { editing: false },
+    );
+    expect(defaultTz.cronTimezone).toBe("UTC");
   });
 
   it("clamps the failure threshold and handles legacy notification fields", () => {

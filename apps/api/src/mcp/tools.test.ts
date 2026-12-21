@@ -31,10 +31,14 @@ function makeRuntime() {
     async (_ctx: McpCallContext, monitorId: string): Promise<{
       monitorId: string;
       pushUrl: string;
+      startUrl: string;
+      finishUrl: string;
       note: string;
     } | null> => ({
       monitorId,
       pushUrl: "https://api.example.com/v1/push/tok",
+      startUrl: "https://api.example.com/v1/push/tok?event=start",
+      finishUrl: "https://api.example.com/v1/push/tok?event=finish",
       note: "Send heartbeats",
     }),
   );
@@ -251,10 +255,35 @@ describe("core MCP tools", () => {
     expect(out.text).toContain("body_regex");
   });
 
+  it("exposes push schedule and lifecycle fields on monitor tool schemas", () => {
+    const { runtime } = makeRuntime();
+    const tools = createCoreTools(runtime);
+    const create = tools.find((t) => t.name === "monitors_create")!;
+    const update = tools.find((t) => t.name === "monitors_update")!;
+    expect(
+      create.inputSchema.safeParse({
+        name: "nightly",
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Europe/Berlin",
+        maxRunSeconds: 600,
+        graceSeconds: 300,
+      }).success,
+    ).toBe(true);
+    expect(
+      create.inputSchema.safeParse({ name: "bad", type: "push", cronExpression: "61 * * * *" }).success,
+    ).toBe(false);
+    expect(
+      update.inputSchema.safeParse({ id: ID, cronExpression: "*/15 * * * *", cronTimezone: "UTC" }).success,
+    ).toBe(true);
+  });
+
   it("formats push URLs and handles API errors", async () => {
     expect(formatPushUrl({ id: ID, type: "push", pushToken: "tok" }, "https://api.example.com/")).toEqual({
       monitorId: ID,
       pushUrl: "https://api.example.com/v1/push/tok",
+      startUrl: "https://api.example.com/v1/push/tok?event=start",
+      finishUrl: "https://api.example.com/v1/push/tok?event=finish",
       note: expect.any(String),
     });
     expect(formatPushUrl({ id: ID, type: "http", pushToken: "tok" }, "https://api.example.com")).toBeNull();

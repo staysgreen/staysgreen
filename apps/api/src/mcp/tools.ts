@@ -60,7 +60,13 @@ export interface McpRuntime {
   getPushUrl(
     ctx: McpCallContext,
     monitorId: string,
-  ): Promise<{ monitorId: string; pushUrl: string; note: string } | null>;
+  ): Promise<{
+    monitorId: string;
+    pushUrl: string;
+    startUrl: string;
+    finishUrl: string;
+    note: string;
+  } | null>;
 }
 
 const enc = (value: string) => encodeURIComponent(value);
@@ -501,7 +507,7 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
     {
       name: "monitors_get_push_url",
       title: "Get push URL",
-      description: "Return the full heartbeat URL for a push monitor. Requires secrets:read and a write-capable workspace role.",
+      description: "Return the full heartbeat URL (plus start/finish event URLs) for a push monitor. Requires secrets:read and a write-capable workspace role.",
       inputSchema: monitorIdSchema,
       scopes: ["monitors:read", "secrets:read"],
       minRole: "member",
@@ -934,12 +940,21 @@ export function createCoreTools(runtime: McpRuntime): McpToolDefinition[] {
 export function formatPushUrl(
   monitor: Pick<Monitor, "id" | "type" | "pushToken">,
   apiBase: string,
-): { monitorId: string; pushUrl: string; note: string } | null {
+): {
+  monitorId: string;
+  pushUrl: string;
+  startUrl: string;
+  finishUrl: string;
+  note: string;
+} | null {
   if (monitor.type !== "push" || !monitor.pushToken) return null;
   const base = apiBase.replace(/\/+$/, "");
+  const pushUrl = `${base}/v1/push/${monitor.pushToken}`;
   return {
     monitorId: monitor.id,
-    pushUrl: `${base}/v1/push/${monitor.pushToken}`,
-    note: "Send GET or POST heartbeats to this URL; ?msg= adds an optional operator note (max 500 chars).",
+    pushUrl,
+    startUrl: `${pushUrl}?event=start`,
+    finishUrl: `${pushUrl}?event=finish`,
+    note: 'Ping pushUrl after a successful single run (GET or POST), or call startUrl when a run begins and finishUrl when it finishes (query params or JSON body {"event":"start"|"finish","msg":"..."}); ?msg= adds an optional operator note (max 500 chars).',
   };
 }

@@ -70,6 +70,9 @@ export interface MonitorFormState {
   httpBody: string;
   httpExpectedStatus: string;
   graceSeconds: string;
+  cronExpression: string;
+  cronTimezone: string;
+  maxRunSeconds: string;
   grpcService: string;
   grpcTls: boolean;
   whoisServer: string;
@@ -150,6 +153,13 @@ export function buildMonitorPayload(
   }
   if (type === "push") {
     payload.graceSeconds = state.graceSeconds.trim() ? Number(state.graceSeconds) : null;
+    payload.cronExpression = nonEmpty(state.cronExpression);
+    payload.cronTimezone = nonEmpty(state.cronExpression)
+      ? (nonEmpty(state.cronTimezone) ?? "UTC")
+      : null;
+    payload.maxRunSeconds = state.maxRunSeconds.trim()
+      ? Number(state.maxRunSeconds)
+      : null;
   }
   if (type === "grpc") {
     payload.grpcService = nonEmpty(state.grpcService);

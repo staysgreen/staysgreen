@@ -73,6 +73,12 @@ export interface Monitor {
   pushToken: string | null;
   lastPushedAt: string | null;
   graceSeconds: number | null;
+  cronExpression: string | null;
+  cronTimezone: string | null;
+  maxRunSeconds: number | null;
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  lastDurationMs: number | null;
   // dns-only
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;

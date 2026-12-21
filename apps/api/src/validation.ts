@@ -13,6 +13,7 @@ import {
   parseJsonPath,
   validateHttpRegexPattern,
 } from "@staysgreen/db";
+import { validateCronExpression, validateTimeZone } from "@staysgreen/schedule";
 
 export const registerSchema = z.object({
   email: z.string().email().max(255),
@@ -354,6 +355,44 @@ const updateHttpSchema = {
   httpAssertions: httpAssertionsSchema.nullish(),
 };
 
+/**
+ * push-only schedule fields: standard 5-field cron + IANA timezone.
+ * Helpers in @staysgreen/schedule produce the user-facing validation reasons
+ * (wrong field count, out-of-range values, unknown timezone).
+ */
+const cronExpressionSchema = z
+  .string()
+  .trim()
+  .min(1, "cron expression is required")
+  .max(120, "cron expression too long (max 120 chars)")
+  .superRefine((value, ctx) => {
+    const result = validateCronExpression(value);
+    if (!result.ok) {
+      ctx.addIssue({ code: "custom", message: result.error ?? "invalid cron expression" });
+    }
+  });
+const cronTimezoneSchema = z
+  .string()
+  .trim()
+  .min(1, "timezone is required")
+  .max(100, "timezone name too long (max 100 chars)")
+  .superRefine((value, ctx) => {
+    const result = validateTimeZone(value);
+    if (!result.ok) {
+      ctx.addIssue({ code: "custom", message: result.error ?? "invalid timezone" });
+    }
+  });
+const createPushScheduleSchema = {
+  cronExpression: cronExpressionSchema.nullish().default(null),
+  cronTimezone: cronTimezoneSchema.nullish().default(null),
+  maxRunSeconds: z.number().int().min(1).max(86400).nullable().optional(),
+};
+const updatePushScheduleSchema = {
+  cronExpression: cronExpressionSchema.nullish(),
+  cronTimezone: cronTimezoneSchema.nullish(),
+  maxRunSeconds: z.number().int().min(1).max(86400).nullable().optional(),
+};
+
 /** Reminder interval (minutes): null = reminders off. */
 export const alertReminderMinutesSchema = z
   .number()
@@ -392,6 +431,7 @@ const monitorCoreShape = {
   ignoreTlsErrors: z.boolean().nullable().optional(),
   // push-only: extra tolerance on top of intervalSeconds; null = interval
   graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+  ...createPushScheduleSchema,
   // grpc-only: optional health check service name (null/empty = overall server)
   grpcService: z.string().trim().min(1).max(200).nullish().default(null),
   // grpc-only: connect over TLS (default false = plaintext h2c)
@@ -475,6 +515,15 @@ function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void
   if (m.type !== "push" && m.graceSeconds != null) {
     add("graceSeconds is only valid for push monitors", ["graceSeconds"]);
   }
+  if (
+    m.type !== "push" &&
+    (m.cronExpression != null || m.cronTimezone != null || m.maxRunSeconds != null)
+  ) {
+    add("schedule fields are only valid for push monitors", ["cronExpression"]);
+  }
+  if (m.cronTimezone != null && m.cronExpression == null) {
+    add("cronTimezone requires cronExpression", ["cronTimezone"]);
+  }
   if (m.type !== "grpc" && m.grpcService != null) {
     add("grpc fields are only valid for grpc monitors", ["grpcService"]);
   }
@@ -522,6 +571,7 @@ export const updateMonitorSchema = z
     ignoreTlsErrors: z.boolean().optional(),
     // push-only; other types reject it (same pattern as the keyword fields)
     graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+    ...updatePushScheduleSchema,
     // type-specific fields validated against the existing row in the route
     grpcService: z.string().trim().min(1).max(200).nullable().optional(),
     grpcTls: z.boolean().optional(),
@@ -538,6 +588,10 @@ export const updateMonitorSchema = z
     ...updateHttpSchema,
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" })
+  .refine((m) => m.cronExpression !== null || m.cronTimezone == null, {
+    message: "cronTimezone requires cronExpression",
+    path: ["cronTimezone"],
+  })
   .refine(
     (m) => (m.httpMethod !== "GET" && m.httpMethod !== "HEAD") || m.httpBody == null,
     {

@@ -32,7 +32,7 @@ self-host-friendly deployment.
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. BullMQ repeatable jobs proved unreliable in development and were removed. |
-| Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches. |
+| Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches with optional 5-field cron schedules (IANA timezone) and start/finish job-lifecycle heartbeats. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
@@ -105,16 +105,30 @@ self-host-friendly deployment.
   per-channel `notify_on` rules; performance notifications carry
   `outcome.kind = "performance"` and use degraded wording.
 - **Push/heartbeat monitors:** `monitor_type = 'push'` with a `push_token`,
-  `last_pushed_at` and `grace_seconds`. External jobs call
-  `GET|POST /v1/push/:token` (no auth; the token is the secret). The worker
-  does not probe these monitors; it marks them late when
+  `last_pushed_at`, `grace_seconds`, optional cron schedule (`cron_expression`
+  + IANA `cron_timezone`, default UTC; null = interval + grace mode) and run
+  lifecycle columns (`max_run_seconds`, `last_started_at`, `last_finished_at`,
+  `last_duration_ms`). External jobs call `GET|POST /v1/push/:token` (no auth;
+  the token is the secret). Without an `event` parameter the call is a legacy
+  single ping (treated as finish/success); `?event=start` / `?event=finish`
+  (or JSON body `{"event":"start"|"finish","msg":"…"}`) enable two-point
+  start/finish heartbeats. Start stamps `last_started_at`; finish stamps
+  `last_pushed_at` + `last_finished_at` and records the duration when a run was
+  in progress. In interval mode the worker marks the monitor late when
   `now - coalesce(last_pushed_at, created_at) > interval + grace` (grace
-  defaults to one interval, i.e. a 2× interval tolerance). Late pings flow
-  through the same `processCheck` path as every other check, including
-  thresholding, incident handling and notifications. The ping endpoint only
-  records the check and `last_pushed_at`; status transitions always happen in
-  the worker. The token is returned only to write-capable roles and can be
-  regenerated with `POST /v1/monitors/:id/regenerate-token`.
+  defaults to one interval, i.e. a 2× interval tolerance). With a cron
+  schedule it only marks the monitor down after the most recent expected run
+  (at or after `created_at`) is missed by grace; before the first expected run
+  and outside the schedule it never alerts spuriously. A started run that has
+  no finish within `max_run_seconds` (default interval + grace) is flagged
+  down. Cron parsing/matching lives in the pure `@staysgreen/schedule` package
+  (5-field syntax: `*`, lists, ranges, steps, JAN-DEC/SUN-SAT names; DST gaps
+  shift forward via cron-parser). Late evaluations flow through the same
+  `processCheck` path as every other check, including thresholding, incident
+  handling and notifications. The ping endpoint only records events and
+  timestamps; status transitions always happen in the worker. The token is
+  returned only to write-capable roles and can be regenerated with
+  `POST /v1/monitors/:id/regenerate-token`.
 - **Advanced HTTP:** `http_method` (null = GET), `http_headers` (≤ 15 headers,
   name ≤ 64 chars, value ≤ 512), `http_body` (≤ 8192 bytes),
   `http_expected_status` (a compact grammar: comma-separated codes, class
@@ -599,6 +613,7 @@ staysgreen/
 │   ├── db/                     # Drizzle schema, client, migrations, SQL helpers
 │   ├── mailer/                 # shared nodemailer wrapper
 │   ├── notifications/          # shared Slack/Telegram/Discord/webhook/ntfy/Gotify/Teams/PagerDuty senders
+│   ├── schedule/               # pure cron/DST + push start/finish state helpers
 │   └── ui/                     # shared design system (Tailwind v4 + shadcn components)
 └── docs/
     ├── API.md                  # REST API guide (quickstart, scopes, curl)

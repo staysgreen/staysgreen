@@ -135,6 +135,7 @@ import {
   subscribeSchema,
 } from "./validation";
 import { buildExportPayload, summarizeIssues } from "./monitor-transfer";
+import { normalizePushEvent } from "@staysgreen/schedule";
 import { keyFromUrl, logoKey, publicUrlFor, type FileStorage, type R2Config } from "./storage";
 import {
   publicPageUrl,
@@ -1476,9 +1477,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       return c.json({ error: "invalid_body", details: body.error.flatten() }, 400);
     }
     // The update schema has no `type` field (type is immutable), so the
-    // keyword/dns/status checks need the monitor's current row from the DB;
-    // a status change also needs the prior status to classify pause/resume.
+    // keyword/dns/status push-field checks need the monitor's current row from
+    // the DB; a status change also needs the prior status to classify
+    // pause/resume.
     let existing: Monitor | null = null;
+    const pushFieldPresent =
+      body.data.graceSeconds !== undefined ||
+      body.data.cronExpression !== undefined ||
+      body.data.cronTimezone !== undefined ||
+      body.data.maxRunSeconds !== undefined;
     const needsExisting =
       body.data.keyword != null ||
       body.data.invertKeyword != null ||
@@ -1493,7 +1500,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       body.data.grpcTls !== undefined ||
       body.data.whoisServer !== undefined ||
       body.data.smtpStartTls !== undefined ||
-      body.data.status !== undefined;
+      body.data.status !== undefined ||
+      pushFieldPresent;
     if (needsExisting) {
       existing = await repos.getMonitor(id, c.get("workspaceId"));
       if (!existing) return c.json({ error: "not_found" }, 404);
@@ -1605,21 +1613,41 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           400,
         );
       }
-    }
-    // same pattern for the push-only grace period
-    if (body.data.graceSeconds != null) {
-      const existing = await repos.getMonitor(id, c.get("workspaceId"));
-      if (!existing) return c.json({ error: "not_found" }, 404);
-      if (existing.type !== "push") {
-        return c.json(
-          {
-            error: "invalid_body",
-            details: {
-              fieldErrors: { graceSeconds: ["graceSeconds is only valid for push monitors"] },
+      // push-only fields: grace, cron schedule, timezone, max run duration
+      if (pushFieldPresent && existing.type !== "push") {
+        const fieldErrors: Record<string, string[]> = {};
+        if (body.data.graceSeconds != null) {
+          fieldErrors.graceSeconds = ["graceSeconds is only valid for push monitors"];
+        }
+        if (body.data.cronExpression != null) {
+          fieldErrors.cronExpression = ["schedule fields are only valid for push monitors"];
+        }
+        if (body.data.cronTimezone != null) {
+          fieldErrors.cronTimezone = ["schedule fields are only valid for push monitors"];
+        }
+        if (body.data.maxRunSeconds != null) {
+          fieldErrors.maxRunSeconds = ["schedule fields are only valid for push monitors"];
+        }
+        if (Object.keys(fieldErrors).length > 0) {
+          return c.json({ error: "invalid_body", details: { fieldErrors } }, 400);
+        }
+      }
+      if (existing.type === "push") {
+        const effectiveCron =
+          body.data.cronExpression !== undefined
+            ? body.data.cronExpression
+            : existing.cronExpression;
+        if (body.data.cronTimezone != null && !effectiveCron) {
+          return c.json(
+            {
+              error: "invalid_body",
+              details: {
+                fieldErrors: { cronTimezone: ["cronTimezone requires cronExpression"] },
+              },
             },
-          },
-          400,
-        );
+            400,
+          );
+        }
       }
     }
     const requestedChannels = [
@@ -1632,7 +1660,30 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     ) {
       return c.json({ error: "channel_not_owned" }, 403);
     }
-    const { notificationChannelIds, ...patch } = body.data;
+    const { notificationChannelIds, ...rawPatch } = body.data;
+    const patch: typeof rawPatch & { cronTimezone?: string | null } = { ...rawPatch };
+    // Normalize schedule timezone on partial patches: a schedule always has a
+    // concrete IANA timezone (default UTC); clearing the cron clears timezone.
+    if (body.data.cronExpression === null) {
+      patch.cronTimezone = null;
+    } else if (existing?.type === "push") {
+      const effectiveCron =
+        body.data.cronExpression !== undefined
+          ? body.data.cronExpression
+          : existing.cronExpression;
+      if (effectiveCron) {
+        if (body.data.cronTimezone === undefined && !existing.cronTimezone) {
+          patch.cronTimezone = "UTC";
+        } else if (body.data.cronTimezone === null) {
+          patch.cronTimezone = "UTC";
+        }
+      } else if (
+        body.data.cronExpression !== undefined ||
+        body.data.cronTimezone !== undefined
+      ) {
+        patch.cronTimezone = null;
+      }
+    }
     const updated = await repos.updateMonitor(id, c.get("workspaceId"), patch);
     if (!updated) return c.json({ error: "not_found" }, 404);
     // present (even empty) = replace the channel selection
@@ -2183,21 +2234,50 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   /**
    * Heartbeat from the monitored job itself (dead-man's switch). Records an ok
-   * check (responseTimeMs null; optional operator note via ?msg=) and stamps
-   * last_pushed_at. Deliberately does NOT touch status/incidents: the worker's
-   * expiry evaluation (claimLatePushMonitors) picks the fresh heartbeat up on
-   * the next tick and closes any open incident through the same notification
-   * path as every other monitor type. Unknown tokens 404 with the generic body.
+   * check (responseTimeMs null; optional operator note via ?msg= or JSON body)
+   * and the event-specific monitor timestamp patch. `?event=start` (or JSON
+   * `{event:"start"}`) begins a run; `finish` and the legacy no-event ping both
+   * complete it (backwards compatible). Deliberately does NOT touch
+   * status/incidents: the worker's expiry evaluation (claimLatePushMonitors)
+   * picks the event up on the next tick and applies transitions through the
+   * same notification path as every other monitor type. Unknown tokens 404
+   * with the generic body.
    */
   app.on(["GET", "POST"], "/v1/push/:token", async (c) => {
     const token = c.req.param("token") ?? "";
     if (!PUSH_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
     const monitor = await repos.getMonitorByPushToken(token);
     if (!monitor) return c.json({ error: "not_found" }, 404);
-    const msg = c.req.query("msg");
-    await repos.recordPushPing(monitor.id, msg ? msg.slice(0, 500) : null);
+
+    // Optional JSON body on POST ({"event":"start"|"finish","msg":"..."}).
+    // Query parameters take precedence when both are supplied.
+    let bodyEvent: unknown;
+    let bodyMsg: unknown;
+    if (c.req.method === "POST") {
+      const body = await c.req.json().catch(() => null);
+      if (body && typeof body === "object" && !Array.isArray(body)) {
+        bodyEvent = (body as { event?: unknown }).event;
+        bodyMsg = (body as { msg?: unknown }).msg;
+      }
+    }
+    const parsedEvent = normalizePushEvent(c.req.query("event") ?? bodyEvent);
+    if (!parsedEvent.ok) {
+      return c.json({ error: "invalid_event", message: parsedEvent.error }, 400);
+    }
+    const rawMsg = c.req.query("msg") ?? (typeof bodyMsg === "string" ? bodyMsg : null);
+    const msg = rawMsg ? rawMsg.slice(0, 500) : null;
+    const patch = await repos.recordPushEvent(monitor, parsedEvent.event, msg);
+    const lastPushedAt = patch.lastPushedAt ?? monitor.lastPushedAt;
     // status as of this ping; the worker applies transitions asynchronously
-    return c.json({ ok: true, status: monitor.status, lastPushedAt: new Date().toISOString() });
+    return c.json({
+      ok: true,
+      event: parsedEvent.event,
+      status: monitor.status,
+      lastPushedAt: lastPushedAt ? lastPushedAt.toISOString() : null,
+      ...(patch.lastStartedAt ? { lastStartedAt: patch.lastStartedAt.toISOString() } : {}),
+      ...(patch.lastFinishedAt ? { lastFinishedAt: patch.lastFinishedAt.toISOString() } : {}),
+      ...(patch.lastDurationMs !== undefined ? { durationMs: patch.lastDurationMs } : {}),
+    });
   });
 
   // ---- status pages ----

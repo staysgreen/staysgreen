@@ -208,6 +208,9 @@ importers:
       '@staysgreen/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
+      '@staysgreen/schedule':
+        specifier: workspace:*
+        version: link:../../packages/schedule
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(pg@8.23.1)
@@ -242,6 +245,9 @@ importers:
 
   apps/dashboard:
     dependencies:
+      '@staysgreen/schedule':
+        specifier: workspace:*
+        version: link:../../packages/schedule
       '@staysgreen/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -306,6 +312,9 @@ importers:
       '@staysgreen/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
+      '@staysgreen/schedule':
+        specifier: workspace:*
+        version: link:../../packages/schedule
       nodemailer:
         specifier: ^10.6.4
         version: 10.6.4
@@ -422,6 +431,22 @@ importers:
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
+
+  packages/schedule:
+    dependencies:
+      cron-parser:
+        specifier: ^5.11.0
+        version: 5.11.0
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/coverage-v8@5.1.2)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
   packages/ui:
     dependencies:
@@ -2807,6 +2832,10 @@ packages:
 
   cron-parser@5.10.7:
     resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
+    engines: {node: '>=18'}
+
+  cron-parser@5.11.0:
+    resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
     engines: {node: '>=18'}
 
   cross-spawn@7.1.2:
@@ -6208,6 +6237,10 @@ snapshots:
   convert-source-map@2.0.0: {}
 
   cron-parser@5.10.7:
+    dependencies:
+      luxon: 3.7.2
+
+  cron-parser@5.11.0:
     dependencies:
       luxon: 3.7.2
 

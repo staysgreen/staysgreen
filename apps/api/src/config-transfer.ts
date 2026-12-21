@@ -99,6 +99,9 @@ export interface ExportedWorkspaceMonitor {
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   graceSeconds: number | null;
+  cronExpression: string | null;
+  cronTimezone: string | null;
+  maxRunSeconds: number | null;
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
   grpcService: string | null;
@@ -492,6 +495,10 @@ function toExportedMonitor(
     expiryReminderDays: monitor.expiryReminderDays ?? null,
     ignoreTlsErrors: monitor.ignoreTlsErrors ?? false,
     graceSeconds: isPush ? (monitor.graceSeconds ?? null) : null,
+    cronExpression: isPush ? (monitor.cronExpression ?? null) : null,
+    cronTimezone:
+      isPush && monitor.cronExpression ? (monitor.cronTimezone ?? "UTC") : null,
+    maxRunSeconds: isPush ? (monitor.maxRunSeconds ?? null) : null,
     dnsRecordType: isDns ? (monitor.dnsRecordType ?? null) : null,
     dnsExpectedValue: isDns ? (monitor.dnsExpectedValue ?? null) : null,
     grpcService: isGrpc ? (monitor.grpcService ?? null) : null,
@@ -730,6 +737,9 @@ export interface MonitorImportValues {
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   graceSeconds: number | null;
+  cronExpression: string | null;
+  cronTimezone: string | null;
+  maxRunSeconds: number | null;
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
   grpcService: string | null;
@@ -876,6 +886,9 @@ function toMonitorImportValues(monitor: ExportedWorkspaceMonitor): MonitorImport
     expiryReminderDays: monitor.expiryReminderDays,
     ignoreTlsErrors: monitor.ignoreTlsErrors,
     graceSeconds: monitor.graceSeconds,
+    cronExpression: monitor.cronExpression,
+    cronTimezone: monitor.cronTimezone,
+    maxRunSeconds: monitor.maxRunSeconds,
     dnsRecordType: monitor.dnsRecordType,
     dnsExpectedValue: monitor.dnsExpectedValue,
     grpcService: monitor.grpcService,

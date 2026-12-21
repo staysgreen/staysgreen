@@ -14,6 +14,7 @@ import {
   listHoursToRollup,
   recordCheck,
   recordPushPing,
+  recordPushEvent,
   pruneOldAuditLogs,
   pruneOldChecks,
   pruneOldMcpToolCalls,
@@ -313,9 +314,15 @@ describe("claimLatePushMonitors", () => {
     push_token: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
     last_pushed_at: new Date("2026-01-01T00:05:00Z"),
     grace_seconds: null,
+    cron_expression: "0 2 * * *",
+    cron_timezone: "Europe/Berlin",
+    max_run_seconds: 300,
+    last_started_at: new Date("2026-01-01T00:04:00Z"),
+    last_finished_at: new Date("2026-01-01T00:05:00Z"),
+    last_duration_ms: "60000",
   };
 
-  it("maps snake_case SQL rows to camelCase Monitor objects", async () => {
+  it("maps snake_case SQL rows to camelCase Monitor objects (including schedule/lifecycle)", async () => {
     const monitors = await claimLatePushMonitors(fakeDbWithRows([pushRow]));
     expect(monitors).toHaveLength(1);
     const m = monitors[0]!;
@@ -323,8 +330,26 @@ describe("claimLatePushMonitors", () => {
     expect(m.pushToken).toBe("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     expect(m.lastPushedAt).toEqual(new Date("2026-01-01T00:05:00Z"));
     expect(m.graceSeconds).toBeNull();
+    expect(m.cronExpression).toBe("0 2 * * *");
+    expect(m.cronTimezone).toBe("Europe/Berlin");
+    expect(m.maxRunSeconds).toBe(300);
+    expect(m.lastStartedAt).toEqual(new Date("2026-01-01T00:04:00Z"));
+    expect(m.lastFinishedAt).toEqual(new Date("2026-01-01T00:05:00Z"));
+    // pg returns integers/bigints as strings in raw rows
+    expect(m.lastDurationMs).toBe(60000);
     expect(m.intervalSeconds).toBe(60);
     expect(Number.isFinite(m.timeoutSeconds * 1000)).toBe(true);
+  });
+
+  it("defaults missing schedule/lifecycle columns to null", async () => {
+    const monitors = await claimLatePushMonitors(fakeDbWithRows([{ ...snakeRow, type: "push" }]));
+    const m = monitors[0]!;
+    expect(m.cronExpression).toBeNull();
+    expect(m.cronTimezone).toBeNull();
+    expect(m.maxRunSeconds).toBeNull();
+    expect(m.lastStartedAt).toBeNull();
+    expect(m.lastFinishedAt).toBeNull();
+    expect(m.lastDurationMs).toBeNull();
   });
 
   it("claims only push monitors and tolerates silence via interval + grace", async () => {
@@ -334,6 +359,12 @@ describe("claimLatePushMonitors", () => {
     expect(sqlText).toContain("type = 'push'");
     expect(sqlText).toContain("coalesce(last_pushed_at, created_at)");
     expect(sqlText).toContain("coalesce(grace_seconds, interval_seconds)");
+    // schedule + running + event claim branches
+    expect(sqlText).toContain("cron_expression IS NOT NULL");
+    expect(sqlText).toContain("cron_expression IS NULL");
+    expect(sqlText).toContain("last_started_at");
+    expect(sqlText).toContain("last_finished_at");
+    expect(sqlText).toContain("max_run_seconds");
   });
 
   it("passes the batch limit as a parameter", async () => {
@@ -419,7 +450,7 @@ describe("claimDueReminders", () => {
   });
 });
 
-describe("recordPushPing", () => {
+describe("recordPushEvent / recordPushPing", () => {
   function fakePingDb() {
     const values = vi.fn().mockResolvedValue(undefined);
     const set = vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) }));
@@ -434,7 +465,20 @@ describe("recordPushPing", () => {
     };
   }
 
-  it("records an ok check row (no response time) and stamps last_pushed_at", async () => {
+  it("records an ok check row plus the event timestamp patch", async () => {
+    const fake = fakePingDb();
+    const startedAt = new Date("2026-06-01T01:00:00Z");
+    await recordPushEvent(fake.db, MONITOR_ID, "starting import", { lastStartedAt: startedAt });
+
+    expect(fake.insert).toHaveBeenCalledTimes(1);
+    expect(fake.values).toHaveBeenCalledWith(
+      expect.objectContaining({ monitorId: MONITOR_ID, ok: true, responseTimeMs: null, message: "starting import" }),
+    );
+    expect(fake.update).toHaveBeenCalledTimes(1);
+    expect(fake.set).toHaveBeenCalledWith({ lastStartedAt: startedAt });
+  });
+
+  it("recordPushPing (legacy single ping) stamps pushed + finished timestamps", async () => {
     const fake = fakePingDb();
     const pushedAt = new Date("2026-06-01T01:00:00Z");
     await recordPushPing(fake.db, MONITOR_ID, "nightly import done", pushedAt);
@@ -444,7 +488,7 @@ describe("recordPushPing", () => {
       expect.objectContaining({ monitorId: MONITOR_ID, ok: true, responseTimeMs: null, message: "nightly import done" }),
     );
     expect(fake.update).toHaveBeenCalledTimes(1);
-    expect(fake.set).toHaveBeenCalledWith({ lastPushedAt: pushedAt });
+    expect(fake.set).toHaveBeenCalledWith({ lastPushedAt: pushedAt, lastFinishedAt: pushedAt });
   });
 
   it("stores a null message when no ?msg= was supplied", async () => {

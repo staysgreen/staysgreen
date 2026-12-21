@@ -278,6 +278,98 @@ describe("createMonitorSchema — push (heartbeat) monitors", () => {
     expect(updateMonitorSchema.safeParse({ graceSeconds: null }).success).toBe(true);
     expect(updateMonitorSchema.safeParse({ graceSeconds: -5 }).success).toBe(false);
   });
+
+  it("accepts optional cron schedule + timezone + maxRunSeconds for push monitors", () => {
+    const parsed = createMonitorSchema.parse({
+      name: "nightly",
+      type: "push",
+      cronExpression: "0 2 * * *",
+      cronTimezone: "Europe/Berlin",
+      maxRunSeconds: 600,
+      graceSeconds: 300,
+    });
+    expect(parsed.cronExpression).toBe("0 2 * * *");
+    expect(parsed.cronTimezone).toBe("Europe/Berlin");
+    expect(parsed.maxRunSeconds).toBe(600);
+    expect(parsed.graceSeconds).toBe(300);
+
+    const defaults = createMonitorSchema.parse({ name: "simple", type: "push" });
+    expect(defaults.cronExpression).toBeNull();
+    expect(defaults.cronTimezone).toBeNull();
+    expect(defaults.maxRunSeconds).toBeUndefined();
+  });
+
+  it("rejects invalid cron expressions with a helpful reason", () => {
+    const wrongFields = createMonitorSchema.safeParse({
+      name: "x",
+      type: "push",
+      cronExpression: "0 0 2 * * *",
+    });
+    expect(wrongFields.success).toBe(false);
+    if (!wrongFields.success) {
+      expect(JSON.stringify(wrongFields.error.flatten())).toContain("5 fields");
+    }
+
+    const outOfRange = createMonitorSchema.safeParse({
+      name: "x",
+      type: "push",
+      cronExpression: "61 * * * *",
+    });
+    expect(outOfRange.success).toBe(false);
+    if (!outOfRange.success) {
+      expect(JSON.stringify(outOfRange.error.flatten())).toContain("Invalid cron expression");
+    }
+  });
+
+  it("validates IANA timezones and requires a cron expression when a timezone is given", () => {
+    expect(
+      createMonitorSchema.safeParse({
+        name: "x",
+        type: "push",
+        cronExpression: "0 2 * * *",
+        cronTimezone: "Not/AZone",
+      }).success,
+    ).toBe(false);
+
+    const withoutCron = createMonitorSchema.safeParse({
+      name: "x",
+      type: "push",
+      cronTimezone: "UTC",
+    });
+    expect(withoutCron.success).toBe(false);
+    if (!withoutCron.success) {
+      expect(JSON.stringify(withoutCron.error.flatten())).toContain("cronTimezone requires cronExpression");
+    }
+  });
+
+  it("rejects schedule and maxRun fields on non-push monitors", () => {
+    for (const extra of [
+      { cronExpression: "0 2 * * *" },
+      { cronTimezone: "UTC" },
+      { maxRunSeconds: 300 },
+    ]) {
+      expect(
+        createMonitorSchema.safeParse({
+          name: "x",
+          type: "http",
+          target: "https://a.b",
+          ...extra,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("validates schedule fields on update as well", () => {
+    expect(updateMonitorSchema.safeParse({ cronExpression: "*/5 * * * *" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ cronExpression: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ cronTimezone: "America/New_York" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ maxRunSeconds: 120 }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ maxRunSeconds: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ maxRunSeconds: 0 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ maxRunSeconds: 86401 }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ cronExpression: "bad" }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ cronExpression: null, cronTimezone: "UTC" }).success).toBe(false);
+  });
 });
 
 describe("httpAssertionsSchema", () => {
