@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import "./../../status.css";
 import { forwardedClientHeaders } from "../../server-ip";
+
+export const metadata: Metadata = { title: "Subscription confirmed" };
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -48,7 +51,7 @@ async function ConfirmResult({ token }: { token: string }) {
   }[state];
 
   return (
-    <main className="sp-container">
+    <main id="main-content" tabIndex={-1} className="sp-container">
       <div className={`sp-result ${state === "confirmed" || state === "already_confirmed" ? "sp-result-ok" : "sp-result-plain"}`}>
         <h1 className="sp-title">{copy.title}</h1>
         <p className="sp-muted">{copy.detail}</p>

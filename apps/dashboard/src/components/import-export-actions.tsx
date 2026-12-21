@@ -206,6 +206,7 @@ export default function ImportExportActions() {
                   type="file"
                   accept=".json,application/json"
                   className="sr-only"
+                  aria-label="Choose import file"
                   onChange={(e) => void pickFile(e.target.files?.[0])}
                   data-testid="import-file"
                 />
@@ -238,12 +239,12 @@ export default function ImportExportActions() {
                   data-testid="import-json"
                 />
                 {preview && "error" in preview && (
-                  <p className="text-[12.5px] text-down-text" data-testid="import-preview-error">
+                  <p role="alert" className="text-[12.5px] text-down-text" data-testid="import-preview-error">
                     {preview.error}
                   </p>
                 )}
                 {preview && !("error" in preview) && (
-                  <p className="text-[12.5px] text-muted-foreground" data-testid="import-preview-count">
+                  <p role="status" className="text-[12.5px] text-muted-foreground" data-testid="import-preview-count">
                     {preview.count} monitor(s) found
                     {preview.invalid > 0 && <> · {preview.invalid} missing name/target</>}
                     {preview.count > 100 && <> · over the 100 per import limit</>}

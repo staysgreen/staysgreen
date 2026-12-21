@@ -1,6 +1,11 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getAccountProfile } from "@/lib/account";
 import { ProfileForm } from "./profile-form";
+
+export const metadata: Metadata = {
+  title: "Profile",
+};
 
 export const dynamic = "force-dynamic";
 

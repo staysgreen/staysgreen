@@ -111,8 +111,8 @@ export function Activity({
       <CardHeader>
         <MicroLabel className="block">Activity</MicroLabel>
       </CardHeader>
-      <CardContent className="p-0">
-        <Table>
+      <CardContent className="p-0" aria-busy={loading || undefined}>
+        <Table aria-label="Workspace activity">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-4">When</TableHead>
@@ -168,7 +168,14 @@ export function Activity({
             )}
           </TableBody>
         </Table>
-        {loading && <Skeleton className="mx-4 mb-3 h-9" />}
+        {loading && (
+          <>
+            <Skeleton className="mx-4 mb-3 h-9" />
+            <span role="status" className="sr-only">
+              Loading more activity…
+            </span>
+          </>
+        )}
         {hasMore && !loading && (
           <div className="border-t border-border px-4 py-3 text-center">
             <Button variant="outline" size="sm" onClick={loadMore}>

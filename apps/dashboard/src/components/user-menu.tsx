@@ -42,11 +42,11 @@ export function UserMenu({ email }: { email?: string | null }) {
         <button
           type="button"
           data-testid="user-menu"
-          aria-label="Account menu"
           title={email ?? "Account menu"}
           className="inline-flex size-8 items-center justify-center rounded-full border border-border bg-muted text-[11px] font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
         >
-          {initials(email)}
+          <span aria-hidden="true">{initials(email)}</span>
+          <span className="sr-only">Account menu</span>
         </button>
       </DropdownMenuTrigger>
 

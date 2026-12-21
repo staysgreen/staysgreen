@@ -37,13 +37,21 @@ import {
 
 type TypeFilter = "all" | Monitor["type"];
 type StatusFilter = "all" | "up" | "degraded" | "down" | "paused";
-type SortKey = "name-asc" | "name-desc" | "status" | "uptime";
+type SortKey =
+  | "name-asc"
+  | "name-desc"
+  | "status-asc"
+  | "status-desc"
+  | "uptime-desc"
+  | "uptime-asc";
 
 const SORT_LABELS: Record<SortKey, string> = {
   "name-asc": "Name A–Z",
   "name-desc": "Name Z–A",
-  status: "Status",
-  uptime: "Uptime 24h",
+  "status-asc": "Status (issues first)",
+  "status-desc": "Status (healthy first)",
+  "uptime-desc": "Uptime 24h (high to low)",
+  "uptime-asc": "Uptime 24h (low to high)",
 };
 
 /** down first (needs attention), then degraded, pending, up, paused. */
@@ -54,6 +62,20 @@ const STATUS_RANK: Record<Monitor["status"], number> = {
   up: 3,
   paused: 4,
 };
+
+/** healthy first order for the descending status header toggle. */
+const STATUS_RANK_HEALTHY: Record<Monitor["status"], number> = {
+  up: 0,
+  paused: 1,
+  pending: 2,
+  degraded: 3,
+  down: 4,
+};
+
+function sortIndicator(active: boolean, direction: "ascending" | "descending" | "none") {
+  if (!active || direction === "none") return "↕";
+  return direction === "ascending" ? "↑" : "↓";
+}
 
 /**
  * Selection is cleared whenever search/filters change (not on sort): selected
@@ -104,12 +126,18 @@ export default function MonitorsList({
       switch (sort) {
         case "name-desc":
           return byName(b, a);
-        case "status":
+        case "status-asc":
           return STATUS_RANK[a.status] - STATUS_RANK[b.status] || byName(a, b);
-        case "uptime": {
-          const ua = a.uptime24h ?? -1;
-          const ub = b.uptime24h ?? -1;
-          return ub - ua || byName(a, b);
+        case "status-desc":
+          return STATUS_RANK_HEALTHY[a.status] - STATUS_RANK_HEALTHY[b.status] || byName(a, b);
+        case "uptime-desc":
+        case "uptime-asc": {
+          const ua = a.uptime24h ?? null;
+          const ub = b.uptime24h ?? null;
+          if (ua === null && ub === null) return byName(a, b);
+          if (ua === null) return 1;
+          if (ub === null) return -1;
+          return (sort === "uptime-desc" ? ub - ua : ua - ub) || byName(a, b);
         }
         default:
           return byName(a, b);
@@ -167,8 +195,28 @@ export default function MonitorsList({
 
   const selectedCount = selected.size;
 
+  function toggleSort(key: "name" | "status" | "uptime") {
+    if (key === "name") setSort(sort === "name-asc" ? "name-desc" : "name-asc");
+    else if (key === "status") setSort(sort === "status-asc" ? "status-desc" : "status-asc");
+    else setSort(sort === "uptime-desc" ? "uptime-asc" : "uptime-desc");
+  }
+
+  function ariaSort(key: "name" | "status" | "uptime"): "ascending" | "descending" | "none" {
+    if (key === "name") {
+      return sort === "name-asc" ? "ascending" : sort === "name-desc" ? "descending" : "none";
+    }
+    if (key === "status") {
+      return sort === "status-asc" ? "ascending" : sort === "status-desc" ? "descending" : "none";
+    }
+    return sort === "uptime-desc" ? "descending" : sort === "uptime-asc" ? "ascending" : "none";
+  }
+
+  function isSorted(key: "name" | "status" | "uptime"): boolean {
+    return ariaSort(key) !== "none";
+  }
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" aria-busy={busy || undefined}>
       {/* search + filters + sort */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1 basis-full sm:basis-auto sm:max-w-xs">
@@ -328,7 +376,7 @@ export default function MonitorsList({
                       (24h) · every {m.intervalSeconds}s
                     </p>
                   </div>
-                  <MonitorActions monitor={m} compact />
+                  <MonitorActions monitor={m} monitorName={m.name} compact />
                 </div>
               </div>
             );
@@ -337,7 +385,7 @@ export default function MonitorsList({
       </div>
 
       <Card className="hidden py-0 sm:block">
-        <Table>
+        <Table aria-label="Monitors">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               {canWrite && (
@@ -349,10 +397,43 @@ export default function MonitorsList({
                   />
                 </TableHead>
               )}
-              <TableHead className="w-[100px] pl-4">Status</TableHead>
-              <TableHead>Name</TableHead>
+              <TableHead className="w-[100px] pl-4" aria-sort={ariaSort("status")}>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("status")}
+                  className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                >
+                  Status
+                  <span aria-hidden="true" className="text-[11px] text-muted-foreground">
+                    {sortIndicator(isSorted("status"), ariaSort("status"))}
+                  </span>
+                </button>
+              </TableHead>
+              <TableHead aria-sort={ariaSort("name")}>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("name")}
+                  className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                >
+                  Name
+                  <span aria-hidden="true" className="text-[11px] text-muted-foreground">
+                    {sortIndicator(isSorted("name"), ariaSort("name"))}
+                  </span>
+                </button>
+              </TableHead>
               <TableHead>Target</TableHead>
-              <TableHead className="w-[90px]">24h</TableHead>
+              <TableHead className="w-[90px]" aria-sort={ariaSort("uptime")}>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("uptime")}
+                  className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                >
+                  24h
+                  <span aria-hidden="true" className="text-[11px] text-muted-foreground">
+                    {sortIndicator(isSorted("uptime"), ariaSort("uptime"))}
+                  </span>
+                </button>
+              </TableHead>
               <TableHead className="w-[80px]">Interval</TableHead>
               <TableHead className="w-[180px] pr-4 text-right">
                 <span className="sr-only">Actions</span>
@@ -435,7 +516,7 @@ export default function MonitorsList({
                       {m.intervalSeconds}s
                     </TableCell>
                     <TableCell className="py-2.5 pr-4 text-right">
-                      <MonitorActions monitor={m} compact />
+                      <MonitorActions monitor={m} monitorName={m.name} compact />
                     </TableCell>
                   </TableRow>
                 );

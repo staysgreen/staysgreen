@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 import { Card, CardContent } from "@staysgreen/ui";
 import { BrandWordmark } from "@/components/brand";
 import { OAuthConsent } from "./oauth-consent";
+
+export const metadata: Metadata = {
+  title: "Authorize access",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +45,7 @@ export default async function OAuthAuthorizePage({
         </div>
         <Card className="w-full">
           <CardContent className="py-6">
-            <p className="text-[14px] font-medium">Authorization request could not be processed</p>
+            <h1 className="text-[14px] font-medium">Authorization request could not be processed</h1>
             <p className="mt-2 text-[12.5px] text-muted-foreground">
               {body?.error_description ?? body?.error ?? "The request is invalid or expired."}
             </p>

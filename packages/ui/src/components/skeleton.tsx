@@ -12,5 +12,11 @@ export function Skeleton({
   className?: string
   style?: CSSProperties
 }) {
-  return <div className={cn("skeleton", className)} style={style} />
+  return (
+    <div
+      aria-hidden="true"
+      className={cn("skeleton", className)}
+      style={style}
+    />
+  )
 }

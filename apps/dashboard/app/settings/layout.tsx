@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { getSessionToken } from "@/lib/session";
 import { SettingsNav } from "./settings-nav";
+
+export const metadata: Metadata = {
+  title: "Settings",
+};
 
 export const dynamic = "force-dynamic";
 

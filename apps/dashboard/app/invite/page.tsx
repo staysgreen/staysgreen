@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { getSessionToken } from "@/lib/session";
@@ -5,6 +6,10 @@ import AcceptInvite from "./accept-invite";
 import { CenteredCardSkeleton } from "@/components/skeletons";
 import { Card, CardContent } from "@staysgreen/ui";
 import { BrandLockup } from "@/components/brand";
+
+export const metadata: Metadata = {
+  title: "Workspace invitation",
+};
 
 export const dynamic = "force-dynamic";
 

@@ -202,6 +202,9 @@ function WarmIncident({
 /** Aurora theme: warm gradient canvas, soft rounded cards, pill statuses. */
 export function WarmTheme(props: StatusPageThemeProps) {
   const { slug, name, logoUrl, announcement, editor, preview } = props;
+  // Previews render inside the dashboard (which already has a <main>), so
+  // use a plain container there; the public page renders the real landmark.
+  const Root = preview ? "div" : "main";
   const layout = layoutGroups({ monitors: props.monitors, groups: props.groups, order: props.order });
   const summary = summarizeStatusPage({ monitors: props.monitors, incidents: props.incidents });
   const incidents = props.incidents;
@@ -237,7 +240,10 @@ export function WarmTheme(props: StatusPageThemeProps) {
   }
 
   return (
-    <main className="spt-warm">
+    <Root
+      {...(preview ? {} : { id: "main-content", tabIndex: -1 })}
+      className="spt-warm"
+    >
       <div className="spt-warm-glow spt-warm-glow--a" aria-hidden="true" />
       <div className="spt-warm-glow spt-warm-glow--b" aria-hidden="true" />
       <div className="spt-warm-inner">
@@ -411,6 +417,6 @@ export function WarmTheme(props: StatusPageThemeProps) {
           />
         )}
       </div>
-    </main>
+    </Root>
   );
 }

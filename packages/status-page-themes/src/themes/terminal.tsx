@@ -203,6 +203,9 @@ function TerminalIncident({
 /** Terminal theme: monospace ops console with bracketed tags. */
 export function TerminalTheme(props: StatusPageThemeProps) {
   const { slug, name, logoUrl, announcement, editor, preview } = props;
+  // Previews render inside the dashboard (which already has a <main>), so
+  // use a plain container there; the public page renders the real landmark.
+  const Root = preview ? "div" : "main";
   const layout = layoutGroups({ monitors: props.monitors, groups: props.groups, order: props.order });
   const summary = summarizeStatusPage({ monitors: props.monitors, incidents: props.incidents });
   const incidents = props.incidents;
@@ -273,7 +276,10 @@ export function TerminalTheme(props: StatusPageThemeProps) {
   );
 
   return (
-    <main className="spt-terminal">
+    <Root
+      {...(preview ? {} : { id: "main-content", tabIndex: -1 })}
+      className="spt-terminal"
+    >
       <div className="spt-terminal-frame">
         <div className="spt-terminal-chrome" aria-hidden="true">
           <span className="spt-terminal-dots">
@@ -417,6 +423,6 @@ export function TerminalTheme(props: StatusPageThemeProps) {
           />
         )}
       </div>
-    </main>
+    </Root>
   );
 }

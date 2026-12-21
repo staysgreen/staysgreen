@@ -146,16 +146,19 @@ export function NotificationBell({ className }: { className?: string }) {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-label="Notifications"
+        aria-label={
+          unread > 0 ? `Notifications, ${unread} unread` : "Notifications"
+        }
         title="Notifications"
         aria-expanded={open}
+        aria-controls="notification-panel"
         className="relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
       >
-        <Bell className="size-4" />
+        <Bell className="size-4" aria-hidden="true" />
         {unread > 0 ? (
           <span
             data-testid="bell-unread-badge"
-            className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white"
+            className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium leading-none text-primary-foreground"
           >
             {unread > 9 ? "9+" : unread}
           </span>
@@ -164,7 +167,10 @@ export function NotificationBell({ className }: { className?: string }) {
 
       {open ? (
         <div
+          id="notification-panel"
           data-testid="bell-panel"
+          role="region"
+          aria-label="Notifications"
           className="fixed inset-x-2 top-14 z-50 overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-3 sm:w-96"
         >
           <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
@@ -182,7 +188,7 @@ export function NotificationBell({ className }: { className?: string }) {
 
           <div className="max-h-[70vh] overflow-y-auto overscroll-contain p-1.5 sm:max-h-96">
             {events === null ? (
-              <div className="py-9 text-center text-sm text-muted-foreground">
+              <div role="status" className="py-9 text-center text-sm text-muted-foreground">
                 {busy ? "Loading…" : "No notifications."}
               </div>
             ) : events.length === 0 ? (
@@ -205,6 +211,9 @@ export function NotificationBell({ className }: { className?: string }) {
                   >
                     <Icon className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground", iconClass)} aria-hidden="true" />
                     <span className="min-w-0 flex-1">
+                      {event.readAt === null ? (
+                        <span className="sr-only">Unread: </span>
+                      ) : null}
                       <span className="block truncate font-medium text-foreground">{event.title}</span>
                       {event.body ? (
                         <span className="mt-0.5 block line-clamp-2 text-muted-foreground">{event.body}</span>
@@ -228,6 +237,9 @@ export function NotificationBell({ className }: { className?: string }) {
           </div>
         </div>
       ) : null}
+      <span className="sr-only" aria-live="polite">
+        {unread > 0 ? `${unread} unread notification${unread === 1 ? "" : "s"}` : "No unread notifications"}
+      </span>
     </div>
   );
 }

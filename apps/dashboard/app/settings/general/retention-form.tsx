@@ -74,6 +74,7 @@ export function RetentionForm({
               step={1}
               value={value}
               disabled={locked || busy}
+              aria-describedby="retention-hint"
               onChange={(e) => setValue(e.target.value)}
             />
             <span className="text-[12.5px] text-muted-foreground">days</span>
@@ -84,6 +85,7 @@ export function RetentionForm({
             type="button"
             size="sm"
             disabled={busy || !dirty}
+            aria-busy={busy || undefined}
             onClick={() => void patch(parsed)}
           >
             {busy ? "Saving…" : "Save"}
@@ -105,7 +107,7 @@ export function RetentionForm({
         )}
       </div>
 
-      <p className="text-[12px] text-muted-foreground">
+      <p id="retention-hint" className="text-[12px] text-muted-foreground">
         Raw check results older than this are deleted automatically. Uptime
         summaries and status-page history are kept separately.
       </p>

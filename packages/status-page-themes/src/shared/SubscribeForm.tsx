@@ -19,6 +19,7 @@ export function ThemeSubscribeForm({
 }) {
   const inputId = useId();
   const titleId = useId();
+  const errorId = useId();
   const [email, setEmail] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "success" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -77,20 +78,29 @@ export function ThemeSubscribeForm({
             className="spt-subscribe-input"
             type="email"
             name="email"
+            autoComplete="email"
+            inputMode="email"
             placeholder="you@example.com"
             required
             maxLength={255}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             disabled={state === "sending"}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorId : undefined}
           />
-          <button className="spt-subscribe-button" type="submit" disabled={state === "sending"}>
+          <button
+            className="spt-subscribe-button"
+            type="submit"
+            disabled={state === "sending"}
+            aria-busy={state === "sending" || undefined}
+          >
             {state === "sending" ? "Subscribing…" : "Subscribe"}
           </button>
         </form>
       )}
       {error ? (
-        <p className="spt-subscribe-error" role="alert">
+        <p id={errorId} className="spt-subscribe-error" role="alert">
           {error}
         </p>
       ) : null}

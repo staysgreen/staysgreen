@@ -9,9 +9,11 @@ export function CreateWorkspace() {
   const router = useRouter();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setBusy(true);
     const res = await fetch("/api/workspaces", {
       method: "POST",
@@ -19,7 +21,9 @@ export function CreateWorkspace() {
       body: JSON.stringify({ name }),
     });
     if (!res.ok) {
-      toast.error("Could not create the workspace. Please try again.");
+      const message = "Could not create the workspace. Please try again.";
+      setError(message);
+      toast.error(message);
       setBusy(false);
       return;
     }
@@ -52,8 +56,13 @@ export function CreateWorkspace() {
   }
 
   return (
-    <form onSubmit={submit}>
-      <div className="mb-3 text-[13px] font-medium">New workspace</div>
+    <form onSubmit={submit} aria-busy={busy || undefined}>
+      <h2 className="mb-3 text-[13px] font-medium">New workspace</h2>
+      {error && (
+        <p role="alert" className="mb-2 text-[12.5px] text-destructive">
+          {error}
+        </p>
+      )}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
           required
@@ -61,10 +70,11 @@ export function CreateWorkspace() {
           onChange={(e) => setName(e.target.value)}
           placeholder="Team name"
           aria-label="Workspace name"
+          aria-invalid={error ? true : undefined}
           className="flex-1"
         />
-        <Button type="submit" disabled={busy} className="sm:w-auto">
-          {busy ? "..." : "Create"}
+        <Button type="submit" disabled={busy} aria-busy={busy || undefined} className="sm:w-auto">
+          {busy ? "Creating…" : "Create"}
         </Button>
       </div>
     </form>

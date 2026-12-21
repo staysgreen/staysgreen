@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import {
@@ -56,10 +57,24 @@ import {
   pushEventUrls,
 } from "@staysgreen/schedule";
 
+export const metadata: Metadata = {
+  title: "Monitor details",
+};
+
 export const dynamic = "force-dynamic";
 
 const WINDOWS = ["24h", "7d", "30d"] as const;
 type WindowKey = (typeof WINDOWS)[number];
+
+function bucketSummary(buckets: UptimeBucket[], window: WindowKey): string {
+  const noData = buckets.filter((b) => b.uptime === null).length;
+  const measured = buckets.filter((b): b is UptimeBucket & { uptime: number } => b.uptime !== null);
+  if (measured.length === 0) return "no data recorded yet";
+  const lowest = Math.min(...measured.map((b) => b.uptime));
+  const lowestLabel = window === "24h" ? "hour" : "day";
+  const noDataText = noData > 0 ? `, ${noData} ${lowestLabel}${noData === 1 ? "" : "s"} without data` : "";
+  return `${measured.length} ${lowestLabel}${measured.length === 1 ? "" : "s"} with data, lowest ${lowest}%${noDataText}`;
+}
 
 function parseWindow(raw: string | undefined): WindowKey {
   return raw === "7d" || raw === "30d" ? raw : "24h";
@@ -243,7 +258,7 @@ async function MonitorDetailContent({
             />
           )}
         </div>
-        <MonitorActions monitor={monitor} />
+        <MonitorActions monitor={monitor} monitorName={monitor.name} />
       </div>
       <p className="mb-8 break-words font-mono text-[12.5px] text-muted-foreground">
         <span className="font-sans">
@@ -282,8 +297,8 @@ async function MonitorDetailContent({
         {monitor.type === "push"
           ? ` · grace ${monitor.graceSeconds ?? monitor.intervalSeconds}s${monitor.graceSeconds == null ? " (default)" : ""}`
           : ""}
-        {monitor.slackWebhookUrl ? " · slack ✓" : ""}
-        {monitor.telegramChatId ? " · telegram ✓" : ""}
+        {monitor.slackWebhookUrl ? " · slack linked" : ""}
+        {monitor.telegramChatId ? " · telegram linked" : ""}
         {channelNames.length > 0 ? ` · ${channelNames.join(", ")}` : ""}
         {monitor.keyword
           ? ` · keyword ${
@@ -322,7 +337,7 @@ async function MonitorDetailContent({
         {monitor.type === "http" && monitor.httpHeaders && Object.keys(monitor.httpHeaders).length > 0
           ? ` · ${Object.keys(monitor.httpHeaders).length} header${Object.keys(monitor.httpHeaders).length === 1 ? "" : "s"}`
           : ""}
-        {monitor.type === "http" && monitor.httpBody ? " · body ✓" : ""}
+        {monitor.type === "http" && monitor.httpBody ? " · custom body" : ""}
         {monitor.type === "http" && monitor.httpExpectedStatus
           ? ` · expect ${monitor.httpExpectedStatus}`
           : ""}
@@ -387,7 +402,7 @@ async function MonitorDetailContent({
                 : `failures before down`
             }
             value={`${monitor.consecutiveFailures}/${monitor.failureThreshold}`}
-            className={monitor.status === "down" ? undefined : "text-amber-600 dark:text-amber-400"}
+            className={monitor.status === "down" ? undefined : "text-pending-text"}
           />
         )}
         {monitor.responseTimeThresholdMs != null && (monitor.consecutiveSlow ?? 0) > 0 && (
@@ -433,13 +448,14 @@ async function MonitorDetailContent({
       {/* Uptime */}
       <Card className="mb-4">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border py-3">
-          <CardTitle className="text-[13px] font-medium">Uptime</CardTitle>
+          <CardTitle as="h2" className="text-[13px] font-medium">Uptime</CardTitle>
           <div className="flex items-center gap-1">
             {WINDOWS.map((w) => (
               <Link
                 key={w}
                 href={`/monitors/${id}?window=${w}`}
                 title={`Show ${w} bar strip`}
+                aria-current={w === window ? "page" : undefined}
                 className={`chip ${w === window ? "chip-active" : ""}`}
               >
                 {w} <strong>{chipText(windowValue(windows, w))}</strong>
@@ -454,7 +470,11 @@ async function MonitorDetailContent({
             </p>
           ) : (
             <>
-              <div className="bar-strip">
+              <div
+                className="bar-strip"
+                role="img"
+                aria-label={`Uptime over ${window}: ${bucketSummary(buckets, window)}`}
+              >
                 {buckets.map((b) => (
                   <div
                     key={b.start}
@@ -466,23 +486,23 @@ async function MonitorDetailContent({
               {/* legend */}
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="size-2 rounded-[2px] bg-bar-ok" />
+                  <span aria-hidden="true" className="size-2 rounded-[2px] bg-bar-ok" />
                   100%
                 </span>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="size-2 rounded-[2px] bg-bar-warn" />
+                  <span aria-hidden="true" className="size-2 rounded-[2px] bg-bar-warn" />
                   99–99.9%
                 </span>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="size-2 rounded-[2px] bg-bar-bad" />
+                  <span aria-hidden="true" className="size-2 rounded-[2px] bg-bar-bad" />
                   95–99%
                 </span>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="size-2 rounded-[2px] bg-bar-crit" />
+                  <span aria-hidden="true" className="size-2 rounded-[2px] bg-bar-crit" />
                   &lt; 95%
                 </span>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="size-2 rounded-[2px] bg-bar-none" />
+                  <span aria-hidden="true" className="size-2 rounded-[2px] bg-bar-none" />
                   no data
                 </span>
                 <span className="ml-auto whitespace-nowrap">{window} window</span>
@@ -503,7 +523,7 @@ async function MonitorDetailContent({
       {/* Recent checks */}
       <Card className="mb-4 py-0">
         <CardHeader className="border-b border-border py-3">
-          <CardTitle className="text-[13px] font-medium">
+          <CardTitle as="h2" className="text-[13px] font-medium">
             Recent checks
           </CardTitle>
         </CardHeader>
@@ -513,7 +533,7 @@ async function MonitorDetailContent({
               No checks recorded yet — waiting for the worker.
             </p>
           ) : (
-            <Table>
+            <Table aria-label="Recent checks">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-4">Time</TableHead>
@@ -607,7 +627,7 @@ async function MonitorDetailContent({
       {/* Incidents */}
       <Card className="py-0">
         <CardHeader className="border-b border-border py-3">
-          <CardTitle className="text-[13px] font-medium">Incidents</CardTitle>
+          <CardTitle as="h2" className="text-[13px] font-medium">Incidents</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           <IncidentsTable monitorId={monitor.id} incidents={incidents} />

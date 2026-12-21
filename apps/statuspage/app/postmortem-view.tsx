@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { MarkdownLite } from "./markdown";
+import { themeForBackground } from "./a11y";
 import type { PublicPostmortem } from "./view";
 
 function fmt(iso: string): string {
@@ -16,13 +17,19 @@ export function PostmortemArticle({
 }) {
   const accent = postmortem.accentColor?.trim();
   const background = postmortem.backgroundColor?.trim();
+  const forcedTheme = themeForBackground(background);
   const style = {
     ...(accent ? ({ "--sp-accent": accent } as CSSProperties) : {}),
     ...(background ? ({ "--sp-bg": background } as CSSProperties) : {}),
   };
 
   return (
-    <main className="sp-container sp-postmortem-page" style={style}>
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className={`sp-container sp-postmortem-page${forcedTheme ? ` sp-theme-${forcedTheme}` : ""}`}
+      style={style}
+    >
       <header className="sp-header sp-postmortem-header">
         <a className="sp-back-link" href={backHref}>
           ← {postmortem.pageName}

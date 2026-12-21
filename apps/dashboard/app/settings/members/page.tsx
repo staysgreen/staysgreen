@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import {
   apiFetch,
@@ -19,6 +20,10 @@ import {
   TableHeader,
   TableRow,
 } from "@staysgreen/ui";
+
+export const metadata: Metadata = {
+  title: "Members & access",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -111,6 +116,7 @@ export default async function MembersSettingsPage({
                     <MemberRoleSelect
                       workspaceId={id}
                       memberUserId={m.userId}
+                      memberEmail={m.email}
                       role={m.role}
                       canGrantOwner={myRole === "owner"}
                     />
@@ -131,6 +137,7 @@ export default async function MembersSettingsPage({
                     <MemberActions
                       workspaceId={id}
                       memberUserId={m.userId}
+                      memberEmail={m.email}
                       disabled={m.role === "owner" || m.userId === me?.id}
                     />
                   )}
@@ -139,7 +146,7 @@ export default async function MembersSettingsPage({
             ))}
           </ul>
           <div className="hidden sm:block">
-            <Table>
+            <Table aria-label="Workspace members">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-4">E-mail</TableHead>
@@ -162,6 +169,7 @@ export default async function MembersSettingsPage({
                         <MemberRoleSelect
                           workspaceId={id}
                           memberUserId={m.userId}
+                          memberEmail={m.email}
                           role={m.role}
                           canGrantOwner={myRole === "owner"}
                         />
@@ -184,6 +192,7 @@ export default async function MembersSettingsPage({
                         <MemberActions
                           workspaceId={id}
                           memberUserId={m.userId}
+                          memberEmail={m.email}
                           disabled={m.role === "owner" || m.userId === me?.id}
                         />
                       </TableCell>

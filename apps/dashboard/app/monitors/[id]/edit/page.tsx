@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { apiFetch, type Monitor } from "@/lib/api";
 import MonitorForm from "../../new/monitor-form";
@@ -11,6 +12,10 @@ import {
   Card,
   CardContent,
 } from "@staysgreen/ui";
+
+export const metadata: Metadata = {
+  title: "Edit monitor",
+};
 
 export const dynamic = "force-dynamic";
 

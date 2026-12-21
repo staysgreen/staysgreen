@@ -50,12 +50,23 @@ export default function StatusPageActions({
   const size = compact ? "sm" : "default";
 
   return (
-    <span className={compact ? "inline-flex flex-wrap gap-1" : "inline-flex flex-nowrap gap-1.5"}>
+    <span
+      className={
+        compact
+          ? "inline-flex max-w-full flex-wrap gap-1"
+          : "inline-flex max-w-full flex-nowrap gap-1.5"
+      }
+    >
       <Button variant="outline" size={size} asChild>
-        <Link href={`/status-pages/${page.id}`}>Design</Link>
+        <Link href={`/status-pages/${page.id}`} aria-label={`Design ${page.name} status page`}>
+          Design
+        </Link>
       </Button>
       <Button variant="outline" size={size} asChild>
-        <Link href={`/status-pages/${page.id}/subscribers`}>
+        <Link
+          href={`/status-pages/${page.id}/subscribers`}
+          aria-label={`Subscribers for ${page.name} status page`}
+        >
           <Users data-icon="inline-start" />
           Subscribers
         </Link>
@@ -64,12 +75,23 @@ export default function StatusPageActions({
       {publicUrlBase && (
         <>
           <Button variant="outline" size={size} asChild>
-            <a href={`${publicUrlBase}/${page.slug}`} target="_blank" rel="noreferrer">
+            <a
+              href={`${publicUrlBase}/${page.slug}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`View ${page.name} public status page (opens in a new tab)`}
+            >
               <ExternalLink data-icon="inline-start" />
               View
             </a>
           </Button>
-          <Button variant="outline" size={size} onClick={copyFeedUrl} title={`${publicUrlBase}/${page.slug}/feed.xml`}>
+          <Button
+            variant="outline"
+            size={size}
+            onClick={copyFeedUrl}
+            title={`${publicUrlBase}/${page.slug}/feed.xml`}
+            aria-label={`Copy RSS feed URL for ${page.name}`}
+          >
             <Rss data-icon="inline-start" />
             Feed
           </Button>
@@ -77,7 +99,12 @@ export default function StatusPageActions({
       )}
       <ConfirmAction
         trigger={
-          <Button variant="destructive" size={size} disabled={busy}>
+          <Button
+            variant="destructive"
+            size={size}
+            disabled={busy}
+            aria-label={`Delete ${page.name} status page`}
+          >
             Delete
           </Button>
         }

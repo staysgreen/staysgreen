@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getAccountProfile } from "@/lib/account";
 import { SessionsList, type AccountSession } from "./sessions-list";
+
+export const metadata: Metadata = {
+  title: "Sessions",
+};
 
 export const dynamic = "force-dynamic";
 

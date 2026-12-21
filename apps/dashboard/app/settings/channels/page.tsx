@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
@@ -24,6 +25,10 @@ import {
   TableHeader,
   TableRow,
 } from "@staysgreen/ui";
+
+export const metadata: Metadata = {
+  title: "Notification channels",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -169,7 +174,7 @@ export default async function NotificationChannelsPage({
           </div>
 
           <Card className="hidden py-0 lg:block">
-          <Table>
+          <Table aria-label="Notification channels">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-[120px] pl-4">Type</TableHead>

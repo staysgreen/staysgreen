@@ -27,11 +27,13 @@ const ROLE_ERRORS: Record<string, string> = {
 export function MemberRoleSelect({
   workspaceId,
   memberUserId,
+  memberEmail,
   role,
   canGrantOwner = false,
 }: {
   workspaceId: string;
   memberUserId: string;
+  memberEmail?: string;
   role: string;
   /** Only owners may assign the owner role. */
   canGrantOwner?: boolean;
@@ -66,7 +68,9 @@ export function MemberRoleSelect({
     <div className="inline-flex flex-col items-start">
       <Select value={value} onValueChange={(v) => void change(v)} disabled={saving}>
         <SelectTrigger
-          aria-label={`Role for member ${memberUserId}`}
+          aria-label={`Role for ${memberEmail ?? memberUserId}`}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `role-error-${memberUserId}` : undefined}
           className="h-7 w-[120px] text-[12.5px]"
         >
           <SelectValue />
@@ -80,7 +84,11 @@ export function MemberRoleSelect({
           ))}
         </SelectContent>
       </Select>
-      {error && <p className="mt-1 text-[11px] text-down-text">{error}</p>}
+      {error && (
+        <p id={`role-error-${memberUserId}`} role="alert" className="mt-1 text-[11px] text-down-text">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -88,10 +96,12 @@ export function MemberRoleSelect({
 export function MemberActions({
   workspaceId,
   memberUserId,
+  memberEmail,
   disabled,
 }: {
   workspaceId: string;
   memberUserId: string;
+  memberEmail?: string;
   disabled?: boolean;
 }) {
   const router = useRouter();
@@ -118,11 +128,16 @@ export function MemberActions({
   return (
     <ConfirmAction
       trigger={
-        <Button variant="destructive" size="sm" disabled={busy}>
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={busy}
+          aria-label={`Remove member ${memberEmail ?? memberUserId}`}
+        >
           Remove
         </Button>
       }
-      title="Remove this member?"
+      title={memberEmail ? `Remove ${memberEmail}?` : "Remove this member?"}
       description="They will immediately lose access to this workspace and its monitors."
       confirmLabel="Remove"
       onConfirm={remove}

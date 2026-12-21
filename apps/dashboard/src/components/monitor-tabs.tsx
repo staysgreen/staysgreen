@@ -22,7 +22,8 @@ export function MonitorTabs() {
   const pathname = usePathname();
 
   return (
-    <div
+    <nav
+      aria-label="Monitor sections"
       data-testid="monitor-tabs"
       className="mb-6 flex items-center gap-5 border-b border-border"
     >
@@ -44,6 +45,6 @@ export function MonitorTabs() {
           </Link>
         );
       })}
-    </div>
+    </nav>
   );
 }

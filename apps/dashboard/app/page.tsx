@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -21,6 +22,10 @@ import { MonitorTemplateIcon } from "@/components/monitor-template-icon";
 import { MonitorsPageSkeleton } from "@/components/skeletons";
 import { Button, Card, CardContent } from "@staysgreen/ui";
 import { Activity, ArrowRight, Plus } from "lucide-react";
+
+export const metadata: Metadata = {
+  title: "Monitors",
+};
 
 export const dynamic = "force-dynamic";
 

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getActiveWorkspace } from "@/lib/active-workspace";
@@ -7,6 +8,10 @@ import {
   type McpTokenItem,
 } from "./mcp-types";
 import { McpAccess } from "./mcp-access";
+
+export const metadata: Metadata = {
+  title: "MCP & AI access",
+};
 
 export const dynamic = "force-dynamic";
 

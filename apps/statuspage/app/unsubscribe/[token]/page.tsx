@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import "./../../status.css";
 import { forwardedClientHeaders } from "../../server-ip";
+
+export const metadata: Metadata = { title: "Unsubscribe" };
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
@@ -27,7 +30,7 @@ async function UnsubscribeResult({ token }: { token: string }) {
   }
 
   return (
-    <main className="sp-container">
+    <main id="main-content" tabIndex={-1} className="sp-container">
       <div className={`sp-result ${state === "unsubscribed" ? "sp-result-ok" : "sp-result-plain"}`}>
         <h1 className="sp-title">{state === "unsubscribed" ? "You've been unsubscribed" : "Link invalid"}</h1>
         <p className="sp-muted">

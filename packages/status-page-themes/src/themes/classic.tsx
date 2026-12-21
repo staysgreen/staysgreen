@@ -194,6 +194,9 @@ function ClassicIncident({
 /** Default theme: the original StaysGreen status page, refactored verbatim. */
 export function ClassicTheme(props: StatusPageThemeProps) {
   const { slug, name, logoUrl, announcement, editor, preview } = props;
+  // Previews render inside the dashboard (which already has a <main>), so
+  // use a plain container there; the public page renders the real landmark.
+  const Root = preview ? "div" : "main";
   const layout = layoutGroups({ monitors: props.monitors, groups: props.groups, order: props.order });
   const summary = summarizeStatusPage({ monitors: props.monitors, incidents: props.incidents });
   const incidents = props.incidents;
@@ -250,7 +253,10 @@ export function ClassicTheme(props: StatusPageThemeProps) {
   );
 
   return (
-    <main className="spt-classic">
+    <Root
+      {...(preview ? {} : { id: "main-content", tabIndex: -1 })}
+      className="spt-classic"
+    >
       <header className="spt-classic-header">
         {logoNode}
         {titleNode}
@@ -369,6 +375,6 @@ export function ClassicTheme(props: StatusPageThemeProps) {
           preview={preview}
         />
       )}
-    </main>
+    </Root>
   );
 }

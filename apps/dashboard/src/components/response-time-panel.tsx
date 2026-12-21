@@ -114,7 +114,7 @@ export default function ResponseTimePanel({
   return (
     <Card className="mb-4" aria-busy={loading}>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border py-3">
-        <CardTitle className="text-[13px] font-medium">Response time</CardTitle>
+        <CardTitle as="h2" className="text-[13px] font-medium">Response time</CardTitle>
         <div className="flex items-center gap-1">
           <div
             className="flex items-center gap-1"
@@ -142,6 +142,7 @@ export default function ResponseTimePanel({
             onClick={onRefresh}
             title="Refresh response time data"
             aria-label="Refresh response time data"
+            aria-busy={loading || undefined}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <RefreshCw
@@ -156,6 +157,7 @@ export default function ResponseTimePanel({
           "py-4 transition-opacity",
           loading && "opacity-60",
         )}
+        aria-busy={loading || undefined}
       >
         <div className="mb-5 flex flex-wrap items-center gap-x-9 gap-y-4">
           <Stat

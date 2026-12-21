@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { API_URL, apiFetch, type Monitor, type StatusPage } from "@/lib/api";
@@ -5,6 +6,10 @@ import { getSessionToken } from "@/lib/session";
 import { DesignerSkeleton } from "@/components/skeletons";
 import StatusPageDesigner from "../designer";
 import type { PublicHistory, PublicPage } from "../editor-helpers";
+
+export const metadata: Metadata = {
+  title: "Status page designer",
+};
 
 export const dynamic = "force-dynamic";
 

@@ -34,7 +34,7 @@
   --muted-foreground: #666666;
   --accent: #f5f5f5;
   --accent-foreground: #171717;
-  --destructive: #e5484d;
+  --destructive: #b42318;
   --destructive-foreground: #ffffff;
   --border: #eaeaea;
   --input: #e5e5e5;
@@ -42,11 +42,11 @@
 
   /* Semantic status — used only for meaning */
   --status-up: #30a46c;
-  --status-up-text: #218358;
+  --status-up-text: #187a4d;
   --status-degraded: #ca8a04;
   --status-degraded-text: #854d0e;
   --status-down: #e5484d;
-  --status-down-text: #ce2c31;
+  --status-down-text: #c1282d;
   --status-paused: #999999;
   --status-pending: #d97706;
   --status-pending-text: #9a5b00;
@@ -96,8 +96,8 @@
   --muted-foreground: #a1a1a1;
   --accent: #1c1c1c;
   --accent-foreground: #ededed;
-  --destructive: #e5484d;
-  --destructive-foreground: #ffffff;
+  --destructive: #ff8a8a;
+  --destructive-foreground: #171717;
   --border: #262626;
   --input: #2b2b2b;
   --ring: #ededed;
@@ -243,6 +243,24 @@
   h1 {
     letter-spacing: -0.02em;
   }
+  /* Visible keyboard focus for plain links/buttons that don't use one of the
+     shadcn primitives (which supply their own focus-visible ring). */
+  :where(a, button, summary, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  /* Respect the OS reduced-motion preference for every animation/transition
+     (Radix dialogs, Tailwind utilities, sonner toasts and skeletons). */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
 
 /*
@@ -335,6 +353,10 @@
 .chip:hover {
   color: var(--foreground);
   border-color: var(--input);
+}
+.chip:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .chip strong {
   color: var(--foreground);

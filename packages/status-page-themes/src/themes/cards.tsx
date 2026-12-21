@@ -204,6 +204,9 @@ function CardsIncident({
 /** Bento theme: bold hero summary + responsive grid of monitor cards. */
 export function CardsTheme(props: StatusPageThemeProps) {
   const { slug, name, logoUrl, announcement, editor, preview } = props;
+  // Previews render inside the dashboard (which already has a <main>), so
+  // use a plain container there; the public page renders the real landmark.
+  const Root = preview ? "div" : "main";
   const layout = layoutGroups({ monitors: props.monitors, groups: props.groups, order: props.order });
   const summary = summarizeStatusPage({ monitors: props.monitors, incidents: props.incidents });
   const incidents = props.incidents;
@@ -248,7 +251,10 @@ export function CardsTheme(props: StatusPageThemeProps) {
   }
 
   return (
-    <main className="spt-cards">
+    <Root
+      {...(preview ? {} : { id: "main-content", tabIndex: -1 })}
+      className="spt-cards"
+    >
       <header className="spt-cards-topbar">
         <div className="spt-cards-brand">
           {logoNode}
@@ -432,6 +438,6 @@ export function CardsTheme(props: StatusPageThemeProps) {
           preview={preview}
         />
       )}
-    </main>
+    </Root>
   );
 }

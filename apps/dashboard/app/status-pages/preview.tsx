@@ -303,10 +303,26 @@ export default function SpPreview({
           ) : (
             <span
               className={`${className} spt-editor-group-title`}
-              title={canManageGroups && onRenameGroup ? "Double-click to rename" : undefined}
+              title={
+                canManageGroups && onRenameGroup
+                  ? "Double-click or press Enter to rename"
+                  : undefined
+              }
+              role={canManageGroups && onRenameGroup ? "button" : undefined}
+              tabIndex={canManageGroups && onRenameGroup ? 0 : undefined}
               onDoubleClick={
                 canManageGroups && onRenameGroup
                   ? () => setRenamingGroupId(group.id)
+                  : undefined
+              }
+              onKeyDown={
+                canManageGroups && onRenameGroup
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === "F2") {
+                        e.preventDefault();
+                        setRenamingGroupId(group.id);
+                      }
+                    }
                   : undefined
               }
             >

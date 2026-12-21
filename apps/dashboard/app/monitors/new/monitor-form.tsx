@@ -2,7 +2,6 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
 import {
   Button,
   Checkbox,
@@ -20,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@staysgreen/ui";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   CRON_SYNTAX_HELP,
@@ -268,6 +268,7 @@ export default function MonitorForm({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [telegramEnabled, setTelegramEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   // Relational notification channels (multi-select dropdown)
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [channelIds, setChannelIds] = useState<string[]>(
@@ -400,12 +401,14 @@ export default function MonitorForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setFormError(null);
     const reminder = parseReminderPolicy({
       alertReminderMinutes,
       maxReminders,
       escalationChannelId,
     });
     if (!reminder.ok) {
+      setFormError(reminder.error);
       toast.error(reminder.error);
       return;
     }
@@ -413,10 +416,11 @@ export default function MonitorForm({
       const errors = validateAssertionRows(assertions);
       if (hasAssertionErrors(errors) || assertionSizeError) {
         setShowAssertionErrors(true);
-        toast.error(
+        const message =
           assertionSizeError ??
-            "Fix the highlighted response assertion fields and try again.",
-        );
+          "Fix the highlighted response assertion fields and try again.";
+        setFormError(message);
+        toast.error(message);
         return;
       }
     }
@@ -426,7 +430,9 @@ export default function MonitorForm({
           ...prev,
           cronExpression: [cronValidation.error ?? "Invalid cron expression."],
         }));
-        toast.error(cronValidation.error ?? "Invalid cron expression.");
+        const message = cronValidation.error ?? "Invalid cron expression.";
+        setFormError(message);
+        toast.error(message);
         return;
       }
       if (cronTrim && tzValidation && !tzValidation.ok) {
@@ -434,15 +440,18 @@ export default function MonitorForm({
           ...prev,
           cronTimezone: [tzValidation.error ?? "Invalid timezone."],
         }));
-        toast.error(tzValidation.error ?? "Invalid timezone.");
+        const message = tzValidation.error ?? "Invalid timezone.";
+        setFormError(message);
+        toast.error(message);
         return;
       }
       if (fieldErrors.cronExpression?.length || fieldErrors.cronTimezone?.length) {
-        toast.error(
+        const message =
           fieldErrors.cronExpression?.[0] ??
-            fieldErrors.cronTimezone?.[0] ??
-            "Check the schedule fields.",
-        );
+          fieldErrors.cronTimezone?.[0] ??
+          "Check the schedule fields.";
+        setFormError(message);
+        toast.error(message);
         return;
       }
     }
@@ -521,12 +530,13 @@ export default function MonitorForm({
       setFieldErrors(nextFieldErrors);
       const fieldErrors = Object.values(nextFieldErrors).flat();
       const firstError = fieldErrors[0] ?? errorBody?.details?.formErrors?.[0];
-      toast.error(
+      const message =
         firstError ??
-          (editing
-            ? "Monitor could not be saved. Check the fields and try again."
-            : "Could not create the monitor. Check the fields and try again."),
-      );
+        (editing
+          ? "Monitor could not be saved. Check the fields and try again."
+          : "Could not create the monitor. Check the fields and try again.");
+      setFormError(message);
+      toast.error(message);
       setBusy(false);
       return;
     }
@@ -565,11 +575,10 @@ export default function MonitorForm({
               : "example.com";
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} aria-busy={busy || undefined}>
       {!editing && (
         <TemplatePicker selectedId={selectedTemplateId} onSelect={applyTemplate} />
       )}
-
       <div className="mb-4">
         <Label htmlFor="m-name" className="text-[13px]">
           Name
@@ -940,8 +949,9 @@ export default function MonitorForm({
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="e.g. 200 OK"
             className="mt-1.5 font-mono text-[13px]"
+            aria-describedby="m-keyword-hint"
           />
-          <p className="mt-1.5 text-[12px] text-muted-foreground">
+          <p id="m-keyword-hint" className="mt-1.5 text-[12px] text-muted-foreground">
             The check fails if the response body{" "}
             {invertKeyword ? "contains" : "does not contain"} the keyword.
           </p>
@@ -1007,8 +1017,9 @@ export default function MonitorForm({
         <div className="mb-4">
           <button
             type="button"
-            className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+            className="flex items-center gap-1.5 rounded-sm text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1"
             aria-expanded={advancedOpen}
+            aria-controls="m-http-advanced"
             data-testid="advanced-http-toggle"
             onClick={() => setAdvancedOpen(!advancedOpen)}
           >
@@ -1018,7 +1029,7 @@ export default function MonitorForm({
             Advanced HTTP options
           </button>
           {advancedOpen && (
-            <div className="mt-3 space-y-3 rounded-md border border-border p-3">
+            <div id="m-http-advanced" className="mt-3 space-y-3 rounded-md border border-border p-3">
               <div>
                 <Label htmlFor="m-http-method">Method</Label>
                 <Select value={httpMethod} onValueChange={setHttpMethod}>
@@ -1050,10 +1061,11 @@ export default function MonitorForm({
                   value={httpBody}
                   maxLength={8192}
                   disabled={httpMethod === "GET" || httpMethod === "HEAD"}
+                  aria-describedby="m-http-body-hint"
                   className="mt-1.5 w-full rounded-md border border-input bg-background p-2 font-mono text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                   onChange={(e) => setHttpBody(e.target.value)}
                 />
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p id="m-http-body-hint" className="mt-1 text-xs text-muted-foreground">
                   Not allowed for GET/HEAD. Content-Type defaults to
                   application/json when the body parses as JSON, else text/plain;
                   charset=utf-8 — set a Content-Type header to override.
@@ -1069,9 +1081,10 @@ export default function MonitorForm({
                   placeholder="2xx"
                   maxLength={200}
                   className="mt-1.5 w-full font-mono text-[13px] sm:w-56"
+                  aria-describedby="m-http-expected-status-hint"
                   onChange={(e) => setHttpExpectedStatus(e.target.value)}
                 />
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p id="m-http-expected-status-hint" className="mt-1 text-xs text-muted-foreground">
                   Comma-separated: a code (200), a class (2xx), an inclusive
                   range (200-299) or a mix (204,301). Empty = 2xx.
                 </p>
@@ -1181,9 +1194,10 @@ export default function MonitorForm({
                 value={graceSeconds}
                 onChange={(e) => setGraceSeconds(e.target.value)}
                 placeholder={interval || "60"}
+                aria-describedby="m-grace-hint"
                 className="mt-1.5 w-full font-mono text-[13px] sm:w-32"
               />
-              <p className="mt-1 text-[11.5px] text-muted-foreground">
+              <p id="m-grace-hint" className="mt-1 text-[11.5px] text-muted-foreground">
                 {cronTrim
                   ? `Tolerance after each expected run before the monitor is marked down (${graceSeconds ? `${graceSeconds}s` : `${interval || "60"}s default`}).`
                   : `Extra tolerance beyond the interval (${interval || "60"}s interval + ${graceSeconds ? `${graceSeconds}s` : `${interval || "60"}s default`} grace).`}
@@ -1207,9 +1221,10 @@ export default function MonitorForm({
                 value={maxRunSeconds}
                 onChange={(e) => setMaxRunSeconds(e.target.value)}
                 placeholder={`${Number(interval || 60) + Number(graceSeconds || interval || 60)}`}
+                aria-describedby="m-max-run-hint"
                 className="mt-1.5 w-full font-mono text-[13px] sm:w-32"
               />
-              <p className="mt-1 text-[11.5px] text-muted-foreground">
+              <p id="m-max-run-hint" className="mt-1 text-[11.5px] text-muted-foreground">
                 A started run (?event=start) with no finish ping within this
                 window marks the monitor down. Default: interval + grace.
               </p>
@@ -1289,8 +1304,9 @@ export default function MonitorForm({
           value={failureThreshold}
           onChange={(e) => setFailureThreshold(e.target.value)}
           className="mt-1.5 w-24 font-mono text-[13px]"
+          aria-describedby="m-failure-threshold-hint"
         />
-        <p className="mt-1 text-[11.5px] text-muted-foreground">
+        <p id="m-failure-threshold-hint" className="mt-1 text-[11.5px] text-muted-foreground">
           Consecutive failed checks required before the monitor is marked down
           (1 = alert on the first failure; 3–5 recommended for flaky targets).
           {type !== "push" && Number(minFailedRegions) > 1
@@ -1458,7 +1474,7 @@ export default function MonitorForm({
         </div>
       </div>
 
-      <p className="mb-4 text-[13px] font-medium">Notifications</p>
+      <h2 className="mb-4 text-[13px] font-medium">Notifications</h2>
       <p className="-mt-2 mb-4 text-[12px] text-muted-foreground">
         Sent when an incident opens and when it resolves. Manage destinations in{" "}
         <a href="/settings/channels" className="underline underline-offset-4">
@@ -1468,7 +1484,7 @@ export default function MonitorForm({
       </p>
 
       <div className="mb-6">
-        <Label className="text-[13px]">Channels</Label>
+        <Label id="m-channels-label" className="text-[13px]">Channels</Label>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -1476,8 +1492,11 @@ export default function MonitorForm({
               variant="outline"
               className="mt-1.5 w-full justify-between font-normal"
               data-testid="channel-select-trigger"
+              aria-labelledby="m-channels-label m-channels-value"
             >
-              <span className="truncate">{channelTriggerLabel()}</span>
+              <span id="m-channels-value" className="truncate">
+                {channelTriggerLabel()}
+              </span>
               <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
@@ -1579,12 +1598,21 @@ export default function MonitorForm({
         </div>
       )}
 
+      {formError && (
+        <p
+          role="alert"
+          className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+        >
+          {formError}
+        </p>
+      )}
+
       <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
         <Button type="button" variant="ghost" onClick={() => router.back()}>
           Cancel
         </Button>
-        <Button type="submit" disabled={busy}>
-          {busy ? "..." : editing ? "Save changes" : "Create monitor"}
+        <Button type="submit" disabled={busy} aria-busy={busy || undefined}>
+          {busy ? (editing ? "Saving…" : "Creating…") : editing ? "Save changes" : "Create monitor"}
         </Button>
       </div>
     </form>

@@ -14,9 +14,12 @@ import type { Monitor } from "@/lib/api";
 export default function MonitorActions({
   monitor,
   compact = false,
+  monitorName,
 }: {
   monitor: Pick<Monitor, "id" | "name" | "status" | "snoozedUntil" | "snoozeReason">;
   compact?: boolean;
+  /** Accessible name context when several rows render the same controls. */
+  monitorName?: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -55,14 +58,18 @@ export default function MonitorActions({
   // Compact rows collapse the labels to icons on phones so the monitor name
   // keeps most of the width; full-size actions (detail page) always show text.
   const labelClass = compact ? "hidden sm:inline" : "";
+  const suffix = monitorName ? ` ${monitorName}` : "";
 
   return (
-    <span className={compact ? "inline-flex gap-1" : "inline-flex flex-wrap justify-end gap-1.5"}>
+    <span
+      className={compact ? "inline-flex gap-1" : "inline-flex flex-wrap justify-end gap-1.5"}
+      aria-busy={busy || undefined}
+    >
       <Button
         variant="outline"
         size={size}
         asChild
-        aria-label="Edit monitor"
+        aria-label={`Edit monitor${suffix}`}
       >
         <Link href={`/monitors/${monitor.id}/edit`}>
           <Pencil data-icon="inline-start" />
@@ -75,7 +82,7 @@ export default function MonitorActions({
           variant="outline"
           size={size}
           disabled={busy}
-          aria-label="Resume monitor"
+          aria-label={`Resume monitor${suffix}`}
           onClick={() => patch({ status: "pending" })}
         >
           <Play data-icon="inline-start" />
@@ -86,7 +93,7 @@ export default function MonitorActions({
           variant="outline"
           size={size}
           disabled={busy}
-          aria-label="Pause monitor"
+          aria-label={`Pause monitor${suffix}`}
           onClick={() => patch({ status: "paused" })}
         >
           <Pause data-icon="inline-start" />
@@ -99,13 +106,13 @@ export default function MonitorActions({
             variant="destructive"
             size={size}
             disabled={busy}
-            aria-label="Delete monitor"
+            aria-label={`Delete monitor${suffix}`}
           >
             <Trash2 data-icon="inline-start" />
             <span className={labelClass}>Delete</span>
           </Button>
         }
-        title="Delete this monitor?"
+        title={monitorName ? `Delete "${monitorName}"?` : "Delete this monitor?"}
         description="This permanently removes the monitor and all of its check history."
         confirmLabel="Delete"
         onConfirm={remove}

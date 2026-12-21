@@ -5,10 +5,15 @@ import { feedUrlFor, fetchPublicHistory, fetchPublicPage, parseHistoryPage, Stat
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-/** Feed auto-discovery <link rel="alternate"> in the document head. */
+/** Page title from the public page name + feed auto-discovery <link rel="alternate">. */
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
+  const page = await fetchPublicPage(slug);
   return {
+    title: page?.name ?? "Status page not found",
+    description: page
+      ? `Live uptime status and incident history for ${page.name}.`
+      : "This status page could not be found.",
     alternates: {
       types: {
         "application/rss+xml": [{ url: feedUrlFor(slug, "rss"), title: "Status updates (RSS)" }],
