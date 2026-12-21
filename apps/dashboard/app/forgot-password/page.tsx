@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export default async function ForgotPasswordPage() {
   const features = await getPublicFeatures();
   return (
-    <AuthShell>
+    <AuthShell logo="wordmark">
       <ForgotPasswordForm emailAvailable={features.email} />
     </AuthShell>
   );

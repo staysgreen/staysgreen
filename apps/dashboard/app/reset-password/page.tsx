@@ -10,7 +10,7 @@ export default async function ResetPasswordPage({
 }) {
   const token = (await searchParams).token?.trim() || null;
   return (
-    <AuthShell>
+    <AuthShell logo="wordmark">
       <ResetPasswordForm token={token} />
     </AuthShell>
   );
