@@ -1184,12 +1184,17 @@ export async function getMonitorDailyUptime(
   if (!monitor) {
     return { name: "unknown", daily: bucketizeDays(days, now).map((b) => ({ date: b.toISOString(), total: 0, ok: 0, uptime: null })) };
   }
-  const daily = await dailyBuckets(db, monitorId, days, now);
+  const daily = await getDailyUptimeBuckets(db, monitorId, days, now);
   return { name: monitor.name, daily };
 }
 
-/** Aggregate logic for getMonitorDailyUptime (assumes the monitor exists). */
-async function dailyBuckets(db: Db, monitorId: string, days: number, now: Date): Promise<DailyUptimeBucket[]> {
+/** Daily uptime buckets from hourly rollups + the partial current day from raw checks. */
+export async function getDailyUptimeBuckets(
+  db: Db,
+  monitorId: string,
+  days: number,
+  now: Date = new Date(),
+): Promise<DailyUptimeBucket[]> {
   const buckets = bucketizeDays(days, now);
   if (buckets.length === 0) return [];
 

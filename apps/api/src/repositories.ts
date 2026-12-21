@@ -70,11 +70,20 @@ import {
   type NewUserEvent,
 } from "@staysgreen/db";
 import type { z } from "zod";
-import type { DailyUptimeBucket, PublicIncident, UptimeBucket, UptimeWindow, UptimeWindows } from "@staysgreen/db";
+import type {
+  AnalyticsRange,
+  DailyUptimeBucket,
+  MonitorAnalytics,
+  PublicIncident,
+  UptimeBucket,
+  UptimeWindow,
+  UptimeWindows,
+} from "@staysgreen/db";
 import type { IncidentUpdateItem, IncidentUpdateStatus } from "@staysgreen/db";
 import {
   decrementRateLimitBucket,
   incrementRateLimitBucket,
+  getMonitorAnalytics as getMonitorAnalyticsOp,
   resetRateLimitBuckets,
   getMonitorDailyUptime,
   getMonitorUptimeWindows,
@@ -1617,6 +1626,16 @@ export function createRepositories(db: Database["db"]) {
       now?: Date,
     ): Promise<{ name: string; daily: DailyUptimeBucket[] }> {
       return getMonitorDailyUptime(db, monitorId, days, now);
+    },
+
+    /** Combined monitor analytics: response trend + p95, 90d uptime, incident summary. */
+    async getMonitorAnalytics(
+      monitorId: string,
+      range: AnalyticsRange,
+      rawRetentionDays: number,
+      now?: Date,
+    ): Promise<MonitorAnalytics> {
+      return getMonitorAnalyticsOp(db, monitorId, range, { rawRetentionDays, now });
     },
 
     /** Resolved (and ongoing) incidents across a status page's monitors. */

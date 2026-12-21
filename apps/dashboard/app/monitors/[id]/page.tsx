@@ -5,6 +5,7 @@ import {
   type Check,
   type Incident,
   type Monitor,
+  type MonitorAnalytics as MonitorAnalyticsData,
   type MonitorRegionsResponse,
   type MonitorUptime,
   type NotificationChannel,
@@ -18,7 +19,7 @@ import NotificationDeliveries from "@/components/notification-deliveries";
 import { SslBadge } from "@/components/ssl-badge";
 import PushMonitorPanel from "@/components/push-monitor-panel";
 import RegionalStatusPanel from "@/components/regional-status-panel";
-import ResponseTimePanel from "@/components/response-time-panel";
+import MonitorAnalytics from "@/components/monitor-analytics";
 import { SnoozeBanner } from "@/components/snooze-control";
 import { describeReminderPolicy } from "@/lib/alert-policy";
 import { monitorTargetLabel, monitorTypeLabel } from "@/lib/monitor-form";
@@ -129,7 +130,7 @@ async function MonitorDetailContent({
     typeof sp.window === "string" ? sp.window : undefined,
   );
 
-  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes, deliveriesRes, meRes, regionsRes] = await Promise.all([
+  const [monitorRes, checksRes, incidentsRes, uptimeRes, channelsRes, deliveriesRes, meRes, regionsRes, analyticsRes] = await Promise.all([
     apiFetch(`/v1/monitors/${id}`),
     apiFetch(`/v1/monitors/${id}/checks?limit=60`),
     apiFetch(`/v1/monitors/${id}/incidents?limit=10`),
@@ -138,6 +139,7 @@ async function MonitorDetailContent({
     apiFetch(`/v1/notification-deliveries?monitorId=${id}&limit=5`),
     apiFetch("/v1/auth/me"),
     apiFetch(`/v1/monitors/${id}/regions`),
+    apiFetch(`/v1/monitors/${id}/analytics?range=24h`),
   ]);
 
   if (monitorRes.status === 401) {
@@ -168,6 +170,9 @@ async function MonitorDetailContent({
     : [];
   const uptime: MonitorUptime | null = uptimeRes.ok
     ? ((await uptimeRes.json()) as MonitorUptime)
+    : null;
+  const analytics: MonitorAnalyticsData | null = analyticsRes.ok
+    ? ((await analyticsRes.json()) as MonitorAnalyticsData)
     : null;
   const windows: UptimeWindows = uptime?.windows ?? {
     h24: null,
@@ -487,10 +492,11 @@ async function MonitorDetailContent({
         </CardContent>
       </Card>
 
-      {/* Response time chart */}
-      <ResponseTimePanel
+      {/* Analytics: response-time trend, 90-day uptime heatmap, incident summary */}
+      <MonitorAnalytics
         monitorId={monitor.id}
-        windows={windows}
+        initialData={analytics}
+        initialError={!analyticsRes.ok}
         thresholdMs={monitor.responseTimeThresholdMs}
       />
 

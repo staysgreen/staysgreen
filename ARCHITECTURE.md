@@ -316,6 +316,21 @@ self-host-friendly deployment.
 - **TLS error handling:** `ignoreTlsErrors` now applies to ssl, grpc, websocket
   (`wss://`) and smtp (STARTTLS) monitors. It never affects expiry judgement
   for ssl/whois monitors.
+- **Monitor analytics:** `GET /v1/monitors/:id/analytics?range=24h|7d|30d`
+  (readable by every workspace role, including viewer) powers the monitor
+  detail analytics cards. Response-time averages come from
+  `check_rollups_hourly.avg_response_ms` (the current partial bucket uses raw
+  checks); p95 and slow-check counts are computed only from retained raw
+  `checks` per bucket, and the response reports the workspace's effective
+  `rawRetentionDays` plus `p95Complete`, so p95 gaps are explicit when
+  retention is shorter than the range. The same payload includes 90 UTC days
+  of daily uptime (rollups for complete days + raw checks for the current day)
+  and an incident summary (incidents started in the rolling range, longest
+  duration, MTTR over resolved incidents, and any still-open incident). The
+  chart preserves the response-time degradation threshold reference line and
+  flags buckets containing slow checks. No new tables are needed; existing
+  `(monitor_id, checked_at)`, `(monitor_id, hour)` and
+  `(monitor_id, started_at)` indexes bound every query.
 
 ### Notifications
 

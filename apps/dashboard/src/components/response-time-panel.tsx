@@ -1,8 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { Check, ChecksWindow, UptimeWindows } from "@/lib/api";
+import type {
+  AnalyticsRange,
+  ResponseTimeAnalytics,
+  ResponseTrendPoint,
+} from "@/lib/api";
 import {
   Stat,
   Card,
@@ -12,113 +16,122 @@ import {
   cn,
 } from "@staysgreen/ui";
 
-const RANGES = ["1h", "24h", "7d"] as const satisfies readonly ChecksWindow[];
-type Range = (typeof RANGES)[number];
+export const RESPONSE_RANGES = [
+  "24h",
+  "7d",
+  "30d",
+] as const satisfies readonly AnalyticsRange[];
 
-const RANGE_MS: Record<Range, number> = {
-  "1h": 3_600_000,
-  "24h": 86_400_000,
-  "7d": 604_800_000,
-};
-
-const CHART_HEIGHT = 220;
-const PAD = { top: 14, right: 16, bottom: 24, left: 44 };
-
-interface HoverState {
-  x: number;
-  y: number;
-  t: number;
-  ok: boolean;
-  slow: boolean;
-  ms: number | null;
-}
-
-function fmtPct(v: number): string {
-  return (Math.round(v * 100) / 100).toString();
-}
+const CHART_HEIGHT = 236;
+const PAD = { top: 16, right: 18, bottom: 28, left: 48 };
 
 function fmtMs(v: number): string {
   return v >= 1000 ? `${(v / 1000).toFixed(2)}s` : `${Math.round(v)} ms`;
 }
 
-/** Smallest of 1/2/5·10^n that is ≥ v — keeps axis labels clean. */
+function fmtAxisMs(v: number): string {
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 10_000 ? 0 : 1)}s`;
+  return `${Math.round(v)}`;
+}
+
+/** Smallest "nice" step ≥ v — keeps axis labels clean without wasting headroom. */
 function niceCeil(v: number): number {
   if (v <= 0) return 1;
   const exp = Math.floor(Math.log10(v));
   const base = 10 ** exp;
-  for (const m of [1, 2, 5, 10]) {
+  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
     if (m * base >= v) return m * base;
   }
   return 10 * base;
 }
 
+function fmtTooltipDate(start: string, granularity: "hour" | "day"): string {
+  const d = new Date(start);
+  if (granularity === "hour") {
+    return d.toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return d.toLocaleDateString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function fmtBucketLabel(start: string, granularity: "hour" | "day"): string {
+  const d = new Date(start);
+  if (granularity === "hour") {
+    return d.toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return d.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export default function ResponseTimePanel({
-  monitorId,
-  windows,
+  analytics,
+  selectedRange,
+  rawRetentionDays,
+  loading,
+  onSelectRange,
+  onRefresh,
   thresholdMs = null,
 }: {
-  monitorId: string;
-  windows: UptimeWindows;
+  analytics: ResponseTimeAnalytics;
+  selectedRange: AnalyticsRange;
+  rawRetentionDays: number;
+  loading: boolean;
+  onSelectRange: (range: AnalyticsRange) => void;
+  onRefresh: () => void;
   /** Optional slow-response threshold; drawn as a reference line on the chart. */
   thresholdMs?: number | null;
 }) {
-  const [range, setRange] = useState<Range>("24h");
-  const [checks, setChecks] = useState<Check[] | null>(null);
-  const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const { points, summary, range, granularity } = analytics;
+  const hasChecks = points.some((p) => p.total > 0);
+  const hasResponse = points.some((p) => p.avgMs !== null || p.p95Ms !== null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(false);
-    try {
-      const res = await fetch(
-        `/api/monitors/${monitorId}/checks?window=${range}&limit=1000`,
-        { cache: "no-store" },
-      );
-      if (!res.ok) throw new Error(String(res.status));
-      setChecks((await res.json()) as Check[]);
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [monitorId, range]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const ok = useMemo(() => {
-    const all = checks ?? [];
-    return all
-      .filter((c) => c.ok && c.responseTimeMs !== null)
-      .map((c) => ({ t: new Date(c.checkedAt).getTime(), ms: c.responseTimeMs as number }));
-  }, [checks]);
-
-  const stats = useMemo(() => {
-    if (ok.length === 0) return null;
-    const ms = ok.map((p) => p.ms);
-    const min = Math.min(...ms);
-    const max = Math.max(...ms);
-    const avg = ms.reduce((a, b) => a + b, 0) / ms.length;
-    const total = checks?.length ?? 0;
-    const uptime = total > 0 ? ((ok.length / total) * 100) : null;
-    return { min, max, avg, uptime };
-  }, [ok, checks]);
+  const note =
+    summary.p95Ms !== null
+      ? summary.p95Complete
+        ? "Average response time comes from hourly rollups; p95 comes from raw checks retained for the full range."
+        : `Average response time comes from hourly rollups; p95 comes from raw checks retained for the last ${rawRetentionDays} day${rawRetentionDays === 1 ? "" : "s"}. Older buckets have no p95.`
+      : hasChecks
+        ? `No raw response-time samples in this range (raw checks are kept for ${rawRetentionDays} day${rawRetentionDays === 1 ? "" : "s"}).`
+        : "Average response time comes from hourly rollups; p95 comes from raw checks.";
 
   return (
-    <Card className="mb-4">
-      <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3">
+    <Card className="mb-4" aria-busy={loading}>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border py-3">
         <CardTitle className="text-[13px] font-medium">Response time</CardTitle>
         <div className="flex items-center gap-1">
-          <div className="flex items-center gap-1">
-            {RANGES.map((r) => (
+          <div
+            className="flex items-center gap-1"
+            role="group"
+            aria-label="Response time range"
+          >
+            {RESPONSE_RANGES.map((r) => (
               <button
                 key={r}
                 type="button"
-                onClick={() => setRange(r)}
-                className={cn("chip cursor-pointer", r === range && "chip-active")}
-                aria-pressed={r === range}
+                onClick={() => onSelectRange(r)}
+                className={cn(
+                  "chip cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  r === selectedRange && "chip-active",
+                )}
+                aria-pressed={r === selectedRange}
+                title={`Show response time for the last ${r}`}
               >
                 {r}
               </button>
@@ -126,10 +139,10 @@ export default function ResponseTimePanel({
           </div>
           <button
             type="button"
-            onClick={() => void load()}
-            title="Refresh"
+            onClick={onRefresh}
+            title="Refresh response time data"
             aria-label="Refresh response time data"
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <RefreshCw
               className={cn("size-3", loading && "animate-spin")}
@@ -138,56 +151,60 @@ export default function ResponseTimePanel({
           </button>
         </div>
       </CardHeader>
-      <CardContent className="py-4">
-        {/* uptime summary */}
+      <CardContent
+        className={cn(
+          "py-4 transition-opacity",
+          loading && "opacity-60",
+        )}
+      >
         <div className="mb-5 flex flex-wrap items-center gap-x-9 gap-y-4">
           <Stat
+            label={`avg · ${range}`}
+            value={summary.avgMs !== null ? fmtMs(summary.avgMs) : "–"}
+          />
+          <Stat
+            label="p95 · raw checks"
+            value={summary.p95Ms !== null ? fmtMs(summary.p95Ms) : "–"}
+          />
+          <Stat
             label={`uptime · ${range}`}
-            value={stats?.uptime != null ? `${fmtPct(stats.uptime)}%` : "–"}
+            value={summary.uptime !== null ? `${summary.uptime}%` : "–"}
           />
           <Stat
-            label="uptime · 24h"
-            value={windows.h24 !== null ? `${fmtPct(windows.h24)}%` : "–"}
-          />
-          <Stat
-            label="uptime · 7d"
-            value={windows.d7 !== null ? `${fmtPct(windows.d7)}%` : "–"}
-          />
-          <Stat
-            label="uptime · 30d"
-            value={windows.d30 !== null ? `${fmtPct(windows.d30)}%` : "–"}
-          />
-          <Stat
-            label="avg response"
-            value={stats ? fmtMs(stats.avg) : "–"}
+            label="checks"
+            value={summary.total > 0 ? String(summary.total) : "–"}
           />
           <span className="micro-label ml-auto hidden sm:block">
-            {stats ? `min ${fmtMs(stats.min)} · max ${fmtMs(stats.max)}` : "no data"}
+            {summary.p95Samples > 0
+              ? `${summary.p95Samples} raw samples`
+              : "no raw samples"}
           </span>
         </div>
 
-        {error ? (
-          <div className="flex h-40 items-center justify-center gap-3 text-sm text-muted-foreground">
-            Couldn&apos;t load checks.
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="cursor-pointer underline underline-offset-4"
-            >
-              Retry
-            </button>
-          </div>
-        ) : checks !== null && checks.length === 0 ? (
-          <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
-            No response-time data yet — waiting for the worker.
+        {!hasResponse ? (
+          <div className="flex h-40 flex-col items-center justify-center gap-1 px-4 text-center text-sm text-muted-foreground">
+            {hasChecks ? (
+              <span>No response times recorded in this range.</span>
+            ) : (
+              <span>
+                No response-time data yet — waiting for the worker.
+              </span>
+            )}
           </div>
         ) : (
           <ResponseTimeChart
-            checks={checks ?? []}
+            points={points}
             range={range}
-            loading={loading && checks === null}
+            granularity={granularity}
+            loading={loading}
             thresholdMs={thresholdMs}
           />
+        )}
+
+        {hasChecks && (
+          <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
+            {note}
+          </p>
         )}
       </CardContent>
     </Card>
@@ -195,25 +212,54 @@ export default function ResponseTimePanel({
 }
 
 // ---------------------------------------------------------------------------
-// Hand-rolled SVG chart: area + line of ok checks, failure ticks at the
-// baseline, hover with closest-point tooltip. No chart library.
+// Hand-rolled SVG chart: average line from hourly rollups, dashed p95 line
+// from raw checks (gaps where raw data was pruned), slow-check threshold and
+// bucket markers, hover/focus/keyboard tooltip + visually hidden data table.
+// No chart library.
 // ---------------------------------------------------------------------------
 
+interface SeriesPoint {
+  i: number;
+  v: number;
+}
+
+function buildSegments(
+  points: readonly ResponseTrendPoint[],
+  key: "avgMs" | "p95Ms",
+): SeriesPoint[][] {
+  const segments: SeriesPoint[][] = [];
+  let current: SeriesPoint[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const value = points[i]![key];
+    if (value !== null) {
+      current.push({ i, v: value });
+    } else if (current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
 function ResponseTimeChart({
-  checks,
+  points,
   range,
+  granularity,
   loading,
   thresholdMs,
 }: {
-  checks: Check[];
-  range: Range;
+  points: ResponseTrendPoint[];
+  range: AnalyticsRange;
+  granularity: "hour" | "day";
   loading: boolean;
   thresholdMs: number | null;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const chartId = useId().replace(/:/g, "");
   const [width, setWidth] = useState(0);
-  const [hover, setHover] = useState<HoverState | null>(null);
+  const [active, setActive] = useState<number | null>(null);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -226,124 +272,129 @@ function ResponseTimeChart({
     return () => ro.disconnect();
   }, []);
 
-  // ascending by time; ok points drive the line, failures get baseline ticks
-  const { okPts, allPts, fails, yMax, t0, t1 } = useMemo(() => {
-    const sorted = [...checks].sort(
-      (a, b) => new Date(a.checkedAt).getTime() - new Date(b.checkedAt).getTime(),
-    );
-    const oks = sorted
-      .filter((c) => c.ok && c.responseTimeMs !== null)
-      .map((c) => ({
-        t: new Date(c.checkedAt).getTime(),
-        ms: c.responseTimeMs as number,
-        slow: Boolean(c.slow),
-      }));
-    const f = sorted
-      .filter((c) => !c.ok)
-      .map((c) => ({ t: new Date(c.checkedAt).getTime() }));
-    const dataMax = oks.length > 0 ? Math.max(...oks.map((p) => p.ms)) : 100;
-    const maxMs =
-      thresholdMs != null && Number.isFinite(thresholdMs)
-        ? Math.max(dataMax, thresholdMs)
-        : dataMax;
-    return {
-      okPts: oks,
-      allPts: sorted.map((c) => ({
-        t: new Date(c.checkedAt).getTime(),
-        ok: c.ok,
-        slow: Boolean(c.slow),
-        ms: c.responseTimeMs,
-      })),
-      fails: f,
-      yMax: niceCeil(maxMs * 1.08),
-      t0: sorted.length > 0 ? new Date(sorted[0]!.checkedAt).getTime() : 0,
-      t1: sorted.length > 0 ? new Date(sorted[sorted.length - 1]!.checkedAt).getTime() : 1,
-    };
-  }, [checks, thresholdMs]);
-
+  const n = points.length;
   const plotW = Math.max(0, width - PAD.left - PAD.right);
   const plotH = CHART_HEIGHT - PAD.top - PAD.bottom;
-  const span = Math.max(1, t1 - t0);
 
-  const x = useCallback(
-    (t: number) => PAD.left + ((t - t0) / span) * plotW,
-    [t0, span, plotW],
-  );
-  const y = useCallback(
-    (ms: number) => PAD.top + plotH - (ms / yMax) * plotH,
-    [yMax, plotH],
-  );
+  const hasThreshold =
+    thresholdMs != null && Number.isFinite(thresholdMs) && thresholdMs > 0;
 
-  const onMouseMove = useCallback(
-    (e: React.MouseEvent) => {
-      const svg = svgRef.current;
-      if (svg === null || allPts.length === 0) return;
-      const rect = svg.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      // binary search for the closest check by x (ok points and failures)
-      let lo = 0;
-      let hi = allPts.length - 1;
-      while (hi - lo > 1) {
-        const mid = (lo + hi) >> 1;
-        if (x(allPts[mid]!.t) < px) lo = mid;
-        else hi = mid;
-      }
-      const a = allPts[lo]!;
-      const b = allPts[hi]!;
-      const p = Math.abs(x(a.t) - px) <= Math.abs(x(b.t) - px) ? a : b;
-      setHover({
-        x: x(p.t),
-        y: p.ok ? y(p.ms!) : PAD.top + plotH - 3,
-        t: p.t,
-        ok: p.ok,
-        slow: p.slow,
-        ms: p.ok ? p.ms : null,
-      });
-    },
-    [allPts, x, y, plotH],
-  );
-
-  const linePath = useMemo(() => {
-    if (okPts.length === 0) return "";
-    if (okPts.length === 1) {
-      const px = x(okPts[0]!.t);
-      const py = y(okPts[0]!.ms);
-      return `M${px} ${py}`;
+  const yMax = useMemo(() => {
+    let max = 0;
+    for (const p of points) {
+      if (p.avgMs !== null) max = Math.max(max, p.avgMs);
+      if (p.p95Ms !== null) max = Math.max(max, p.p95Ms);
     }
-    return okPts
-      .map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(1)} ${y(p.ms).toFixed(1)}`)
-      .join("");
-  }, [okPts, x, y]);
+    if (thresholdMs != null && Number.isFinite(thresholdMs)) {
+      max = Math.max(max, thresholdMs);
+    }
+    return niceCeil(max > 0 ? max * 1.08 : 1);
+  }, [points, thresholdMs]);
 
-  const areaPath = useMemo(() => {
-    if (okPts.length < 2) return "";
-    const first = okPts[0]!;
-    const last = okPts[okPts.length - 1]!;
-    return `${linePath}L${x(last.t).toFixed(1)} ${(PAD.top + plotH).toFixed(1)}L${x(first.t).toFixed(1)} ${(PAD.top + plotH).toFixed(1)}Z`;
-  }, [linePath, okPts, x, plotH]);
+  const xAt = useCallback(
+    (i: number) =>
+      n <= 1 ? PAD.left + plotW / 2 : PAD.left + (i / (n - 1)) * plotW,
+    [n, plotW],
+  );
+  const yAt = useCallback(
+    (ms: number) =>
+      PAD.top + plotH - (Math.min(ms, yMax) / yMax) * plotH,
+    [plotH, yMax],
+  );
+
+  const avgSegments = useMemo(() => buildSegments(points, "avgMs"), [points]);
+  const p95Segments = useMemo(() => buildSegments(points, "p95Ms"), [points]);
+
+  const linePath = useCallback(
+    (seg: SeriesPoint[]) =>
+      seg
+        .map(
+          (p, idx) =>
+            `${idx === 0 ? "M" : "L"}${xAt(p.i).toFixed(1)} ${yAt(p.v).toFixed(1)}`,
+        )
+        .join(" "),
+    [xAt, yAt],
+  );
 
   const yTicks = useMemo(() => {
     const steps = 4;
-    return Array.from({ length: steps + 1 }, (_, i) => (yMax / steps) * (steps - i));
+    return Array.from(
+      { length: steps + 1 },
+      (_, i) => (yMax / steps) * (steps - i),
+    );
   }, [yMax]);
 
-  const xTicks = useMemo(() => {
-    if (t1 <= t0) return [];
-    const steps = 3;
-    return Array.from({ length: steps + 1 }, (_, i) => t0 + (span / steps) * i);
-  }, [t0, t1, span]);
+  const desiredTicks = width < 420 ? 4 : 6;
+  const xTickIndices = useMemo(() => {
+    if (n === 0) return [];
+    if (n <= desiredTicks) return Array.from({ length: n }, (_, i) => i);
+    const set = new Set<number>();
+    for (let k = 0; k < desiredTicks; k++) {
+      set.add(Math.round((k / (desiredTicks - 1)) * (n - 1)));
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [n, desiredTicks]);
 
-  const fmtTime = useCallback(
-    (t: number) => {
-      const d = new Date(t);
-      const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      if (range === "7d") {
-        return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+  const onMouseMove = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      const svg = svgRef.current;
+      if (svg === null || n === 0) return;
+      if (n === 1) {
+        setActive(0);
+        return;
       }
-      return time;
+      const rect = svg.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const ratio = (px - PAD.left) / Math.max(1, plotW);
+      const idx = Math.min(
+        n - 1,
+        Math.max(0, Math.round(ratio * (n - 1))),
+      );
+      setActive(idx);
     },
-    [range],
+    [n, plotW],
   );
+
+  const onKeyDown = useCallback(
+    (e: React.KeyboardEvent<SVGSVGElement>) => {
+      if (n === 0) return;
+      if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        e.key === "Home" ||
+        e.key === "End"
+      ) {
+        e.preventDefault();
+        setActive((cur) => {
+          if (e.key === "Home") return 0;
+          if (e.key === "End") return n - 1;
+          if (cur === null) return n - 1;
+          return Math.max(
+            0,
+            Math.min(n - 1, cur + (e.key === "ArrowRight" ? 1 : -1)),
+          );
+        });
+      } else if (e.key === "Escape") {
+        setActive(null);
+      }
+    },
+    [n],
+  );
+
+  const activePoint =
+    active !== null && active >= 0 && active < points.length
+      ? points[active]!
+      : null;
+  const activeX = active !== null ? xAt(active) : 0;
+  const activeY =
+    activePoint !== null
+      ? activePoint.avgMs !== null
+        ? yAt(activePoint.avgMs)
+        : activePoint.p95Ms !== null
+          ? yAt(activePoint.p95Ms)
+          : PAD.top + plotH - 4
+      : 0;
+  const activeIsSlow = (activePoint?.slow ?? 0) > 0;
 
   // width is only known after mount (ResizeObserver) — placeholder until then
   if (width === 0) {
@@ -357,20 +408,50 @@ function ResponseTimeChart({
   }
 
   return (
-    <div ref={wrapRef} className={cn("relative w-full", loading && "opacity-50")}>
+    <div
+      ref={wrapRef}
+      className={cn("relative w-full", loading && "opacity-50")}
+    >
       <svg
         ref={svgRef}
         width={width}
         height={CHART_HEIGHT}
         role="img"
-        aria-label={`Response time, last ${range}`}
+        tabIndex={0}
+        aria-label={`Response time trend for the last ${range}. Use left and right arrow keys to inspect individual time buckets.`}
+        aria-describedby={`${chartId}-hint`}
+        className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
         onMouseMove={onMouseMove}
-        onMouseLeave={() => setHover(null)}
+        onMouseLeave={() => {
+          if (document.activeElement !== svgRef.current) setActive(null);
+        }}
+        onFocus={() =>
+          setActive((cur) => cur ?? (n > 0 ? n - 1 : null))
+        }
+        onBlur={() => setActive(null)}
+        onKeyDown={onKeyDown}
       >
+        <title>
+          {`Response time trend for the last ${range}. Average and p95 response time in milliseconds per ${granularity === "hour" ? "hour" : "day"}.`}
+        </title>
         <defs>
-          <linearGradient id="rt-area" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--chart-1)" stopOpacity="0.14" />
-            <stop offset="100%" stopColor="var(--chart-1)" stopOpacity="0" />
+          <linearGradient
+            id={`${chartId}-area`}
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="1"
+          >
+            <stop
+              offset="0%"
+              stopColor="var(--chart-1)"
+              stopOpacity="0.14"
+            />
+            <stop
+              offset="100%"
+              stopColor="var(--chart-1)"
+              stopOpacity="0"
+            />
           </linearGradient>
         </defs>
 
@@ -380,109 +461,160 @@ function ResponseTimeChart({
             <line
               x1={PAD.left}
               x2={PAD.left + plotW}
-              y1={y(v)}
-              y2={y(v)}
+              y1={yAt(v)}
+              y2={yAt(v)}
               stroke="var(--border)"
               strokeWidth="1"
             />
             <text
               x={PAD.left - 8}
-              y={y(v) + 3}
+              y={yAt(v) + 3}
               textAnchor="end"
               fontSize="10"
               fontFamily="var(--font-geist-mono), ui-monospace, monospace"
               fill="var(--muted-foreground)"
             >
-              {Math.round(v)}
+              {fmtAxisMs(v)}
             </text>
           </g>
         ))}
 
-        {/* area + line over ok checks (gaps at failures) */}
-        {areaPath !== "" && <path d={areaPath} fill="url(#rt-area)" />}
-        {linePath !== "" && (
-          <path
-            d={linePath}
-            fill="none"
-            stroke="var(--chart-1)"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-        )}
+        {/* average area + line (breaks at empty buckets) */}
+        {avgSegments.map((seg, idx) => {
+          if (seg.length < 2) {
+            const p = seg[0]!;
+            return (
+              <circle
+                key={`avg-dot-${idx}`}
+                cx={xAt(p.i)}
+                cy={yAt(p.v)}
+                r="2.5"
+                fill="var(--chart-1)"
+              />
+            );
+          }
+          const first = seg[0]!;
+          const last = seg[seg.length - 1]!;
+          const baseY = PAD.top + plotH;
+          const area = `${linePath(seg)} L${xAt(last.i).toFixed(1)} ${baseY.toFixed(1)} L${xAt(first.i).toFixed(1)} ${baseY.toFixed(1)} Z`;
+          return (
+            <g key={`avg-${idx}`}>
+              <path d={area} fill={`url(#${chartId}-area)`} />
+              <path
+                d={linePath(seg)}
+                fill="none"
+                stroke="var(--chart-1)"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            </g>
+          );
+        })}
+
+        {/* p95 line from raw checks (dashed, breaks where data is absent) */}
+        {p95Segments.map((seg, idx) => {
+          if (seg.length < 2) {
+            const p = seg[0]!;
+            return (
+              <circle
+                key={`p95-dot-${idx}`}
+                cx={xAt(p.i)}
+                cy={yAt(p.v)}
+                r="2"
+                fill="var(--chart-2)"
+              />
+            );
+          }
+          return (
+            <path
+              key={`p95-${idx}`}
+              d={linePath(seg)}
+              fill="none"
+              stroke="var(--chart-2)"
+              strokeWidth="1.3"
+              strokeDasharray="4 4"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          );
+        })}
 
         {/* slow-response threshold reference line */}
-        {thresholdMs != null && Number.isFinite(thresholdMs) && thresholdMs > 0 && (
+        {hasThreshold && (
           <g>
             <line
               x1={PAD.left}
               x2={PAD.left + plotW}
-              y1={y(thresholdMs)}
-              y2={y(thresholdMs)}
+              y1={yAt(thresholdMs!)}
+              y2={yAt(thresholdMs!)}
               stroke="var(--status-degraded)"
               strokeWidth="1"
               strokeDasharray="4 3"
             />
             <text
               x={PAD.left + plotW - 4}
-              y={Math.max(PAD.top + 9, y(thresholdMs) - 4)}
+              y={Math.max(PAD.top + 9, yAt(thresholdMs!) - 4)}
               textAnchor="end"
               fontSize="9.5"
               fontFamily="var(--font-geist-mono), ui-monospace, monospace"
               fill="var(--status-degraded-text)"
             >
-              {fmtMs(thresholdMs)}
+              {fmtMs(thresholdMs!)}
             </text>
           </g>
         )}
 
-        {/* slow successful checks: amber dots so latency spikes stand out */}
-        {okPts
-          .filter((p) => p.slow)
-          .map((p) => (
+        {/* buckets containing slow successful checks (raw) */}
+        {points.map((p, i) =>
+          (p.slow ?? 0) > 0 && p.avgMs !== null ? (
             <circle
-              key={`slow-${p.t}`}
-              cx={x(p.t)}
-              cy={y(p.ms)}
-              r="2.5"
+              key={`slow-${p.start}`}
+              cx={xAt(i)}
+              cy={yAt(p.avgMs)}
+              r="3"
               fill="var(--status-degraded)"
+              stroke="var(--card)"
+              strokeWidth="1"
             />
-          ))}
-
-        {/* failures as ticks on the baseline */}
-        {fails.map((f) => (
-          <rect
-            key={f.t}
-            x={x(f.t) - 1}
-            y={PAD.top + plotH - 7}
-            width="2"
-            height="7"
-            rx="1"
-            fill="var(--status-down)"
-          />
-        ))}
+          ) : null,
+        )}
 
         {/* x labels */}
-        {xTicks.map((t) => (
-          <text
-            key={t}
-            x={x(t)}
-            y={CHART_HEIGHT - 6}
-            textAnchor="middle"
-            fontSize="10"
-            fontFamily="var(--font-geist-mono), ui-monospace, monospace"
-            fill="var(--muted-foreground)"
-          >
-            {fmtTime(t)}
-          </text>
-        ))}
+        {xTickIndices.map((i) => {
+          const p = points[i]!;
+          const anchor =
+            i === 0 ? "start" : i === n - 1 ? "end" : "middle";
+          const x = xAt(i);
+          return (
+            <text
+              key={p.start}
+              x={x}
+              y={CHART_HEIGHT - 6}
+              textAnchor={anchor}
+              fontSize="10"
+              fontFamily="var(--font-geist-mono), ui-monospace, monospace"
+              fill="var(--muted-foreground)"
+            >
+              {granularity === "hour"
+                ? new Date(p.start).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
+                : new Date(p.start).toLocaleDateString([], {
+                    month: "short",
+                    day: "numeric",
+                  })}
+            </text>
+          );
+        })}
 
-        {/* hover guide + dot */}
-        {hover !== null && (
+        {/* active guide + point */}
+        {activePoint !== null && (
           <g>
             <line
-              x1={hover.x}
-              x2={hover.x}
+              x1={activeX}
+              x2={activeX}
               y1={PAD.top}
               y2={PAD.top + plotH}
               stroke="var(--muted-foreground)"
@@ -490,16 +622,14 @@ function ResponseTimeChart({
               strokeDasharray="2 3"
             />
             <circle
-              cx={hover.x}
-              cy={hover.y}
+              cx={activeX}
+              cy={activeY}
               r="3.5"
               fill="var(--card)"
               stroke={
-                !hover.ok
-                  ? "var(--status-down)"
-                  : hover.slow
-                    ? "var(--status-degraded)"
-                    : "var(--chart-1)"
+                activeIsSlow
+                  ? "var(--status-degraded)"
+                  : "var(--chart-1)"
               }
               strokeWidth="2"
             />
@@ -507,40 +637,137 @@ function ResponseTimeChart({
         )}
       </svg>
 
+      <p id={`${chartId}-hint`} className="sr-only">
+        Use the left and right arrow keys to move between time buckets; Home
+        and End jump to the first and last bucket.
+      </p>
+
       {/* tooltip */}
-      {hover !== null && (
+      {activePoint !== null && (
         <div
           className="pointer-events-none absolute z-10 rounded-md border border-border bg-popover px-2.5 py-2 text-[12px] shadow-sm"
           style={{
-            left: Math.min(Math.max(hover.x - 60, 4), Math.max(4, width - 148)),
-            top: Math.max(0, hover.y - 62),
-            minWidth: 140,
+            left: Math.min(
+              Math.max(activeX - 88, 4),
+              Math.max(4, width - 180),
+            ),
+            top:
+              activeY > 104
+                ? activeY - 96
+                : Math.min(CHART_HEIGHT - 96, activeY + 16),
+            width: 176,
           }}
+          aria-hidden="true"
         >
           <div className="font-mono text-[11px] text-muted-foreground">
-            {new Date(hover.t).toLocaleString([], {
-              month: "short",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
+            {fmtTooltipDate(activePoint.start, granularity)}
           </div>
-          <div
-            className={cn(
-              "mt-0.5 font-mono text-[12.5px] font-medium",
-              !hover.ok
-                ? "text-down-text"
-                : hover.slow
-                  ? "text-degraded-text"
-                  : "text-up-text",
-            )}
-          >
-            {hover.ok
-              ? `${hover.slow ? "SLOW" : "OK"} · ${fmtMs(hover.ms ?? 0)}`
-              : "FAIL"}
-          </div>
+          {activePoint.total === 0 ? (
+            <div className="mt-0.5 text-muted-foreground">
+              No checks in this bucket
+            </div>
+          ) : (
+            <div className="mt-0.5 space-y-0.5 font-mono text-[12px]">
+              <div>
+                avg{" "}
+                <span className="font-medium text-foreground">
+                  {activePoint.avgMs !== null
+                    ? fmtMs(activePoint.avgMs)
+                    : "–"}
+                </span>
+              </div>
+              <div>
+                p95{" "}
+                <span className="font-medium text-foreground">
+                  {activePoint.p95Ms !== null
+                    ? fmtMs(activePoint.p95Ms)
+                    : "–"}
+                </span>
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {activePoint.ok}/{activePoint.total} ok ·{" "}
+                {activePoint.uptime !== null
+                  ? `${activePoint.uptime}%`
+                  : "–"}
+              </div>
+              {(activePoint.slow ?? 0) > 0 && (
+                <div className="text-[11px] text-degraded-text">
+                  {activePoint.slow} slow check
+                  {activePoint.slow === 1 ? "" : "s"} (raw)
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
+
+      {/* legend */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            aria-hidden="true"
+            className="inline-block h-[2px] w-4 rounded-full bg-chart-1"
+          />
+          average (rollups)
+        </span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            aria-hidden="true"
+            className="inline-block w-4 border-t border-dashed border-chart-2"
+          />
+          p95 (raw checks)
+        </span>
+        {hasThreshold && (
+          <>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                aria-hidden="true"
+                className="inline-block w-4 border-t border-dashed border-degraded"
+              />
+              threshold {fmtMs(thresholdMs!)}
+            </span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                aria-hidden="true"
+                className="inline-block size-1.5 rounded-full bg-degraded"
+              />
+              slow buckets (raw)
+            </span>
+          </>
+        )}
+        <span className="ml-auto whitespace-nowrap">
+          {granularity === "hour" ? "hourly buckets" : "daily buckets"}
+        </span>
+      </div>
+
+      {/* accessible tabular fallback */}
+      <table className="sr-only">
+        <caption>
+          Response time data for the last {range}
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Bucket</th>
+            <th scope="col">Average</th>
+            <th scope="col">p95</th>
+            <th scope="col">Checks</th>
+            <th scope="col">Slow</th>
+            <th scope="col">Uptime</th>
+          </tr>
+        </thead>
+        <tbody>
+          {points.map((p) => (
+            <tr key={p.start}>
+              <td>{fmtBucketLabel(p.start, granularity)}</td>
+              <td>{p.avgMs !== null ? fmtMs(p.avgMs) : "no data"}</td>
+              <td>{p.p95Ms !== null ? fmtMs(p.p95Ms) : "no data"}</td>
+              <td>{p.total}</td>
+              <td>{p.slow !== null ? p.slow : "no data"}</td>
+              <td>{p.uptime !== null ? `${p.uptime}%` : "no data"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

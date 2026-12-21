@@ -160,6 +160,73 @@ function BarStripSkeleton({ cells = 24 }: { cells?: number }) {
   );
 }
 
+/** Analytics cards: response trend, 90-day heatmap and incident summary. */
+export function MonitorAnalyticsSkeleton() {
+  return (
+    <>
+      <CardSkeleton className="mb-4">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <Skeleton className="h-3.5 w-28" />
+          <div className="flex gap-1">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-7 w-14 rounded-md" />
+            ))}
+          </div>
+        </div>
+        <div className="px-4 py-4">
+          <div className="mb-5 flex flex-wrap gap-x-9 gap-y-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex flex-col gap-1.5">
+                <Skeleton className="h-[11px] w-16" />
+                <Skeleton className="h-[19px] w-14 rounded-md" />
+              </div>
+            ))}
+          </div>
+          <Skeleton className="h-[236px] w-full rounded-md" />
+        </div>
+      </CardSkeleton>
+      <CardSkeleton className="mb-4">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3 w-14" />
+        </div>
+        <div className="px-4 py-4">
+          <div className="mb-4 flex flex-wrap gap-x-9 gap-y-4">
+            {[0, 1].map((i) => (
+              <div key={i} className="flex flex-col gap-1.5">
+                <Skeleton className="h-[11px] w-20" />
+                <Skeleton className="h-[19px] w-16 rounded-md" />
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-[repeat(15,minmax(0,1fr))] gap-1 sm:grid-cols-[repeat(30,minmax(0,1fr))] sm:gap-1.5">
+            {Array.from({ length: 90 }, (_, i) => (
+              <div
+                key={i}
+                className="skeleton aspect-square w-full rounded-[2px]"
+              />
+            ))}
+          </div>
+        </div>
+      </CardSkeleton>
+      <CardSkeleton className="mb-4">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <Skeleton className="h-3.5 w-32" />
+          <Skeleton className="h-3 w-16" />
+        </div>
+        <div className="flex flex-wrap gap-x-9 gap-y-4 px-4 py-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex flex-col gap-1.5">
+              <Skeleton className="h-[11px] w-20" />
+              <Skeleton className="h-[19px] w-16 rounded-md" />
+            </div>
+          ))}
+        </div>
+      </CardSkeleton>
+    </>
+  );
+}
+
 /** Monitor detail page: breadcrumb, title, stats, uptime, checks, incidents. */
 export function MonitorDetailSkeleton() {
   return (
@@ -175,6 +242,7 @@ export function MonitorDetailSkeleton() {
       <Skeleton className="mb-8 h-3.5 w-72 max-w-full" />
       <StatRowSkeleton />
       <BarStripSkeleton />
+      <MonitorAnalyticsSkeleton />
       <div className="mb-4">
         <TableSkeleton rows={5} columns={3} />
       </div>
