@@ -3769,6 +3769,27 @@ describe("status page component groups", () => {
     expect(repos.assignStatusPageMonitors).not.toHaveBeenCalled();
   });
 
+  it("patches assignments without calling updateStatusPage when no branding fields are sent", async () => {
+    const repos = fakeRepos({
+      getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),
+      listStatusPageMonitorIds: vi.fn().mockResolvedValue([MONITOR_ID]),
+      listStatusPageGroups: vi.fn().mockResolvedValue([groupFixture(GROUP_ID, "Infra", 0)]),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await patch(app, `/v1/status-pages/${PAGE_ID}`, {
+      monitorIds: [MONITOR_ID],
+      assignments: [{ monitorId: MONITOR_ID, groupId: GROUP_ID }],
+    });
+    expect(res.status).toBe(200);
+    expect(repos.setStatusPageMonitors).toHaveBeenCalledWith(PAGE_ID, [MONITOR_ID], [
+      { monitorId: MONITOR_ID, groupId: GROUP_ID },
+    ]);
+    expect(repos.updateStatusPage).not.toHaveBeenCalled();
+    const body = (await res.json()) as { name: string; monitorIds: string[] };
+    expect(body.name).toBe("Status");
+    expect(body.monitorIds).toEqual([MONITOR_ID]);
+  });
+
   it("applies assignments without monitorIds via the update path", async () => {
     const repos = fakeRepos({
       getStatusPageById: vi.fn().mockResolvedValue(pageFixture()),

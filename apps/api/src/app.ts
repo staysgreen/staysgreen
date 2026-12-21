@@ -2798,9 +2798,15 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       order: _order,
       ...branding
     } = body.data;
-    const updated = await repos.updateStatusPage(id, c.get("workspaceId"), branding);
+    // Relational-only saves (assignments/order/overrides) carry no branding
+    // columns; skip the table update instead of calling Drizzle `.set({})`.
+    const brandingKeys = Object.keys(branding);
+    const updated =
+      brandingKeys.length > 0
+        ? await repos.updateStatusPage(id, c.get("workspaceId"), branding)
+        : page;
     if (!updated) return c.json({ error: "not_found" }, 404);
-    const changes = Object.keys(branding);
+    const changes = brandingKeys;
     if (body.data.monitorIds) changes.push("monitorIds");
     if (body.data.monitorOverrides) changes.push("monitorOverrides");
     await audit(c, repos, "status_page.updated", { type: "status_page", id }, {

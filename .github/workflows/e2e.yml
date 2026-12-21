@@ -66,6 +66,11 @@ jobs:
           JWT_SECRET: e2e-only-jwt-secret-0123456789
           REDIS_URL: redis://localhost:6379
           PORT: "3000"
+          DASHBOARD_URL: http://localhost:3001
+          # Enabled for the MCP OAuth/PAT specs; MCP_PUBLIC_URL is the
+          # canonical resource/audience advertised in OAuth metadata.
+          MCP_ENABLED: "true"
+          MCP_PUBLIC_URL: http://localhost:3000/mcp
 
       - name: Start dashboard
         run: |
@@ -100,6 +105,7 @@ jobs:
         env:
           E2E_DASHBOARD_URL: http://localhost:3001
           E2E_STATUSPAGE_URL: http://localhost:3002
+          E2E_API_URL: http://localhost:3000
 
       - name: Dump API logs
         if: failure()
