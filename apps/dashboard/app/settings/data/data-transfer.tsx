@@ -48,6 +48,8 @@ interface ImportSummary {
   monitorChannels: SectionCounts;
   statusPages: SectionCounts;
   maintenanceWindows: SectionCounts;
+  /** Present on newer API responses (older responses omit it). */
+  incidentTemplates?: SectionCounts;
   totals: { created: number; updated: number; skipped: number };
 }
 
@@ -184,6 +186,9 @@ function ImportSummaryBlock({
         <SummaryItem label="Monitor–channel links" counts={summary.monitorChannels} />
         <SummaryItem label="Status pages" counts={summary.statusPages} />
         <SummaryItem label="Maintenance windows" counts={summary.maintenanceWindows} />
+        {summary.incidentTemplates && (
+          <SummaryItem label="Incident templates" counts={summary.incidentTemplates} />
+        )}
       </dl>
     </div>
   );
@@ -285,12 +290,14 @@ export function DataTransfer() {
           notificationChannels?: unknown[];
           statusPages?: unknown[];
           maintenanceWindows?: unknown[];
+          incidentTemplates?: unknown[];
         };
         summary = [
           `${parsed.monitors?.length ?? 0} monitor(s)`,
           `${parsed.notificationChannels?.length ?? 0} channel(s)`,
           `${parsed.statusPages?.length ?? 0} status page(s)`,
           `${parsed.maintenanceWindows?.length ?? 0} maintenance window(s)`,
+          `${parsed.incidentTemplates?.length ?? 0} incident template(s)`,
         ].join(", ");
       } catch {
         // The API always returns valid JSON; keep the download working regardless.

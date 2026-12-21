@@ -301,7 +301,6 @@ describe("digest tick (fake ops + fake mailer)", () => {
     // fail whenever CI ran between 00:00 and 09:00 UTC.
     vi.setSystemTime(MONDAY_905);
     try {
-      vi.setSystemTime(MONDAY_905);
       const listDue = vi.fn().mockResolvedValue([]);
       const ops = fakeOps({
         listDue: listDue as unknown as DigestOps["listDue"],

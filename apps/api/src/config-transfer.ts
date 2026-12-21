@@ -20,6 +20,7 @@
  */
 import { z } from "zod";
 import type {
+  IncidentTemplate,
   MaintenanceWindow,
   Monitor,
   NotificationChannel,
@@ -44,6 +45,7 @@ export const WORKSPACE_CONFIG_LIMITS = {
   statusPageGroups: 100,
   statusPageMonitors: 200,
   maintenanceWindows: 500,
+  incidentTemplates: 200,
 } as const;
 
 const MONITOR_REDACTABLE_FIELDS = ["pushToken", "slackWebhookUrl", "httpHeaders", "httpBody"] as const;
@@ -75,6 +77,7 @@ export interface WorkspaceConfig {
   monitorChannels: Array<{ monitorKey: string; channelKey: string }>;
   statusPages: ExportedWorkspaceStatusPage[];
   maintenanceWindows: ExportedWorkspaceMaintenanceWindow[];
+  incidentTemplates: ExportedIncidentTemplate[];
 }
 
 export interface ExportedWorkspaceMonitor {
@@ -152,6 +155,7 @@ export interface ExportedWorkspaceStatusPage {
   backgroundColor: string | null;
   announcement: string | null;
   showUpcomingMaintenance: boolean;
+  autoAnnounceMaintenance: boolean;
   groups: Array<{ key: string; name: string; position: number }>;
   monitors: Array<{ monitorKey: string; groupKey: string | null; position: number }>;
 }
@@ -163,6 +167,12 @@ export interface ExportedWorkspaceMaintenanceWindow {
   recurrence: MaintenanceWindow["recurrence"];
   /** null = every monitor in the workspace. */
   monitorKeys: string[] | null;
+}
+
+export interface ExportedIncidentTemplate {
+  name: string;
+  defaultStatus: IncidentTemplate["defaultStatus"];
+  message: string;
 }
 
 export interface WorkspaceConfigExportSource {
@@ -182,6 +192,7 @@ export interface WorkspaceConfigExportSource {
     monitorAssignments: Array<{ monitorId: string; groupId: string | null; position: number }>;
   }>;
   maintenanceWindows: MaintenanceWindow[];
+  incidentTemplates: IncidentTemplate[];
 }
 
 // ---- Zod schemas (strict) ----
@@ -254,6 +265,8 @@ const statusPageConfigSchema = z
     backgroundColor: hexColorSchema.nullable(),
     announcement: z.string().max(500).nullable(),
     showUpcomingMaintenance: z.boolean(),
+    // Default true keeps older v1 documents (without the field) importable.
+    autoAnnounceMaintenance: z.boolean().default(true),
     groups: z.array(statusPageGroupConfigSchema).max(WORKSPACE_CONFIG_LIMITS.statusPageGroups),
     monitors: z.array(statusPageMonitorConfigSchema).max(WORKSPACE_CONFIG_LIMITS.statusPageMonitors),
   })
@@ -301,6 +314,12 @@ const maintenanceWindowConfigSchema = z
     { message: "a weekly window must be shorter than 7 days", path: ["endsAt"] },
   );
 
+const incidentTemplateConfigSchema = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  defaultStatus: z.enum(["investigating", "identified", "monitoring", "resolved"]),
+  message: z.string().trim().min(1).max(2000),
+});
+
 const workspaceConfigSchema = z
   .strictObject({
     version: z.number().int(),
@@ -325,6 +344,10 @@ const workspaceConfigSchema = z
     maintenanceWindows: z
       .array(maintenanceWindowConfigSchema)
       .max(WORKSPACE_CONFIG_LIMITS.maintenanceWindows),
+    incidentTemplates: z
+      .array(incidentTemplateConfigSchema)
+      .max(WORKSPACE_CONFIG_LIMITS.incidentTemplates)
+      .default([]),
   })
   .superRefine((config, ctx) => {
     if (config.version !== WORKSPACE_CONFIG_VERSION) {
@@ -366,6 +389,17 @@ const workspaceConfigSchema = z
         });
       }
       pageSlugs.add(page.slug);
+    });
+    const templateNames = new Set<string>();
+    config.incidentTemplates.forEach((template, index) => {
+      if (templateNames.has(template.name)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["incidentTemplates", index, "name"],
+          message: `duplicate incident template name "${template.name}"`,
+        });
+      }
+      templateNames.add(template.name);
     });
     const links = new Set<string>();
     config.monitorChannels.forEach((link, index) => {
@@ -649,6 +683,7 @@ export function buildWorkspaceConfig(
       backgroundColor: page.backgroundColor ?? null,
       announcement: page.announcement ?? null,
       showUpcomingMaintenance: page.showUpcomingMaintenance ?? false,
+      autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
       groups: exportedGroups,
       monitors: exportedAssignments,
     };
@@ -678,6 +713,14 @@ export function buildWorkspaceConfig(
       };
     });
 
+  const incidentTemplates: ExportedIncidentTemplate[] = [...source.incidentTemplates]
+    .sort((a, b) => compareStrings(a.name, b.name) || timeOf(a.createdAt) - timeOf(b.createdAt))
+    .map((template) => ({
+      name: template.name,
+      defaultStatus: template.defaultStatus,
+      message: template.message,
+    }));
+
   return {
     version: WORKSPACE_CONFIG_VERSION,
     exportedAt: (options.now ?? new Date()).toISOString(),
@@ -695,6 +738,7 @@ export function buildWorkspaceConfig(
     monitorChannels,
     statusPages,
     maintenanceWindows,
+    incidentTemplates,
   };
 }
 
@@ -713,6 +757,7 @@ export interface WorkspaceConfigImportContext {
     monitorAssignments: Array<{ monitorId: string; groupId: string | null; position: number }>;
   }>;
   maintenanceWindows: MaintenanceWindow[];
+  incidentTemplates: IncidentTemplate[];
   /** Slugs that exist in another workspace (globally unique). */
   foreignStatusPageSlugs?: Iterable<string>;
   /** Existing push-token owners across the instance (token → monitor id). */
@@ -803,6 +848,7 @@ export interface ApplyStatusPageEntry {
     backgroundColor: string | null;
     announcement: string | null;
     showUpcomingMaintenance: boolean;
+    autoAnnounceMaintenance: boolean;
   };
   groups: Array<{ key: string; name: string; position: number }>;
   monitors: Array<{ monitorKey: string; groupKey: string | null; position: number }>;
@@ -817,6 +863,13 @@ export interface ApplyMaintenanceWindowEntry {
   monitorKeys: string[] | null;
 }
 
+export interface ApplyIncidentTemplateEntry {
+  existingId: string | null;
+  name: string;
+  defaultStatus: IncidentTemplate["defaultStatus"];
+  message: string;
+}
+
 export interface WorkspaceConfigApplyPlan {
   settingsPatch: {
     digestEnabled?: boolean;
@@ -828,6 +881,7 @@ export interface WorkspaceConfigApplyPlan {
   monitorChannels: Array<{ monitorKey: string; channelKey: string }>;
   statusPages: ApplyStatusPageEntry[];
   maintenanceWindows: ApplyMaintenanceWindowEntry[];
+  incidentTemplates: ApplyIncidentTemplateEntry[];
 }
 
 export interface SectionSummary {
@@ -843,6 +897,7 @@ export interface ImportSummary {
   monitorChannels: SectionSummary;
   statusPages: SectionSummary;
   maintenanceWindows: SectionSummary;
+  incidentTemplates: SectionSummary;
   totals: { created: number; updated: number; skipped: number };
 }
 
@@ -863,6 +918,7 @@ function emptySummary(): ImportSummary {
     monitorChannels: zero(),
     statusPages: zero(),
     maintenanceWindows: zero(),
+    incidentTemplates: zero(),
     totals: { created: 0, updated: 0, skipped: 0 },
   };
 }
@@ -987,6 +1043,7 @@ export function planWorkspaceConfigImport(
     monitorChannels: [],
     statusPages: [],
     maintenanceWindows: [],
+    incidentTemplates: [],
   };
 
   // ---- workspace settings ----
@@ -1264,6 +1321,7 @@ export function planWorkspaceConfigImport(
       backgroundColor: page.backgroundColor,
       announcement: page.announcement,
       showUpcomingMaintenance: page.showUpcomingMaintenance,
+      autoAnnounceMaintenance: page.autoAnnounceMaintenance ?? true,
     };
     const groups = page.groups.map((group) => ({
       key: group.key,
@@ -1289,7 +1347,8 @@ export function planWorkspaceConfigImport(
       (existingPage.accentColor ?? null) === values.accentColor &&
       (existingPage.backgroundColor ?? null) === values.backgroundColor &&
       (existingPage.announcement ?? null) === values.announcement &&
-      (existingPage.showUpcomingMaintenance ?? false) === values.showUpcomingMaintenance;
+      (existingPage.showUpcomingMaintenance ?? false) === values.showUpcomingMaintenance &&
+      (existingPage.autoAnnounceMaintenance ?? true) === values.autoAnnounceMaintenance;
 
     const tupleKey = (name: string, position: number) => `${position}\u0000${name}`;
     const existingGroupTuples = existing.groups
@@ -1454,12 +1513,42 @@ export function planWorkspaceConfigImport(
     });
   });
 
+  // ---- incident update templates ----
+  const existingTemplatesByName = new Map(context.incidentTemplates.map((tpl) => [tpl.name, tpl]));
+  config.incidentTemplates.forEach((template) => {
+    const existing = existingTemplatesByName.get(template.name);
+    if (!existing) {
+      summary.incidentTemplates.created += 1;
+      apply.incidentTemplates.push({
+        existingId: null,
+        name: template.name,
+        defaultStatus: template.defaultStatus,
+        message: template.message,
+      });
+      return;
+    }
+    const equal =
+      existing.defaultStatus === template.defaultStatus && existing.message === template.message;
+    if (equal) {
+      summary.incidentTemplates.skipped += 1;
+      return;
+    }
+    summary.incidentTemplates.updated += 1;
+    apply.incidentTemplates.push({
+      existingId: existing.id,
+      name: template.name,
+      defaultStatus: template.defaultStatus,
+      message: template.message,
+    });
+  });
+
   const sections = [
     summary.monitors,
     summary.channels,
     summary.monitorChannels,
     summary.statusPages,
     summary.maintenanceWindows,
+    summary.incidentTemplates,
   ];
   summary.totals = {
     created: sections.reduce((total, section) => total + section.created, 0),

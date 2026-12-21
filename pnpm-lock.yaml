@@ -343,6 +343,9 @@ importers:
 
   apps/statuspage:
     dependencies:
+      '@staysgreen/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       next:
         specifier: ^16.5.1
         version: 16.5.1(@babel/core@7.29.17)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.2)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

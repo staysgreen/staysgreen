@@ -17,12 +17,19 @@ import type { Mailer } from "@staysgreen/mailer";
 import {
   addEmailSuppression,
   isEmailSuppressed,
+  listConfirmedSubscribersForMaintenance,
   listConfirmedSubscribersForMonitor,
   normalizeEmailAddress,
   type Db,
   type SubscriberTarget,
 } from "@staysgreen/db";
-import { publicPageUrl, sendEmail, subscriberIncidentEmailMessage, subscriptionUrl } from "@staysgreen/mailer";
+import {
+  publicPageUrl,
+  sendEmail,
+  subscriberIncidentEmailMessage,
+  subscriberMaintenanceEmailMessage,
+  subscriptionUrl,
+} from "@staysgreen/mailer";
 
 const logger = pino({ level: process.env.LOG_LEVEL ?? "info" });
 
@@ -143,4 +150,118 @@ async function notifyOne(
       }
     }
   }
+}
+
+
+/** What the maintenance notifier needs from a window and its notice row. */
+export interface MaintenanceWindowRef {
+  id: string;
+  workspaceId: string;
+  monitorIds: string[] | null;
+}
+
+export interface MaintenanceNoticeRef {
+  id: string;
+  name: string;
+  occurrenceStartsAt: Date;
+  occurrenceEndsAt: Date;
+}
+
+export interface MaintenanceSubscriberNotifierDeps {
+  db: Db;
+  mailer: Mailer | null;
+  publicUrlBase: string | null;
+  /** Injectable for tests; defaults to the opted-in pages × subscribers query. */
+  lookup?: (window: MaintenanceWindowRef) => Promise<SubscriberTarget[]>;
+  /** Injectable suppression check; defaults to the workspace suppression table. */
+  isSuppressed?: (workspaceId: string, email: string) => Promise<boolean>;
+  /** Injectable auto-suppression hook (clear SMTP hard bounce). */
+  addSuppression?: (workspaceId: string, email: string, reason: string) => Promise<void>;
+  logger?: pino.Logger;
+}
+
+export type MaintenanceSubscriberNotifier = (
+  window: MaintenanceWindowRef,
+  notice: MaintenanceNoticeRef,
+  event: "started" | "completed",
+) => Promise<void>;
+
+/**
+ * Maintenance start/completion fan-out: one e-mail per confirmed subscriber
+ * per opted-in status page (autoAnnounceMaintenance = true) affected by the
+ * window. The caller runs this only for the worker that won the idempotent
+ * notice insert/resolve, so each occurrence notifies once.
+ */
+export function createMaintenanceSubscriberNotifier(
+  deps: MaintenanceSubscriberNotifierDeps,
+): MaintenanceSubscriberNotifier {
+  const log = deps.logger ?? logger;
+  const lookup =
+    deps.lookup ?? ((window: MaintenanceWindowRef) => listConfirmedSubscribersForMaintenance(deps.db, window));
+  const isSuppressed =
+    deps.isSuppressed ?? ((workspaceId, email) => isEmailSuppressed(deps.db, workspaceId, email));
+  const addSuppression =
+    deps.addSuppression ??
+    (async (workspaceId, email, reason) => {
+      await addEmailSuppression(deps.db, { workspaceId, email, reason, createdBy: null });
+    });
+  let smtpWarned = false;
+  let noBaseUrlWarned = false;
+
+  return async (window, notice, event) => {
+    if (!deps.mailer) {
+      if (!smtpWarned) {
+        log.warn("SMTP_HOST not set — status page subscriber notifications disabled");
+        smtpWarned = true;
+      }
+      return;
+    }
+    if (!deps.publicUrlBase) {
+      if (!noBaseUrlWarned) {
+        log.warn("STATUSPAGE_PUBLIC_URL not set — subscriber incident e-mails have no links, sending skipped");
+        noBaseUrlWarned = true;
+      }
+      return;
+    }
+    const targets = await lookup(window);
+    await Promise.all(
+      targets.map(async (target) => {
+        if (target.workspaceId && (await isSuppressed(target.workspaceId, target.email))) {
+          log.debug?.(
+            { email: target.email, statusPageId: target.statusPageId },
+            "subscriber maintenance e-mail skipped (suppressed)",
+          );
+          return;
+        }
+        const unsubscribeUrl = subscriptionUrl(deps.publicUrlBase!, target.token, "unsubscribe");
+        const pageUrl = publicPageUrl(deps.publicUrlBase!, target.slug);
+        const message = subscriberMaintenanceEmailMessage({
+          pageName: target.pageName,
+          pageUrl,
+          windowName: notice.name,
+          event,
+          startsAt: notice.occurrenceStartsAt.toISOString(),
+          endsAt: notice.occurrenceEndsAt.toISOString(),
+          unsubscribeUrl,
+        });
+        const result = await sendEmail(deps.mailer!, target.email, message);
+        if (!result.ok) {
+          log.warn(
+            { to: target.email, slug: target.slug, windowId: window.id, event, error: result.error },
+            "subscriber maintenance e-mail could not be sent",
+          );
+          if (result.hardBounce && target.workspaceId) {
+            try {
+              await addSuppression(target.workspaceId, normalizeEmailAddress(target.email), "hard_bounce");
+            } catch (err) {
+              log.warn(
+                { to: target.email, err: err instanceof Error ? err.message : String(err) },
+                "subscriber hard-bounce auto-suppression failed",
+              );
+            }
+          }
+        }
+      }),
+    );
+  };
 }

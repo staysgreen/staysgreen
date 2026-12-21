@@ -240,3 +240,135 @@ describe("listUpcomingMaintenance", () => {
     expect(limited.map((r) => r.name)).toEqual(["a", "b"]);
   });
 });
+
+describe("currentMaintenanceOccurrence", () => {
+  it("returns the one-off window while active and null outside", async () => {
+    const { currentMaintenanceOccurrence } = await import("./maintenance");
+    const win = makeWindow(); // 2026-06-01 02:00–03:00
+    expect(currentMaintenanceOccurrence(win, new Date("2026-06-01T01:59:59Z"))).toBeNull();
+    expect(currentMaintenanceOccurrence(win, new Date("2026-06-01T02:00:00Z"))).toEqual({
+      startsAt: win.startsAt,
+      endsAt: win.endsAt,
+    });
+    expect(currentMaintenanceOccurrence(win, new Date("2026-06-01T02:59:59Z"))).not.toBeNull();
+    expect(currentMaintenanceOccurrence(win, new Date("2026-06-01T03:00:00Z"))).toBeNull();
+  });
+
+  it("projects the concrete weekly occurrence for the current cycle", async () => {
+    const { currentMaintenanceOccurrence } = await import("./maintenance");
+    const weekly = makeWindow({
+      startsAt: new Date("2026-06-02T02:00:00Z"),
+      endsAt: new Date("2026-06-02T03:00:00Z"),
+      recurrence: "weekly",
+    });
+    expect(currentMaintenanceOccurrence(weekly, new Date("2026-06-01T23:00:00Z"))).toBeNull();
+    expect(currentMaintenanceOccurrence(weekly, new Date("2026-06-02T02:30:00Z"))).toEqual({
+      startsAt: new Date("2026-06-02T02:00:00Z"),
+      endsAt: new Date("2026-06-02T03:00:00Z"),
+    });
+    // second occurrence gets a distinct start timestamp (idempotency key)
+    expect(currentMaintenanceOccurrence(weekly, new Date("2026-06-09T02:15:00Z"))).toEqual({
+      startsAt: new Date("2026-06-09T02:00:00Z"),
+      endsAt: new Date("2026-06-09T03:00:00Z"),
+    });
+    expect(currentMaintenanceOccurrence(weekly, new Date("2026-06-09T03:00:00Z"))).toBeNull();
+    expect(currentMaintenanceOccurrence(weekly, new Date("2026-06-05T02:30:00Z"))).toBeNull();
+  });
+
+  it("ignores degenerate zero-length windows", async () => {
+    const { currentMaintenanceOccurrence } = await import("./maintenance");
+    const bad = makeWindow({ startsAt: new Date("2026-06-01T02:00:00Z"), endsAt: new Date("2026-06-01T02:00:00Z") });
+    expect(currentMaintenanceOccurrence(bad, new Date("2026-06-01T02:00:00Z"))).toBeNull();
+  });
+});
+
+describe("isMaintenanceNoticeEndDue", () => {
+  it("is true only once the occurrence ended and it is still unresolved", async () => {
+    const { isMaintenanceNoticeEndDue } = await import("./maintenance");
+    const ends = new Date("2026-06-01T03:00:00Z");
+    expect(
+      isMaintenanceNoticeEndDue({ occurrenceEndsAt: ends, resolvedAt: null }, new Date("2026-06-01T02:59:59Z")),
+    ).toBe(false);
+    expect(
+      isMaintenanceNoticeEndDue({ occurrenceEndsAt: ends, resolvedAt: null }, new Date("2026-06-01T03:00:00Z")),
+    ).toBe(true);
+    expect(
+      isMaintenanceNoticeEndDue(
+        { occurrenceEndsAt: ends, resolvedAt: new Date("2026-06-01T03:00:01Z") },
+        new Date("2026-06-01T04:00:00Z"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("maintenanceWindowAffectsMonitors", () => {
+  it("treats NULL/empty window scope as all workspace monitors of a page", async () => {
+    const { maintenanceWindowAffectsMonitors } = await import("./maintenance");
+    expect(maintenanceWindowAffectsMonitors(null, [WS_MONITOR])).toBe(true);
+    expect(maintenanceWindowAffectsMonitors([], [WS_MONITOR])).toBe(true);
+    expect(maintenanceWindowAffectsMonitors(null, [])).toBe(false);
+  });
+
+  it("requires an intersection for scoped windows", async () => {
+    const { maintenanceWindowAffectsMonitors } = await import("./maintenance");
+    expect(maintenanceWindowAffectsMonitors([OTHER_MONITOR], [WS_MONITOR])).toBe(false);
+    expect(maintenanceWindowAffectsMonitors([OTHER_MONITOR, WS_MONITOR], [WS_MONITOR])).toBe(true);
+  });
+});
+
+describe("listPublicMaintenanceNotices", () => {
+  it("returns [] without querying when the page has no monitors", async () => {
+    const { listPublicMaintenanceNotices } = await import("./maintenance");
+    const select = vi.fn();
+    expect(await listPublicMaintenanceNotices({ select } as unknown as Db, "ws", [])).toEqual([]);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("filters to windows affecting the page monitors and projects notice fields", async () => {
+    const { listPublicMaintenanceNotices } = await import("./maintenance");
+    const notice = {
+      id: "n1",
+      windowId: "w1",
+      occurrenceStartsAt: new Date("2026-06-02T02:00:00Z"),
+      occurrenceEndsAt: new Date("2026-06-02T03:00:00Z"),
+      name: "DB upgrade",
+      announcedAt: new Date("2026-06-02T02:00:04Z"),
+      resolvedAt: new Date("2026-06-02T03:00:05Z"),
+    };
+    const rows = [
+      { notice, windowMonitorIds: null },
+      { notice: { ...notice, id: "n2", windowId: "w2" }, windowMonitorIds: [OTHER_MONITOR] },
+      { notice: { ...notice, id: "n3", windowId: "w3", resolvedAt: null }, windowMonitorIds: [WS_MONITOR] },
+    ];
+    const builder: Record<string, unknown> = {};
+    builder.from = () => builder;
+    builder.innerJoin = () => builder;
+    builder.where = () => builder;
+    builder.orderBy = () => builder;
+    builder.limit = () => Promise.resolve(rows);
+    const db = { select: () => builder } as unknown as Db;
+    const result = await listPublicMaintenanceNotices(db, "ws", [WS_MONITOR], 20);
+    expect(result).toEqual([
+      {
+        id: "n1",
+        windowId: "w1",
+        name: "DB upgrade",
+        startsAt: "2026-06-02T02:00:00.000Z",
+        endsAt: "2026-06-02T03:00:00.000Z",
+        announcedAt: "2026-06-02T02:00:04.000Z",
+        resolvedAt: "2026-06-02T03:00:05.000Z",
+        status: "completed",
+      },
+      {
+        id: "n3",
+        windowId: "w3",
+        name: "DB upgrade",
+        startsAt: "2026-06-02T02:00:00.000Z",
+        endsAt: "2026-06-02T03:00:00.000Z",
+        announcedAt: "2026-06-02T02:00:04.000Z",
+        resolvedAt: null,
+        status: "active",
+      },
+    ]);
+  });
+});

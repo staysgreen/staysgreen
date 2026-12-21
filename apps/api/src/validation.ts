@@ -633,6 +633,8 @@ export const createStatusPageSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9-]{2,62}$/, "slug must be 3-63 chars: lowercase letters, digits, dashes")
     .optional(),
   monitorIds: z.array(z.guid()).max(50).default([]),
+  // publish maintenance start/end notices automatically (default true)
+  autoAnnounceMaintenance: z.boolean().optional(),
 });
 
 export const updateStatusPageSchema = z
@@ -674,6 +676,9 @@ export const updateStatusPageSchema = z
     announcement: z.string().max(500).nullable().optional(),
     // toggles the "Scheduled maintenance" section on the public page
     showUpcomingMaintenance: z.boolean().optional(),
+    // publish maintenance start/end notices on the public page + feed and
+    // notify confirmed subscribers automatically
+    autoAnnounceMaintenance: z.boolean().optional(),
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
 
@@ -1125,18 +1130,52 @@ export const updateMaintenanceWindowSchema = z
     monitorIds: z.array(z.guid()).min(1).max(200).nullable().optional(),
   })
   .refine((w) => Object.keys(w).length > 0, { message: "no fields to update" });
-/** PATCH /v1/monitors/:monitorId/incidents/:incidentId — notes only. */
+/** Shared status values for incident timeline updates and update templates. */
+export const incidentUpdateStatusSchema = z.enum([
+  "investigating",
+  "identified",
+  "monitoring",
+  "resolved",
+]);
+
+/**
+ * PATCH /v1/monitors/:monitorId/incidents/:incidentId — operator fields
+ * (notes, root cause, postmortem) plus the publish/unpublish toggle. Every
+ * field is optional; a request must change at least one. Publishing requires
+ * a non-empty postmortem after merging with the stored incident (route-level
+ * check).
+ */
 export const updateIncidentSchema = z
   .object({
-    notes: z.string().max(5000).nullable(),
+    notes: z.string().max(5000).nullable().optional(),
+    rootCause: z.string().max(500).nullable().optional(),
+    postmortem: z.string().max(20000).nullable().optional(),
+    /** Public postmortems are linked from public status-page incidents; private ones only show in the dashboard. */
+    postmortemVisibility: z.enum(["private", "public"]).optional(),
   })
   .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
 
 /** POST /v1/monitors/:monitorId/incidents/:incidentId/updates — timeline update. */
 export const createIncidentUpdateSchema = z.object({
-  status: z.enum(["investigating", "identified", "monitoring", "resolved"]),
+  status: incidentUpdateStatusSchema,
   message: z.string().min(1).max(2000),
 });
+
+// ---- incident update templates (workspace-scoped quick-pick wording) ----
+
+export const createIncidentTemplateSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  defaultStatus: incidentUpdateStatusSchema.default("investigating"),
+  message: z.string().trim().min(1).max(2000),
+});
+
+export const updateIncidentTemplateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    defaultStatus: incidentUpdateStatusSchema.optional(),
+    message: z.string().trim().min(1).max(2000).optional(),
+  })
+  .refine((m) => Object.keys(m).length > 0, { message: "no fields to update" });
 
 /**
  * POST /v1/monitors/import envelope: max 100 entries per call. Each entry is

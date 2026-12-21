@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  IncidentTemplate,
   MaintenanceWindow,
   Monitor,
   NotificationChannel,
@@ -142,6 +143,7 @@ function pageRow(): StatusPage {
     backgroundColor: null,
     announcement: null,
     showUpcomingMaintenance: false,
+    autoAnnounceMaintenance: true,
     createdAt: new Date("2026-01-01T00:00:00Z"),
   };
 }
@@ -166,6 +168,19 @@ function windowRow(): MaintenanceWindow {
     recurrence: "none",
     monitorIds: [HTTP_ID],
     createdAt: new Date("2026-01-01T00:00:00Z"),
+  };
+}
+
+function templateRow(overrides: Partial<IncidentTemplate> = {}): IncidentTemplate {
+  return {
+    id: "abababab-abab-abab-abab-abababababab",
+    workspaceId: WS_ID,
+    name: "Triage",
+    defaultStatus: "investigating",
+    message: "We are investigating.",
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+    ...overrides,
   };
 }
 
@@ -206,6 +221,7 @@ function fixtureSource(): WorkspaceConfigExportSource {
       },
     ],
     maintenanceWindows: [window],
+    incidentTemplates: [],
   };
 }
 
@@ -222,6 +238,7 @@ function emptySource(): WorkspaceConfigExportSource {
     monitorChannelMap: new Map(),
     statusPages: [],
     maintenanceWindows: [],
+    incidentTemplates: [],
   };
 }
 
@@ -250,6 +267,7 @@ function fakeRepos(overrides: Partial<Repos> = {}): Repos {
     listStatusPageGroups: vi.fn().mockResolvedValue(pageSource!.groups),
     listStatusPageMonitors: vi.fn().mockResolvedValue(pageSource!.monitorAssignments),
     listMaintenanceWindows: vi.fn().mockResolvedValue(source.maintenanceWindows),
+    listIncidentTemplates: vi.fn().mockResolvedValue(source.incidentTemplates),
     getStatusPageBySlug: vi.fn().mockResolvedValue(null),
     getMonitorByPushToken: vi.fn().mockResolvedValue(null),
     applyWorkspaceConfigImport: vi.fn().mockResolvedValue(undefined),
@@ -682,5 +700,59 @@ describe("POST /v1/workspace-config/import", () => {
     const body = (await res.json()) as any;
     expect(body.ok).toBe(true);
     expect(body.summary.totals).toEqual({ created: 0, updated: 0, skipped: 0 });
+  });
+});
+
+
+describe("workspace config — incident templates and maintenance auto-announce", () => {
+  async function authHeaders() {
+    const token = await signSession(USER_ID, JWT_SECRET);
+    return {
+      authorization: `Bearer ${token}`,
+      "x-workspace-id": WS_ID,
+      "content-type": "application/json",
+    };
+  }
+
+  it("exports and imports templates plus the status-page autoAnnounceMaintenance flag", async () => {
+    const source = fixtureSource();
+    const [pageSource] = source.statusPages;
+    const page = { ...pageSource!.page, autoAnnounceMaintenance: false };
+    const templates = [
+      templateRow(),
+      templateRow({ id: "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd", name: "Resolved", defaultStatus: "resolved", message: "All clear." }),
+    ];
+    const exportRepos = fakeRepos({
+      listStatusPages: vi.fn().mockResolvedValue([page]),
+      listStatusPageGroups: vi.fn().mockResolvedValue(pageSource!.groups),
+      listStatusPageMonitors: vi.fn().mockResolvedValue(pageSource!.monitorAssignments),
+      listIncidentTemplates: vi.fn().mockResolvedValue(templates),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: exportRepos });
+    const exportRes = await app.request("/v1/workspace-config/export?includeSecrets=true", {
+      headers: await authHeaders(),
+    });
+    expect(exportRes.status).toBe(200);
+    const payload = (await exportRes.json()) as Record<string, any>;
+    expect(payload.statusPages[0].autoAnnounceMaintenance).toBe(false);
+    expect(payload.incidentTemplates).toEqual([
+      { name: "Resolved", defaultStatus: "resolved", message: "All clear." },
+      { name: "Triage", defaultStatus: "investigating", message: "We are investigating." },
+    ]);
+
+    const importRepos = emptyRepos();
+    const importApp = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos: importRepos });
+    const importRes = await importApp.request("/v1/workspace-config/import", {
+      method: "POST",
+      headers: { ...(await authHeaders()), "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    expect(importRes.status).toBe(200);
+    const body = (await importRes.json()) as any;
+    expect(body.ok).toBe(true);
+    expect(body.summary.incidentTemplates).toEqual({ created: 2, updated: 0, skipped: 0 });
+    const plan = (importRepos.applyWorkspaceConfigImport as ReturnType<typeof vi.fn>).mock.calls[0]![0] as any;
+    expect(plan.statusPages[0].values.autoAnnounceMaintenance).toBe(false);
+    expect(plan.incidentTemplates).toHaveLength(2);
   });
 });

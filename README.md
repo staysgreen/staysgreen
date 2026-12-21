@@ -61,7 +61,14 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 
 - Automatic availability and performance (degraded) incident detection,
   timeline updates, acknowledgement notes and resolution
-- Maintenance windows that suppress alerts while work is in progress
+- Root-cause summaries and Markdown postmortems (dedicated editor page with
+  live preview), public/private visibility and a dedicated postmortem content
+  page linked from public incident entries
+- Reusable workspace incident-update templates (with built-in starter
+  suggestions) for quick-pick status-page updates
+- Maintenance windows that suppress alerts while work is in progress, with
+  automatic start/completed notices on status pages, RSS feeds and subscriber
+  e-mails (opt-out per status page)
 - Per-monitor alert snooze / mute (15 minutes â€“ 30 days) with reason, live
   countdown and automatic expiry â€” checks and incidents keep running
 - Alert reminders for unacknowledged incidents plus a per-monitor escalation
@@ -79,9 +86,11 @@ HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors Â
 
 - Server-side rendered, fast and SEO-friendly
 - Component groups, incident history, announcements and maintenance notices
+- Dedicated public postmortem content pages linked from incident history
+  (each postmortem is marked private or public)
 - Custom domains with DNS verification
 - Logo and colour branding
-- RSS feeds for incident updates
+- RSS feeds for incident updates and maintenance notices
 - E-mail subscriptions with double opt-in and one-click unsubscribe
 - Dashboard subscriber administration per status page: search/filter/pagination, counts, CSV export, resend confirmation, manual unsubscribe and delete
 - Degraded-state banner, row/group badges and amber slow-check bars

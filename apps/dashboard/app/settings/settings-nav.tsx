@@ -8,6 +8,7 @@ import {
   ArrowDownUp,
   BellRing,
   Bot,
+  FileText,
   History,
   KeyRound,
   Mail,
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { href: "/settings/health", label: "System health", icon: Activity },
   { href: "/settings/members", label: "Members & access", icon: Users },
   { href: "/settings/channels", label: "Notification channels", icon: BellRing },
+  { href: "/settings/templates", label: "Incident templates", icon: FileText },
   { href: "/settings/email", label: "E-mail", icon: Mail },
   { href: "/settings/api-tokens", label: "API tokens", icon: KeyRound },
   { href: "/settings/deliveries", label: "Deliveries", icon: Send },
@@ -59,7 +61,7 @@ export function SettingsNav({
   );
 
   return (
-    <div data-testid="settings-nav" className="min-w-0">
+    <div data-testid="settings-nav" className="min-w-0 max-w-full">
       <nav aria-label="Settings" className="hidden md:block">
         <ul className="space-y-1">
           {items.map((item) => {
@@ -88,7 +90,7 @@ export function SettingsNav({
 
       <nav
         aria-label="Settings"
-        className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:hidden"
+        className="-mx-4 flex w-[calc(100%+2rem)] max-w-[calc(100vw-2rem)] gap-1.5 overflow-x-auto px-4 pb-1 md:hidden"
       >
         {items.map((item) => {
           const active = isActive(pathname, item.href);

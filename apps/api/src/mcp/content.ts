@@ -50,13 +50,16 @@ Regional probes: workers started with PROBE_REGION check every monitor from that
 - incidents_acknowledge is idempotent; incidents_update_notes sets/clears free-form notes (max 5000 chars).
 - Reminders: monitors with alertReminderMinutes re-notify unacknowledged incidents up to maxReminders times; the escalationChannelId receives the first reminder. Acknowledging or resolving stops reminders immediately.
 - Snooze: monitors_snooze suppresses all notifications for that monitor while checks, status transitions and incident history keep updating; expired snoozes resume automatically.
+- incidents_update sets notes, rootCause (max 500 chars), postmortem (max 20000 chars, rendered as a minimal safe Markdown subset — raw HTML is escaped) and postmortemVisibility private|public. Public postmortems require non-empty text and appear on public status pages as a link from the incident to a dedicated postmortem page; private postmortems are readable only in the dashboard and never appear in public APIs, history, feeds or pages.
+- Incident update templates (incident_templates_list/create/update/delete) store reusable workspace wording (name, defaultStatus, message max 2000) for quick-picking when posting updates; incident_templates_suggestions lists built-in starters.
 
 # Maintenance
 
 - Maintenance windows accept ISO 8601 startsAt/endsAt; endsAt must be after startsAt.
 - recurrence "weekly" requires a window shorter than 7 days.
 - monitorIds null/omitted = all workspace monitors; otherwise the listed monitors must belong to the workspace.
-- Active windows silence alerts and annotate monitors with isInMaintenance.`,
+- Active windows silence alerts and annotate monitors with isInMaintenance.
+- By default (status page autoAnnounceMaintenance=true) the worker publishes a start notice when a window becomes active and an end/resolved notice when it ends, in the public history timeline and RSS feed, and e-mails confirmed subscribers once per occurrence. Set autoAnnounceMaintenance=false on a status page to opt out for that page.`,
   },
   "staysgreen://docs/status-pages": {
     title: "Status pages",
@@ -67,7 +70,7 @@ Regional probes: workers started with PROBE_REGION check every monitor from that
 - monitorIds on status_pages_update replaces the page's monitor list (max 50) and must be workspace-owned monitors.
 - groups: status_pages_groups_create adds a group; status_pages_groups_reorder requires the FULL permutation of all group ids; update assignments via status_pages_update assignments:[{monitorId, groupId|null}] and order:[...group and monitor ids in display order]. Grouped monitors follow their group.
 - domains: add via status_pages_domains_add, then create the DNS TXT record shown by the API and call status_pages_domains_verify. Only verified domains resolve.
-- branding: accentColor/backgroundColor are #RRGGBB hex; announcement max 500 chars; showUpcomingMaintenance toggles the upcoming maintenance section.
+- branding: accentColor/backgroundColor are #RRGGBB hex; announcement max 500 chars; showUpcomingMaintenance toggles the upcoming maintenance section; autoAnnounceMaintenance (default true) toggles automatic maintenance start/end announcements on the page, feed and subscriber e-mails.
 - logos: status_pages_upload_logo accepts contentBase64 + mimeType (PNG/JPEG/WebP/SVG, max 2 MB decoded); requires R2 storage configured on the server.`,
   },
   "staysgreen://docs/notifications": {

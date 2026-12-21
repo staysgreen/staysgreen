@@ -1,2 +1,47 @@
 /* Design system tokens, base styles and utilities live in @staysgreen/ui. */
 @import "@staysgreen/ui/globals.css";
+
+/* Safe Markdown preview (dedicated incident postmortem editor). */
+.md-preview {
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.md-preview > :first-child { margin-top: 0; }
+.md-preview > :last-child { margin-bottom: 0; }
+.md-preview h3, .md-preview h4, .md-preview h5 {
+  margin: 1em 0 0.4em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.md-preview h3 { font-size: 1.15rem; }
+.md-preview h4 { font-size: 1.02rem; }
+.md-preview h5 { font-size: 0.92rem; }
+.md-preview p { margin: 0 0 0.75em; }
+.md-preview ul, .md-preview ol { margin: 0 0 0.75em; padding-left: 1.35em; }
+.md-preview ul { list-style: disc; }
+.md-preview ol { list-style: decimal; }
+.md-preview li { margin: 0.15em 0; }
+.md-preview strong { font-weight: 650; }
+.md-preview em { font-style: italic; }
+.md-preview code {
+  border-radius: 4px;
+  background: var(--muted);
+  padding: 1px 4px;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+.md-preview pre {
+  margin: 0 0 0.75em;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--foreground);
+  color: var(--background);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.md-preview pre code { background: transparent; padding: 0; color: inherit; }
+.md-preview a { color: var(--status-up-text); text-decoration: underline; text-underline-offset: 2px; }
+.md-preview hr { margin: 0.9em 0; border: none; border-top: 1px solid var(--border); }
