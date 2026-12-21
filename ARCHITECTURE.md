@@ -905,10 +905,16 @@ not used by the apps.
 - **Worker checks:** `apps/monitor` tests spin real local HTTP/TCP servers on
   ports 39001+ instead of globally mocking the network.
 - **E2E:** Playwright (`apps/dashboard/e2e`) against a live stack via
-  `E2E_DASHBOARD_URL` and `E2E_STATUSPAGE_URL`. Plain-HTTP local stacks need
-  `COOKIE_SECURE=false` or login breaks. The suite includes an axe-core
-  accessibility audit (`accessibility.spec.ts`, light/dark/mobile + keyboard
-  dialogs) — see `docs/accessibility.md`.
+  `E2E_DASHBOARD_URL`, `E2E_STATUSPAGE_URL` and `E2E_API_URL`. Plain-HTTP local
+  stacks need `COOKIE_SECURE=false` or login breaks. The suite includes an
+  axe-core accessibility audit (`accessibility.spec.ts`, light/dark/mobile +
+  keyboard dialogs — see `docs/accessibility.md`) and covers the full user
+  flow, MCP OAuth/PAT flows (when `MCP_ENABLED=true`), status-page
+  subscriptions, maintenance windows (including public upcoming/suppression
+  state), monitor import/export + bulk actions, notification-channel test-send
+  errors and component-group reordering, plus a dependency-free
+  accessibility/layout smoke. Stack requirements and per-spec notes live in
+  [`apps/dashboard/e2e/README.md`](apps/dashboard/e2e/README.md).
 
 ## 7. License and contributions
 
