@@ -80,7 +80,7 @@ export function OnboardingChecklist({
           <button
             type="button"
             onClick={dismiss}
-            aria-label="Dismiss setup checklist"
+            aria-label="Skip setup checklist"
             data-testid="onboarding-dismiss"
             className="-mr-1.5 shrink-0 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
