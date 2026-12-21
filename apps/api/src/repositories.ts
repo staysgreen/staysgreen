@@ -130,6 +130,10 @@ interface MonitorInsertInput {
   invertKeyword?: boolean | null;
   dnsRecordType?: string | null;
   dnsExpectedValue?: string | null;
+  grpcService?: string | null;
+  grpcTls?: boolean | null;
+  whoisServer?: string | null;
+  smtpStartTls?: boolean | null;
   httpMethod?: string | null;
   httpHeaders?: Record<string, string> | null;
   httpBody?: string | null;
@@ -180,10 +184,17 @@ function monitorInsertValues(
     graceSeconds: body.type === "push" ? (body.graceSeconds ?? null) : null,
     dnsRecordType: body.dnsRecordType ?? null,
     dnsExpectedValue: body.dnsExpectedValue ?? null,
-    // http-only advanced request fields; non-http rows stay null and
-    // httpMethod defaults to an explicit "GET" (schema default is null)
+    // type-specific new-check fields (grpc/whois/smtp); non-matching types
+    // keep defaults/null
+    grpcService: body.type === "grpc" ? (body.grpcService ?? null) : null,
+    grpcTls: body.type === "grpc" ? (body.grpcTls ?? false) : false,
+    whoisServer: body.type === "whois" ? (body.whoisServer ?? null) : null,
+    smtpStartTls: body.type === "smtp" ? (body.smtpStartTls ?? false) : false,
+    // http + websocket advanced request fields; non-http/websocket rows stay
+    // null and httpMethod defaults to an explicit "GET" (schema default null)
     httpMethod: body.type === "http" ? (body.httpMethod ?? "GET") : null,
-    httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
+    httpHeaders:
+      body.type === "http" || body.type === "websocket" ? (body.httpHeaders ?? null) : null,
     httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
     httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
     httpAssertions: body.type === "http" ? (body.httpAssertions ?? null) : null,

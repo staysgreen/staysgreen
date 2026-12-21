@@ -5,10 +5,22 @@ import type { HttpAssertionPayload } from "./assertions";
 
 export const API_URL = process.env.API_URL ?? "http://localhost:3000";
 
+export type MonitorType =
+  | "http"
+  | "tcp"
+  | "ping"
+  | "ssl"
+  | "dns"
+  | "push"
+  | "grpc"
+  | "websocket"
+  | "whois"
+  | "smtp";
+
 export interface Monitor {
   id: string;
   name: string;
-  type: "http" | "tcp" | "ping" | "ssl" | "dns" | "push";
+  type: MonitorType;
   target: string;
   port: number | null;
   intervalSeconds: number;
@@ -41,13 +53,16 @@ export interface Monitor {
   maxReminders: number;
   /** Workspace channel notified with the first reminder (null = none). */
   escalationChannelId: string | null;
-  // ssl-only
+  // ssl + whois
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
   sslExpiresAt: string | null;
+  /** Last known domain expiry, mirrored by the worker after each whois check. */
+  domainExpiresAt: string | null;
   keyword: string | null;
   invertKeyword: boolean;
-  // http-only advanced request options (null = defaults: GET, no body, 2xx)
+  // http-only advanced request options (null = defaults: GET, no body, 2xx);
+  // httpHeaders is also used for websocket upgrade-request headers
   httpMethod: string | null;
   httpHeaders: Record<string, string> | null;
   httpBody: string | null;
@@ -61,6 +76,13 @@ export interface Monitor {
   // dns-only
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
+  // grpc-only
+  grpcService: string | null;
+  grpcTls: boolean;
+  // whois-only (null = IANA referral lookup)
+  whoisServer: string | null;
+  // smtp-only
+  smtpStartTls: boolean;
   createdAt: string;
   /** True while an active maintenance window silences this monitor. */
   isInMaintenance?: boolean;

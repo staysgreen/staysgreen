@@ -31,6 +31,7 @@ vi.mock("@staysgreen/db", async (importOriginal) => {
     recordCheck: vi.fn(),
     resolveOpenIncidents: vi.fn(),
     setMonitorCheckState: vi.fn(),
+    setMonitorDomainExpiry: vi.fn(),
     setMonitorSslExpiry: vi.fn(),
   };
 });

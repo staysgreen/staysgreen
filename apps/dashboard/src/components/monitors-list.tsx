@@ -29,8 +29,13 @@ import MonitorActions from "@/components/monitor-actions";
 import { SnoozeIndicator } from "@/components/snooze-control";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Monitor } from "@/lib/api";
+import {
+  MONITOR_TYPE_OPTIONS,
+  monitorTargetLabel,
+  monitorTypeLabel,
+} from "@/lib/monitor-form";
 
-type TypeFilter = "all" | "http" | "tcp" | "ping" | "ssl" | "dns" | "push";
+type TypeFilter = "all" | Monitor["type"];
 type StatusFilter = "all" | "up" | "degraded" | "down" | "paused";
 type SortKey = "name-asc" | "name-desc" | "status" | "uptime";
 
@@ -88,12 +93,7 @@ export default function MonitorsList({
       if (type !== "all" && m.type !== type) return false;
       if (status !== "all" && m.status !== status) return false;
       if (query) {
-        const target =
-          m.type === "tcp"
-            ? `${m.target}:${m.port ?? ""}`
-            : m.type === "dns" && m.dnsRecordType
-              ? `${m.target} (${m.dnsRecordType})`
-              : m.target;
+        const target = monitorTargetLabel(m);
         const haystack = `${m.name} ${target}`.toLowerCase();
         if (!haystack.includes(query)) return false;
       }
@@ -187,11 +187,11 @@ export default function MonitorsList({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All types</SelectItem>
-            <SelectItem value="http">HTTP</SelectItem>
-            <SelectItem value="tcp">TCP</SelectItem>
-            <SelectItem value="ping">Ping</SelectItem>
-            <SelectItem value="ssl">SSL</SelectItem>
-            <SelectItem value="dns">DNS</SelectItem>
+            {MONITOR_TYPE_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
         <Select value={status} onValueChange={(v) => setStatus(v as StatusFilter)}>
@@ -266,12 +266,7 @@ export default function MonitorsList({
           </p>
         ) : (
           visible.map((m) => {
-            const target =
-              m.type === "tcp"
-                ? `${m.target}:${m.port ?? "?"}`
-                : m.type === "dns" && m.dnsRecordType
-                  ? `${m.target} (${m.dnsRecordType})`
-                  : m.target;
+            const target = monitorTargetLabel(m);
             return (
               <div
                 key={m.id}
@@ -318,10 +313,19 @@ export default function MonitorsList({
                           className="shrink-0"
                         />
                       )}
+                      {m.type === "whois" && (
+                        <SslBadge
+                          sslExpiresAt={m.domainExpiresAt}
+                          reminderDays={m.expiryReminderDays}
+                          subject="domain"
+                          className="shrink-0"
+                        />
+                      )}
                     </p>
                     <p className="mt-1 text-[11.5px] text-muted-foreground">
-                      {m.uptime24h == null ? "—" : `${m.uptime24h}%`} uptime (24h)
-                      · every {m.intervalSeconds}s
+                      {monitorTypeLabel(m.type)} ·{" "}
+                      {m.uptime24h == null ? "—" : `${m.uptime24h}%`} uptime
+                      (24h) · every {m.intervalSeconds}s
                     </p>
                   </div>
                   <MonitorActions monitor={m} compact />
@@ -364,12 +368,7 @@ export default function MonitorsList({
               </TableRow>
             ) : (
               visible.map((m) => {
-                const target =
-                  m.type === "tcp"
-                    ? `${m.target}:${m.port ?? "?"}`
-                    : m.type === "dns" && m.dnsRecordType
-                      ? `${m.target} (${m.dnsRecordType})`
-                      : m.target;
+                const target = monitorTargetLabel(m);
                 return (
                   <TableRow
                     key={m.id}
@@ -407,6 +406,9 @@ export default function MonitorsList({
                           reason={m.snoozeReason}
                         />
                       </div>
+                      <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">
+                        {monitorTypeLabel(m.type)}
+                      </span>
                     </TableCell>
                     <TableCell className="py-2.5 font-mono text-[12.5px] text-muted-foreground">
                       {target}
@@ -414,6 +416,14 @@ export default function MonitorsList({
                         <SslBadge
                           sslExpiresAt={m.sslExpiresAt}
                           reminderDays={m.expiryReminderDays}
+                          className="ml-2"
+                        />
+                      )}
+                      {m.type === "whois" && (
+                        <SslBadge
+                          sslExpiresAt={m.domainExpiresAt}
+                          reminderDays={m.expiryReminderDays}
+                          subject="domain"
                           className="ml-2"
                         />
                       )}

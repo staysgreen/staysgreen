@@ -29,6 +29,10 @@ export const monitorType = pgEnum("monitor_type", [
   // dead-man's-switch monitor: the target reports in via GET/POST /v1/push/:token;
   // the worker never actively checks it, it only flags silence past the grace period
   "push",
+  "grpc",
+  "websocket",
+  "whois",
+  "smtp",
 ]);
 export const monitorStatus = pgEnum("monitor_status", [
   "up",
@@ -73,11 +77,13 @@ export const monitors = pgTable(
     notifyEmail: text("notify_email"), // optional: incident open/close e-mail recipient
     slackWebhookUrl: text("slack_webhook_url"), // optional: Slack incoming-webhook notifications
     telegramChatId: text("telegram_chat_id"), // optional: Telegram chat id (token comes from env)
-    // ssl-only options (other types leave them at their defaults)
-    expiryReminderDays: integer("expiry_reminder_days"), // warn when the cert expires within N days; null = disabled
-    ignoreTlsErrors: boolean("ignore_tls_errors").notNull().default(false), // accept self-signed/invalid certs (internal TLS)
+    // ssl + whois options (other types leave them at their defaults)
+    expiryReminderDays: integer("expiry_reminder_days"), // ssl cert or whois domain expiry warning window (days); null = disabled
+    ignoreTlsErrors: boolean("ignore_tls_errors").notNull().default(false), // accept self-signed/invalid certs (ssl/grpc/websocket/smtp TLS)
     // last known certificate expiry, mirrored by the worker after each ssl check
     sslExpiresAt: timestamp("ssl_expires_at", { withTimezone: true }),
+    // last known domain expiry, mirrored by the worker after each whois check
+    domainExpiresAt: timestamp("domain_expires_at", { withTimezone: true }),
     // http-only: assert the response body contains (or does not contain) a
     // keyword. Matching is case-sensitive (documented in checks/http.ts).
     keyword: text("keyword"),
@@ -99,8 +105,17 @@ export const monitors = pgTable(
     // optional assertion: the record value(s) the check must see to stay up
     // (see apps/monitor/src/checks/dns.ts for the matching semantics)
     dnsExpectedValue: text("dns_expected_value"),
-    // http-only advanced request options (null = defaults; see
-    // apps/monitor/src/checks/http.ts for the full semantics):
+    // grpc-only options
+    // optional grpc.health.v1.Health/Check service name; null/empty = overall server health
+    grpcService: text("grpc_service"),
+    // true = TLS (https:// authority); false = plaintext h2c (http:// authority)
+    grpcTls: boolean("grpc_tls").notNull().default(false),
+    // whois-only: explicit WHOIS server hostname; null = discover via IANA referral
+    whoisServer: text("whois_server"),
+    // smtp-only: upgrade the EHLO session with STARTTLS when the server advertises it
+    smtpStartTls: boolean("smtp_start_tls").notNull().default(false),
+    // http + websocket request options. For websocket, only httpHeaders is used
+    // (custom upgrade-request headers); the other http fields stay null.
     // http_method defaults to GET, http_body is forbidden with GET/HEAD,
     // http_expected_status defaults to "2xx" (compact spec grammar in
     // packages/db/src/http-status.ts), http_headers is a name→value object

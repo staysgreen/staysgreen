@@ -11,16 +11,6 @@ import type { HttpAssertion, Monitor } from "@staysgreen/db";
 
 export const EXPORT_FORMAT_VERSION = 1;
 
-/**
- * Fields the DNS-check feature is expected to add to monitors. They are read
- * defensively so the export already carries them once the schema gains them —
- * until then they are simply omitted.
- */
-interface DnsForwardCompat {
-  dnsRecordType?: unknown;
-  dnsExpectedValue?: unknown;
-}
-
 export interface ExportedMonitor {
   name: string;
   type: Monitor["type"];
@@ -35,18 +25,29 @@ export interface ExportedMonitor {
   responseTimeThresholdConsecutive: number;
   keyword: string | null;
   invertKeyword: boolean;
+  /**
+   * Request headers: http request headers and websocket upgrade-request
+   * headers (null = none).
+   */
+  httpHeaders: Record<string, string> | null;
   /** http-only advanced request options (null = defaults: GET, no body, 2xx) */
   httpMethod: string | null;
-  httpHeaders: Record<string, string> | null;
   httpBody: string | null;
   httpExpectedStatus: string | null;
   /** http-only structured response assertions (null = none) */
   httpAssertions: HttpAssertion[] | null;
   expiryReminderDays: number | null;
   ignoreTlsErrors: boolean;
-  /** dns monitors only (forward-compatible; omitted until the field exists) */
-  dnsRecordType?: string | null;
-  dnsExpectedValue?: string | null;
+  /** dns monitors only */
+  dnsRecordType: string | null;
+  dnsExpectedValue: string | null;
+  /** grpc monitors only */
+  grpcService: string | null;
+  grpcTls: boolean;
+  /** whois monitors only (null = resolve via IANA referral) */
+  whoisServer: string | null;
+  /** smtp monitors only */
+  smtpStartTls: boolean;
   notifyEmail: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
@@ -70,8 +71,7 @@ export interface MonitorExportPayload {
 
 /** Map a monitor row to its portable export representation. */
 export function toExportedMonitor(m: Monitor): ExportedMonitor {
-  const extra = m as Monitor & DnsForwardCompat;
-  const out: ExportedMonitor = {
+  return {
     name: m.name,
     type: m.type,
     target: m.target,
@@ -83,13 +83,19 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     responseTimeThresholdConsecutive: m.responseTimeThresholdConsecutive ?? 3,
     keyword: m.keyword,
     invertKeyword: m.invertKeyword ?? false,
-    httpMethod: m.httpMethod ?? "GET",
     httpHeaders: m.httpHeaders ?? null,
+    httpMethod: m.httpMethod ?? "GET",
     httpBody: m.httpBody ?? null,
     httpExpectedStatus: m.httpExpectedStatus ?? null,
     httpAssertions: m.httpAssertions ?? null,
     expiryReminderDays: m.expiryReminderDays,
     ignoreTlsErrors: m.ignoreTlsErrors,
+    dnsRecordType: m.dnsRecordType ?? null,
+    dnsExpectedValue: m.dnsExpectedValue ?? null,
+    grpcService: m.grpcService ?? null,
+    grpcTls: m.grpcTls ?? false,
+    whoisServer: m.whoisServer ?? null,
+    smtpStartTls: m.smtpStartTls ?? false,
     notifyEmail: m.notifyEmail,
     slackWebhookUrl: m.slackWebhookUrl,
     telegramChatId: m.telegramChatId,
@@ -97,14 +103,6 @@ export function toExportedMonitor(m: Monitor): ExportedMonitor {
     maxReminders: m.maxReminders,
     paused: m.status === "paused",
   };
-  // Forward-compatible passthrough for the upcoming dns monitor fields.
-  if (extra.dnsRecordType !== undefined) {
-    out.dnsRecordType = extra.dnsRecordType as string | null;
-  }
-  if (extra.dnsExpectedValue !== undefined) {
-    out.dnsExpectedValue = extra.dnsExpectedValue as string | null;
-  }
-  return out;
 }
 
 /** Build the full export document for a workspace's monitors. */

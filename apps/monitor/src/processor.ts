@@ -11,6 +11,7 @@ import {
   recordCheck,
   resolveOpenIncidents,
   setMonitorCheckState,
+  setMonitorDomainExpiry,
   setMonitorSslExpiry,
   shouldEscalateReminder,
   type ChannelConfig,
@@ -243,6 +244,10 @@ export async function processCheck(
   // connection refused) leaves the previous value in place.
   if (monitor.type === "ssl" && outcome.sslExpiresAt !== undefined) {
     await setMonitorSslExpiry(db, monitor.id, outcome.sslExpiresAt);
+  }
+  // whois checks mirror the last known domain expiry onto the monitor row
+  if (monitor.type === "whois" && outcome.domainExpiresAt !== undefined) {
+    await setMonitorDomainExpiry(db, monitor.id, outcome.domainExpiresAt);
   }
 
   const decision = decideWithThreshold(

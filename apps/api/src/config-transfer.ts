@@ -101,6 +101,10 @@ export interface ExportedWorkspaceMonitor {
   graceSeconds: number | null;
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
+  grpcService: string | null;
+  grpcTls: boolean;
+  whoisServer: string | null;
+  smtpStartTls: boolean;
   notifyEmail: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
@@ -422,8 +426,12 @@ function toExportedMonitor(
   escalationChannelKey: string | null,
 ): ExportedWorkspaceMonitor {
   const isHttp = monitor.type === "http";
+  const isWebsocket = monitor.type === "websocket";
   const isPush = monitor.type === "push";
   const isDns = monitor.type === "dns";
+  const isGrpc = monitor.type === "grpc";
+  const isWhois = monitor.type === "whois";
+  const isSmtp = monitor.type === "smtp";
 
   let pushToken = monitor.pushToken ?? null;
   let slackWebhookUrl = monitor.slackWebhookUrl ?? null;
@@ -477,7 +485,7 @@ function toExportedMonitor(
     keyword: isHttp ? (monitor.keyword ?? null) : null,
     invertKeyword: isHttp ? (monitor.invertKeyword ?? false) : false,
     httpMethod: isHttp ? (monitor.httpMethod ?? "GET") : null,
-    httpHeaders: isHttp ? httpHeaders : null,
+    httpHeaders: isHttp || isWebsocket ? httpHeaders : null,
     httpBody: isHttp ? httpBody : null,
     httpExpectedStatus: isHttp ? (monitor.httpExpectedStatus ?? null) : null,
     httpAssertions: isHttp ? (monitor.httpAssertions ?? null) : null,
@@ -486,6 +494,10 @@ function toExportedMonitor(
     graceSeconds: isPush ? (monitor.graceSeconds ?? null) : null,
     dnsRecordType: isDns ? (monitor.dnsRecordType ?? null) : null,
     dnsExpectedValue: isDns ? (monitor.dnsExpectedValue ?? null) : null,
+    grpcService: isGrpc ? (monitor.grpcService ?? null) : null,
+    grpcTls: isGrpc ? (monitor.grpcTls ?? false) : false,
+    whoisServer: isWhois ? (monitor.whoisServer ?? null) : null,
+    smtpStartTls: isSmtp ? (monitor.smtpStartTls ?? false) : false,
     notifyEmail: monitor.notifyEmail ?? null,
     slackWebhookUrl,
     telegramChatId: monitor.telegramChatId ?? null,
@@ -720,6 +732,10 @@ export interface MonitorImportValues {
   graceSeconds: number | null;
   dnsRecordType: string | null;
   dnsExpectedValue: string | null;
+  grpcService: string | null;
+  grpcTls: boolean;
+  whoisServer: string | null;
+  smtpStartTls: boolean;
   notifyEmail: string | null;
   slackWebhookUrl: string | null;
   telegramChatId: string | null;
@@ -862,6 +878,10 @@ function toMonitorImportValues(monitor: ExportedWorkspaceMonitor): MonitorImport
     graceSeconds: monitor.graceSeconds,
     dnsRecordType: monitor.dnsRecordType,
     dnsExpectedValue: monitor.dnsExpectedValue,
+    grpcService: monitor.grpcService,
+    grpcTls: monitor.grpcTls,
+    whoisServer: monitor.whoisServer,
+    smtpStartTls: monitor.smtpStartTls,
     notifyEmail: monitor.notifyEmail,
     slackWebhookUrl: monitor.slackWebhookUrl,
     telegramChatId: monitor.telegramChatId,

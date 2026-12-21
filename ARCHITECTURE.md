@@ -32,7 +32,7 @@ self-host-friendly deployment.
 | OAuth | **GitHub-only, provider-extensible** | Enabled only when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are both set. CSRF state is a 10-minute HMAC token stored in an httpOnly cookie and echoed in the authorize URL. Existing accounts are matched by lowercase e-mail; `passwordHash` is left untouched. The callback redirects to `DASHBOARD_URL/api/auth/oauth/github/callback?token=…`, which validates the token and sets the session cookie. If the account has 2FA enabled, the callback instead redirects with a pending `challenge` token that must be completed on `/login/2fa` before a session exists. |
 | MCP | **Stateless Streamable HTTP (2026-07-28) + OAuth 2.1** | Disabled by default (`MCP_ENABLED`). `POST /mcp` serves tools/resources/prompts via `@modelcontextprotocol/server` v2; document tools call the app's REST routes in-process. Auth is OAuth 2.1 (PKCE S256, DCR/CIMD, rotating refresh tokens) or hashed personal access tokens, bound to a user and optionally a workspace. Scopes + workspace role cap every tool, secrets are redacted, destructive tools require confirmation, all calls audited. An extension contract (`apiVersion: 1`) plus optional runtime `apps/api/src/ee/index.ts` loader lets the private cloud edition add tools/scopes or gate responses by plan without editing public files. |
 | Scheduler | **Database-driven, no BullMQ** | The worker claims due monitors every 5 seconds with `FOR UPDATE SKIP LOCKED`, executes checks and processes incidents. Horizontally scalable: multiple workers can run safely. Each worker upserts its liveness heartbeat (`worker_heartbeats`) on startup and every loop; the API self-monitor flags stale workers and notifies workspace owners/admins. BullMQ repeatable jobs proved unreliable in development and were removed. |
-| Checks | **HTTP, TCP, ping, DNS, SSL, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. Push monitors are dead-man's switches. |
+| Checks | **HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP, push** | HTTP supports method, headers, body, expected-status grammar, keyword assertions and structured response assertions (`json_path`, `header`, `body_regex`, `body_size`). TCP connects to host:port. Ping uses the system `ping` binary (busybox in Alpine). DNS checks A/AAAA/CNAME/MX/TXT/NS/SOA records. SSL checks certificate expiry. gRPC calls `grpc.health.v1.Health/Check` over HTTP/2 using Node's built-in `node:http2` (no extra dependency). WebSocket performs a real RFC 6455 opening handshake (`node:http`/`https`). WHOIS queries port 43 (explicit server or IANA referral) and parses domain expiry. SMTP checks the 220 greeting + EHLO handshake and optionally STARTTLS. Push monitors are dead-man's switches. |
 | Status pages | **Server-side rendered, host-based routing** | `/{slug}` on the status-page app. The root path routes by `Host` header: hosts in `PRIMARY_STATUSPAGE_DOMAINS` render the app landing page; any other host is resolved through `GET /v1/public/domains/:host` (DNS-verified custom domains only). Pages are `force-dynamic`. |
 | File storage | **Cloudflare R2 (S3 API), optional** | Used only for status-page logo uploads. Unset `R2_*` disables the feature. Without `R2_PUBLIC_BASE_URL`, files are proxied through the API. |
 | E-mail | **SMTP via nodemailer, optional** | `SMTP_HOST` unset = e-mail disabled; invites, digests, password resets, verification links and status-page subscriptions still work in-app/API-only (reset/verification endpoints answer generically and the UI explains that e-mail is unavailable). `DASHBOARD_URL` is the base for password-reset/verification links and OAuth redirects. `STATUSPAGE_PUBLIC_URL` is required for clickable links in subscriber e-mails. |
@@ -195,6 +195,42 @@ self-host-friendly deployment.
   DB/Redis readiness probe. The dashboard renders a global stale/unavailable
   banner on every authenticated page and a Settings → System health page with
   worker cards and troubleshooting steps.
+- **gRPC health:** `monitor_type = 'grpc'` targets a hostname + required port
+  and calls the standard `grpc.health.v1.Health/Check` unary method over
+  Node's built-in HTTP/2 client (manually framed protobuf health messages —
+  no extra dependency). `grpcService` (optional) is the health-check service
+  name; empty/null checks overall server health. SERVING is up; NOT_SERVING,
+  SERVICE_UNKNOWN, non-zero gRPC status or non-200 HTTP fails. `grpcTls`
+  selects TLS vs plaintext h2c; `ignoreTlsErrors` disables cert verification
+  for TLS endpoints (SNI is sent for hostnames, omitted for IP literals).
+- **WebSocket handshake:** `monitor_type = 'websocket'` targets a `ws://` or
+  `wss://` URL. The worker performs a real RFC 6455 opening handshake (including
+  TLS for `wss://`) using `node:http`/`https`, verifying HTTP 101, `Upgrade:
+  websocket` and `Sec-WebSocket-Accept`, then sends a masked Close frame and
+  closes. Custom upgrade-request headers reuse `httpHeaders` (shared with HTTP
+  monitors, max 15; reserved handshake headers cannot be overridden).
+  `ignoreTlsErrors` applies to `wss://` certificate verification.
+- **WHOIS domain expiry:** `monitor_type = 'whois'` targets a domain name.
+  Queries port 43 (or the monitor's optional `port` override) against
+  `whoisServer` when set, otherwise resolves the registry server via
+  `whois.iana.org` (`refer:`/`whois:` referral). Common expiry fields and date
+  formats are parsed robustly; expired domains fail while still reporting
+  `domainExpiresAt` (mirrored onto `monitors.domain_expires_at` like
+  `ssl_expires_at`), and expiry within `expiryReminderDays` stays up with a
+  warning message. No-match responses, missing expiry fields, oversized
+  responses and timeouts fail with descriptive errors. Both IANA and registry
+  queries share one deadline.
+- **SMTP handshake:** `monitor_type = 'smtp'` targets a hostname with optional
+  port (default 25). Connects, requires a 220 greeting (multi-line replies
+  supported), sends `EHLO`, requires 250, then sends `QUIT`. `smtpStartTls`
+  requests STARTTLS when advertised (fails if not advertised), upgrades the
+  socket with TLS and re-verifies EHLO; `ignoreTlsErrors` disables cert
+  verification for the STARTTLS upgrade. Scope is availability handshake only
+  — no auth or mail delivery. One bounded deadline covers connect, commands
+  and TLS.
+- **TLS error handling:** `ignoreTlsErrors` now applies to ssl, grpc, websocket
+  (`wss://`) and smtp (STARTTLS) monitors. It never affects expiry judgement
+  for ssl/whois monitors.
 
 ### Notifications
 

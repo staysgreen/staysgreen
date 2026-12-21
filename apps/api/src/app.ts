@@ -1489,6 +1489,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       body.data.httpBody !== undefined ||
       body.data.httpExpectedStatus !== undefined ||
       body.data.httpAssertions !== undefined ||
+      body.data.grpcService !== undefined ||
+      body.data.grpcTls !== undefined ||
+      body.data.whoisServer !== undefined ||
+      body.data.smtpStartTls !== undefined ||
       body.data.status !== undefined;
     if (needsExisting) {
       existing = await repos.getMonitor(id, c.get("workspaceId"));
@@ -1505,10 +1509,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           400,
         );
       }
-      // http-only advanced request fields (method/headers/body/expected status)
+      // http-only advanced request fields (method/body/expected status);
+      // httpHeaders is shared with websocket upgrade requests
       const httpFieldPresent =
         body.data.httpMethod !== undefined ||
-        body.data.httpHeaders !== undefined ||
         body.data.httpBody !== undefined ||
         body.data.httpExpectedStatus !== undefined ||
         body.data.httpAssertions !== undefined;
@@ -1523,10 +1527,58 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           400,
         );
       }
+      if (
+        body.data.httpHeaders !== undefined &&
+        existing.type !== "http" &&
+        existing.type !== "websocket"
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: {
+              fieldErrors: {
+                httpHeaders: ["http fields are only valid for http monitors"],
+              },
+            },
+          },
+          400,
+        );
+      }
+      if (
+        (body.data.grpcService !== undefined || body.data.grpcTls !== undefined) &&
+        existing.type !== "grpc"
+      ) {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: { fieldErrors: { grpcService: ["grpc fields are only valid for grpc monitors"] } },
+          },
+          400,
+        );
+      }
+      if (body.data.whoisServer !== undefined && existing.type !== "whois") {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: { fieldErrors: { whoisServer: ["whois fields are only valid for whois monitors"] } },
+          },
+          400,
+        );
+      }
+      if (body.data.smtpStartTls !== undefined && existing.type !== "smtp") {
+        return c.json(
+          {
+            error: "invalid_body",
+            details: { fieldErrors: { smtpStartTls: ["smtp fields are only valid for smtp monitors"] } },
+          },
+          400,
+        );
+      }
       // GET/HEAD never carry a body: check against the EFFECTIVE method
       // (patched method when present, else the stored one)
       if (
         body.data.httpBody != null &&
+        existing.type === "http" &&
         ["GET", "HEAD"].includes(body.data.httpMethod ?? existing.httpMethod ?? "GET")
       ) {
         return c.json(

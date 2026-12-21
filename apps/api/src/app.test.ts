@@ -6268,3 +6268,372 @@ describe("in-app notifications (bell)", () => {
     expect(res.status).toBe(200); // mutation succeeded despite bell failure
   });
 });
+
+describe("new monitor types (grpc, websocket, whois, smtp)", () => {
+  async function postMonitor(body: Record<string, unknown>, repos = fakeRepos()) {
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { res, repos };
+  }
+
+  it("creates a gRPC monitor with host, port, service and TLS fields (201)", async () => {
+    const { res, repos } = await postMonitor({
+      name: "grpc-api",
+      type: "grpc",
+      target: "grpc.example.com",
+      port: 443,
+      grpcService: "my.package.Health",
+      grpcTls: true,
+      ignoreTlsErrors: true,
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "grpc",
+        target: "grpc.example.com",
+        port: 443,
+        grpcService: "my.package.Health",
+        grpcTls: true,
+        ignoreTlsErrors: true,
+      }),
+    );
+  });
+
+  it("creates a WebSocket monitor with custom headers and TLS option (201)", async () => {
+    const { res, repos } = await postMonitor({
+      name: "ws-live",
+      type: "websocket",
+      target: "wss://ws.example.com/live",
+      httpHeaders: { Authorization: "Bearer secret", "X-Trace": "1" },
+      ignoreTlsErrors: true,
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "websocket",
+        target: "wss://ws.example.com/live",
+        httpHeaders: { Authorization: "Bearer secret", "X-Trace": "1" },
+        ignoreTlsErrors: true,
+      }),
+    );
+  });
+
+  it("creates a WHOIS monitor with optional server and reminder days (201)", async () => {
+    const { res, repos } = await postMonitor({
+      name: "domain-expiry",
+      type: "whois",
+      target: "example.com",
+      whoisServer: "whois.verisign-grs.com",
+      expiryReminderDays: 30,
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "whois",
+        target: "example.com",
+        whoisServer: "whois.verisign-grs.com",
+        expiryReminderDays: 30,
+      }),
+    );
+  });
+
+  it("creates an SMTP monitor with port and STARTTLS options (201)", async () => {
+    const { res, repos } = await postMonitor({
+      name: "mail-relay",
+      type: "smtp",
+      target: "smtp.example.com",
+      port: 2525,
+      smtpStartTls: true,
+      ignoreTlsErrors: true,
+    });
+    expect(res.status).toBe(201);
+    expect(repos.insertMonitor).toHaveBeenCalledWith(
+      WS_ID,
+      USER_ID,
+      expect.objectContaining({
+        type: "smtp",
+        target: "smtp.example.com",
+        port: 2525,
+        smtpStartTls: true,
+        ignoreTlsErrors: true,
+      }),
+    );
+  });
+
+  it("rejects invalid new-type payloads with 400", async () => {
+    const badBodies = [
+      { name: "g", type: "grpc", target: "grpc.example.com" }, // missing port
+      { name: "w", type: "websocket", target: "https://example.com" }, // wrong scheme
+      { name: "w", type: "whois", target: "localhost" }, // no dot
+      { name: "s", type: "smtp", target: "smtp.example.com", grpcService: "x" }, // wrong field
+    ];
+    for (const body of badBodies) {
+      const { res, repos } = await postMonitor(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(repos.insertMonitor).not.toHaveBeenCalled();
+    }
+  });
+
+  it("returns new type fields and last-known domain expiry in monitor GET", async () => {
+    const expires = new Date("2027-01-01T00:00:00Z");
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({
+          type: "whois",
+          target: "example.com",
+          whoisServer: "whois.example.com",
+          expiryReminderDays: 30,
+          domainExpiresAt: expires,
+          grpcService: null,
+          grpcTls: false,
+          smtpStartTls: false,
+        }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json).toMatchObject({
+      type: "whois",
+      target: "example.com",
+      whoisServer: "whois.example.com",
+      expiryReminderDays: 30,
+      domainExpiresAt: expires.toISOString(),
+      smtpStartTls: false,
+    });
+  });
+
+  it("updates and clears new type-specific fields via PATCH", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "grpc", target: "grpc.example.com", port: 443 }),
+      ),
+      updateMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "grpc", target: "grpc.example.com", port: 443 }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ grpcService: "svc", grpcTls: true, ignoreTlsErrors: true }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(
+      MONITOR_ID,
+      WS_ID,
+      expect.objectContaining({ grpcService: "svc", grpcTls: true, ignoreTlsErrors: true }),
+    );
+
+    (repos.getMonitor as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeMonitor({ type: "whois", target: "example.com" }),
+    );
+    const clear = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ whoisServer: null }),
+    });
+    expect(clear.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenLastCalledWith(
+      MONITOR_ID,
+      WS_ID,
+      expect.objectContaining({ whoisServer: null }),
+    );
+  });
+
+  it("allows websocket header updates through httpHeaders", async () => {
+    const repos = fakeRepos({
+      getMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "websocket", target: "wss://ws.example.com/live" }),
+      ),
+      updateMonitor: vi.fn().mockResolvedValue(
+        makeMonitor({ type: "websocket", target: "wss://ws.example.com/live" }),
+      ),
+    });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+      method: "PATCH",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({ httpHeaders: { "X-Api-Key": "secret" } }),
+    });
+    expect(res.status).toBe(200);
+    expect(repos.updateMonitor).toHaveBeenCalledWith(
+      MONITOR_ID,
+      WS_ID,
+      expect.objectContaining({ httpHeaders: { "X-Api-Key": "secret" } }),
+    );
+  });
+
+  it("rejects type-specific patches on the wrong monitor type (400)", async () => {
+    const cases: Array<{ type: string; body: Record<string, unknown>; field: string }> = [
+      { type: "http", body: { grpcService: "svc" }, field: "grpcService" },
+      { type: "http", body: { grpcTls: true }, field: "grpcService" },
+      { type: "http", body: { whoisServer: "whois.example.com" }, field: "whoisServer" },
+      { type: "http", body: { smtpStartTls: true }, field: "smtpStartTls" },
+      { type: "tcp", body: { httpHeaders: { "X-A": "1" } }, field: "httpHeaders" },
+      { type: "websocket", body: { httpMethod: "POST" }, field: "httpMethod" },
+    ];
+    for (const c of cases) {
+      const repos = fakeRepos({
+        getMonitor: vi.fn().mockResolvedValue(makeMonitor({ type: c.type as never })),
+      });
+      const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+      const res = await app.request(`/v1/monitors/${MONITOR_ID}`, {
+        method: "PATCH",
+        headers: { ...authed(await authedToken()), "content-type": "application/json" },
+        body: JSON.stringify(c.body),
+      });
+      expect(res.status, JSON.stringify(c.body)).toBe(400);
+      const detail = (await res.json()) as { details?: { fieldErrors?: Record<string, string[]> } };
+      expect(detail.details?.fieldErrors?.[c.field]?.length).toBeGreaterThan(0);
+      expect(repos.updateMonitor).not.toHaveBeenCalled();
+    }
+  });
+
+  it("exports new type fields and omits runtime domain expiry", async () => {
+    const monitors = [
+      makeMonitor({
+        name: "grpc",
+        type: "grpc",
+        target: "grpc.example.com",
+        port: 443,
+        grpcService: "svc",
+        grpcTls: true,
+        ignoreTlsErrors: true,
+        expiryReminderDays: null,
+        sslExpiresAt: null,
+        domainExpiresAt: new Date("2028-01-01T00:00:00Z"),
+      } as never),
+      makeMonitor({
+        id: OTHER_ID,
+        name: "domain",
+        type: "whois",
+        target: "example.com",
+        port: null,
+        whoisServer: "whois.example.com",
+        expiryReminderDays: 30,
+        grpcService: null,
+        grpcTls: false,
+        sslExpiresAt: null,
+        domainExpiresAt: null,
+      } as never),
+      makeMonitor({
+        id: "12121212-1212-1212-1212-121212121212",
+        name: "mail",
+        type: "smtp",
+        target: "smtp.example.com",
+        port: 2525,
+        smtpStartTls: true,
+        sslExpiresAt: null,
+        domainExpiresAt: null,
+      } as never),
+      makeMonitor({
+        id: "13131313-1313-1313-1313-131313131313",
+        name: "ws",
+        type: "websocket",
+        target: "wss://ws.example.com/live",
+        httpHeaders: { "X-A": "1" },
+        sslExpiresAt: null,
+        domainExpiresAt: null,
+      } as never),
+    ];
+    const repos = fakeRepos({ listMonitors: vi.fn().mockResolvedValue(monitors) });
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors/export", {
+      headers: authed(await authedToken()),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { monitors: Array<Record<string, unknown>> };
+    expect(body.monitors[0]).toMatchObject({
+      type: "grpc",
+      port: 443,
+      grpcService: "svc",
+      grpcTls: true,
+      ignoreTlsErrors: true,
+    });
+    expect(body.monitors[1]).toMatchObject({
+      type: "whois",
+      whoisServer: "whois.example.com",
+      expiryReminderDays: 30,
+    });
+    expect(body.monitors[2]).toMatchObject({ type: "smtp", port: 2525, smtpStartTls: true });
+    expect(body.monitors[3]).toMatchObject({
+      type: "websocket",
+      httpHeaders: { "X-A": "1" },
+    });
+    for (const entry of body.monitors) {
+      expect(Object.keys(entry)).not.toContain("domainExpiresAt");
+      expect(Object.keys(entry)).not.toContain("sslExpiresAt");
+    }
+  });
+
+  it("imports new monitor types with their portable fields", async () => {
+    const repos = fakeRepos();
+    const app = createApp({ db: fakeDb, jwtSecret: JWT_SECRET, repos });
+    const res = await app.request("/v1/monitors/import", {
+      method: "POST",
+      headers: { ...authed(await authedToken()), "content-type": "application/json" },
+      body: JSON.stringify({
+        monitors: [
+          {
+            name: "g",
+            type: "grpc",
+            target: "grpc.example.com",
+            port: 443,
+            grpcService: "svc",
+            grpcTls: true,
+          },
+          {
+            name: "w",
+            type: "websocket",
+            target: "ws://example.com/socket",
+            httpHeaders: { "X-A": "1" },
+          },
+          {
+            name: "d",
+            type: "whois",
+            target: "example.com",
+            whoisServer: "whois.example.com",
+            expiryReminderDays: 30,
+          },
+          {
+            name: "s",
+            type: "smtp",
+            target: "smtp.example.com",
+            port: 2525,
+            smtpStartTls: true,
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ created: 4, failed: [] });
+    const calls = (repos.insertMonitor as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls.map((c) => (c[2] as { type: string }).type)).toEqual([
+      "grpc",
+      "websocket",
+      "whois",
+      "smtp",
+    ]);
+    expect(calls[0]![2]).toMatchObject({ grpcService: "svc", grpcTls: true });
+    expect(calls[1]![2]).toMatchObject({ httpHeaders: { "X-A": "1" } });
+    expect(calls[2]![2]).toMatchObject({
+      whoisServer: "whois.example.com",
+      expiryReminderDays: 30,
+    });
+    expect(calls[3]![2]).toMatchObject({ smtpStartTls: true, port: 2525 });
+  });
+});

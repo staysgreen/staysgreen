@@ -21,8 +21,14 @@ import {
   SelectValue,
 } from "@staysgreen/ui";
 import { toast } from "sonner";
-import type { Monitor, NotificationChannel } from "@/lib/api";
+import type { Monitor, MonitorType, NotificationChannel } from "@/lib/api";
 import { NO_ESCALATION_CHANNEL, parseReminderPolicy } from "@/lib/alert-policy";
+import {
+  MONITOR_TYPE_OPTIONS,
+  buildMonitorPayload,
+  type HeaderRow,
+  type MonitorFormState,
+} from "@/lib/monitor-form";
 import HttpAssertionsEditor from "@/components/http-assertions-editor";
 import {
   assertionsFromMonitor,
@@ -33,13 +39,76 @@ import {
   type AssertionRow,
 } from "@/lib/assertions";
 
+function HeadersEditor({
+  rows,
+  onChange,
+}: {
+  rows: HeaderRow[];
+  onChange: (rows: HeaderRow[]) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      {rows.map((row, idx) => (
+        <div key={idx} className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+          <Input
+            value={row.name}
+            placeholder="Header-Name"
+            aria-label={`Header name ${idx + 1}`}
+            maxLength={64}
+            className="w-full font-mono text-[13px] sm:w-44"
+            onChange={(e) =>
+              onChange(
+                rows.map((r, i) =>
+                  i === idx ? { ...r, name: e.target.value } : r,
+                ),
+              )
+            }
+          />
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Input
+              value={row.value}
+              placeholder="value"
+              aria-label={`Header value ${idx + 1}`}
+              maxLength={512}
+              className="min-w-0 flex-1 font-mono text-[13px]"
+              onChange={(e) =>
+                onChange(
+                  rows.map((r, i) =>
+                    i === idx ? { ...r, value: e.target.value } : r,
+                  ),
+                )
+              }
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Remove header ${idx + 1}`}
+              onClick={() => onChange(rows.filter((_, i) => i !== idx))}
+            >
+              ✕
+            </Button>
+          </div>
+        </div>
+      ))}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={rows.length >= 15}
+        onClick={() => onChange([...rows, { name: "", value: "" }])}
+      >
+        + Add header
+      </Button>
+    </div>
+  );
+}
+
 export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const editing = Boolean(monitor);
   const router = useRouter();
   const [name, setName] = useState(monitor?.name ?? "");
-  const [type, setType] = useState<"http" | "tcp" | "ping" | "ssl" | "dns" | "push">(
-    monitor?.type ?? "http",
-  );
+  const [type, setType] = useState<MonitorType>(monitor?.type ?? "http");
   const [target, setTarget] = useState(monitor?.target ?? "");
   const [port, setPort] = useState(monitor?.port?.toString() ?? "");
   const [expiryReminderDays, setExpiryReminderDays] = useState(
@@ -74,10 +143,14 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
   const [dnsExpectedValue, setDnsExpectedValue] = useState(
     monitor?.dnsExpectedValue ?? "",
   );
-  // http-only advanced request options (collapsible section below)
+  // http-only advanced request options (collapsible section below); httpHeaders
+  // is shared with websocket upgrade-request headers
   const [httpMethod, setHttpMethod] = useState(monitor?.httpMethod ?? "GET");
-  const [httpHeaders, setHttpHeaders] = useState<Array<{ name: string; value: string }>>(
-    Object.entries(monitor?.httpHeaders ?? {}).map(([name, value]) => ({ name, value })),
+  const [httpHeaders, setHttpHeaders] = useState<HeaderRow[]>(
+    Object.entries(monitor?.httpHeaders ?? {}).map(([name, value]) => ({
+      name,
+      value,
+    })),
   );
   const [httpBody, setHttpBody] = useState(monitor?.httpBody ?? "");
   const [httpExpectedStatus, setHttpExpectedStatus] = useState(
@@ -94,6 +167,13 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       monitor?.httpBody ||
       monitor?.httpExpectedStatus,
     ),
+  );
+  // grpc / whois / smtp type-specific fields
+  const [grpcService, setGrpcService] = useState(monitor?.grpcService ?? "");
+  const [grpcTls, setGrpcTls] = useState(monitor?.grpcTls ?? false);
+  const [whoisServer, setWhoisServer] = useState(monitor?.whoisServer ?? "");
+  const [smtpStartTls, setSmtpStartTls] = useState(
+    monitor?.smtpStartTls ?? false,
   );
   const [slackWebhookUrl, setSlackWebhookUrl] = useState(
     monitor?.slackWebhookUrl ?? "",
@@ -133,12 +213,16 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       .catch(() => setChannels([]));
     fetch("/api/features")
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { telegram?: boolean } | null) => setTelegramEnabled(Boolean(data?.telegram)))
+      .then((data: { telegram?: boolean } | null) =>
+        setTelegramEnabled(Boolean(data?.telegram)),
+      )
       .catch(() => setTelegramEnabled(null));
   }, []);
 
   function toggleChannel(id: string, checked: boolean) {
-    setChannelIds((prev) => (checked ? [...prev, id] : prev.filter((x) => x !== id)));
+    setChannelIds((prev) =>
+      checked ? [...prev, id] : prev.filter((x) => x !== id),
+    );
   }
 
   function channelTriggerLabel(): string {
@@ -194,95 +278,44 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       Math.max(1, Math.round(Number(responseTimeThresholdConsecutive) || 3)),
     );
 
-    const payload: Record<string, unknown> = editing
-      ? {
-          name,
-          // push monitors have no target (the job reports in itself)
-          ...(type !== "push" ? { target } : {}),
-          port: type === "tcp" && port ? Number(port) : null,
-          expiryReminderDays:
-            type === "ssl" && expiryReminderDays
-              ? Number(expiryReminderDays)
-              : null,
-          ignoreTlsErrors: type === "ssl" ? ignoreTlsErrors : false,
-          intervalSeconds: Number(interval),
-          timeoutSeconds: Number(timeout_),
-          failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
-          responseTimeThresholdMs: responseTimeThresholdMsValue,
-          responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveValue,
-          // channel selection: present = replace (empty array clears)
-          notificationChannelIds: channelIds,
-          // legacy per-monitor fields: only sent when their input is rendered
-          // (monitors that already had a value) so nothing is silently cleared
-          ...(legacyEmail ? { notifyEmail: notifyEmail || null } : {}),
-          ...(legacySlack ? { slackWebhookUrl: slackWebhookUrl || null } : {}),
-          ...(legacyTelegram ? { telegramChatId: telegramChatId || null } : {}),
-          // keyword fields: null clears the assertion; matching is case-sensitive
-          keyword: type === "http" && keyword ? keyword : null,
-          ...(type === "http" ? { invertKeyword } : {}),
-          // dns fields: null clears the assertion; exact/contains matching
-          // semantics live in apps/monitor/src/checks/dns.ts
-          dnsRecordType: type === "dns" ? dnsRecordType : null,
-          dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
-          // advanced http fields: null clears; httpHeaders only sent when at
-          // least one row has a name so an empty editor is a no-op. Omitted
-          // entirely for non-http monitors (PATCH rejects http fields there).
-          ...(type === "http"
-            ? {
-                httpMethod,
-                httpHeaders: httpHeaders.some((r) => r.name.trim())
-                  ? Object.fromEntries(
-                      httpHeaders
-                        .filter((r) => r.name.trim())
-                        .map((r) => [r.name.trim(), r.value]),
-                    )
-                  : null,
-                httpBody: httpBody ? httpBody : null,
-                httpExpectedStatus: httpExpectedStatus ? httpExpectedStatus : null,
-                httpAssertions: assertionsToPayload(assertions),
-              }
-            : {}),
-          graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
-          ...reminder.payload,
-        }
-      : {
-          name,
-          type,
-          ...(type !== "push" ? { target } : {}),
-          port: type === "tcp" && port ? Number(port) : null,
-          expiryReminderDays:
-            type === "ssl" && expiryReminderDays
-              ? Number(expiryReminderDays)
-              : null,
-          ignoreTlsErrors: type === "ssl" ? ignoreTlsErrors : false,
-          intervalSeconds: Number(interval),
-          timeoutSeconds: Number(timeout_),
-          failureThreshold: Math.min(10, Math.max(1, Number(failureThreshold) || 1)),
-          responseTimeThresholdMs: responseTimeThresholdMsValue,
-          responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveValue,
-          notificationChannelIds: channelIds,
-          keyword: type === "http" && keyword ? keyword : null,
-          ...(type === "http" && keyword ? { invertKeyword } : {}),
-          dnsRecordType: type === "dns" ? dnsRecordType : null,
-          dnsExpectedValue: type === "dns" && dnsExpectedValue ? dnsExpectedValue : null,
-          ...(type === "http"
-            ? {
-                httpMethod,
-                httpHeaders: httpHeaders.some((r) => r.name.trim())
-                  ? Object.fromEntries(
-                      httpHeaders
-                        .filter((r) => r.name.trim())
-                        .map((r) => [r.name.trim(), r.value]),
-                    )
-                  : null,
-                httpBody: httpBody ? httpBody : null,
-                httpExpectedStatus: httpExpectedStatus ? httpExpectedStatus : null,
-                httpAssertions: assertionsToPayload(assertions),
-              }
-            : {}),
-          graceSeconds: type === "push" && graceSeconds ? Number(graceSeconds) : null,
-          ...reminder.payload,
-        };
+    const state: MonitorFormState = {
+      type,
+      name,
+      target,
+      port,
+      intervalSeconds: interval,
+      timeoutSeconds: timeout_,
+      failureThreshold,
+      expiryReminderDays,
+      ignoreTlsErrors,
+      keyword,
+      invertKeyword,
+      dnsRecordType,
+      dnsExpectedValue,
+      httpMethod,
+      httpHeaders,
+      httpBody,
+      httpExpectedStatus,
+      graceSeconds,
+      grpcService,
+      grpcTls,
+      whoisServer,
+      smtpStartTls,
+      channelIds,
+      legacyEmail,
+      legacySlack,
+      legacyTelegram,
+      notifyEmail,
+      slackWebhookUrl,
+      telegramChatId,
+    };
+    const payload: Record<string, unknown> = {
+      ...buildMonitorPayload(state, { editing }),
+      responseTimeThresholdMs: responseTimeThresholdMsValue,
+      responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveValue,
+      ...reminder.payload,
+      ...(type === "http" ? { httpAssertions: assertionsToPayload(assertions) } : {}),
+    };
 
     const res = await fetch(
       editing ? `/api/monitors/${monitor!.id}` : "/api/monitors",
@@ -319,6 +352,34 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
     router.refresh();
   }
 
+  const isPortType = type === "tcp" || type === "grpc" || type === "smtp";
+  const tlsToggleDisabled =
+    (type === "grpc" && !grpcTls) || (type === "smtp" && !smtpStartTls);
+
+  const targetLabel =
+    type === "http"
+      ? "URL"
+      : type === "websocket"
+        ? "WebSocket URL"
+        : type === "whois"
+          ? "Domain"
+          : type === "ssl" || type === "dns"
+            ? "Hostname"
+            : "Host";
+
+  const targetPlaceholder =
+    type === "http"
+      ? "https://example.com"
+      : type === "websocket"
+        ? "wss://example.com/socket"
+        : type === "grpc"
+          ? "grpc.example.com"
+          : type === "smtp"
+            ? "smtp.example.com"
+            : type === "whois"
+              ? "example.com"
+              : "example.com";
+
   return (
     <form onSubmit={submit}>
       <div className="mb-4">
@@ -341,19 +402,18 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         </Label>
         <Select
           value={type}
-          onValueChange={(v) => setType(v as typeof type)}
+          onValueChange={(v) => setType(v as MonitorType)}
           disabled={editing}
         >
           <SelectTrigger id="m-type" className="mt-1.5 w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="http">HTTP(S)</SelectItem>
-            <SelectItem value="tcp">TCP</SelectItem>
-            <SelectItem value="ping">Ping (ICMP)</SelectItem>
-            <SelectItem value="ssl">SSL Certificate</SelectItem>
-            <SelectItem value="dns">DNS Record</SelectItem>
-            <SelectItem value="push">Heartbeat (push)</SelectItem>
+            {MONITOR_TYPE_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
@@ -369,80 +429,253 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
       {type !== "push" && (
         <div className="mb-4">
           <Label htmlFor="m-target" className="text-[13px]">
-            {type === "http" ? "URL" : type === "ssl" || type === "dns" ? "Hostname" : "Host"}
+            {targetLabel}
           </Label>
           <Input
             id="m-target"
             required
             value={target}
             onChange={(e) => setTarget(e.target.value)}
-            placeholder={
-              type === "http" ? "https://example.com" : type === "ssl" ? "example.com" : "example.com"
+            placeholder={targetPlaceholder}
+            pattern={
+              type === "websocket"
+                ? "wss?://.+"
+                : type === "whois"
+                  ? ".+\\..+"
+                  : undefined
+            }
+            title={
+              type === "websocket"
+                ? "Use a ws:// or wss:// URL"
+                : type === "whois"
+                  ? "Enter a domain name such as example.com"
+                  : undefined
             }
             className="mt-1.5 font-mono text-[13px]"
           />
           {type === "ssl" && (
             <p className="mt-1.5 text-[12px] text-muted-foreground">
-              Connects on port 443 by default — certificate expiry is reported on each check.
+              Connects on port 443 by default — certificate expiry is reported on
+              each check.
+            </p>
+          )}
+          {type === "websocket" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Performs a real WebSocket opening handshake (ws:// or wss://) and
+              closes cleanly after a valid 101 upgrade.
+            </p>
+          )}
+          {type === "grpc" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Calls <span className="font-mono">grpc.health.v1.Health/Check</span>{" "}
+              and expects SERVING.
+            </p>
+          )}
+          {type === "whois" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Queries WHOIS on port 43 and parses the registry expiry date.
+              Expired domains are marked down.
+            </p>
+          )}
+          {type === "smtp" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Connects, expects a 220 greeting and verifies EHLO. Optional
+              STARTTLS upgrades and re-checks EHLO.
             </p>
           )}
         </div>
       )}
 
-      {type === "tcp" && (
+      {isPortType && (
         <div className="mb-4">
           <Label htmlFor="m-port" className="text-[13px]">
-            Port
+            {type === "smtp" ? (
+              <>
+                Port <span className="text-muted-foreground">(optional)</span>
+              </>
+            ) : (
+              "Port"
+            )}
           </Label>
           <Input
             id="m-port"
             type="number"
             min={1}
             max={65535}
-            required
+            required={type !== "smtp"}
             value={port}
             onChange={(e) => setPort(e.target.value)}
-            placeholder="5432"
-            className="mt-1.5 font-mono text-[13px]"
+            placeholder={type === "grpc" ? "443" : type === "smtp" ? "25" : "5432"}
+            className="mt-1.5 w-32 font-mono text-[13px]"
           />
+          {type === "smtp" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Leave empty to use port 25.
+            </p>
+          )}
+          {type === "grpc" && (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Use 443 with TLS, or the plaintext h2c port (often 50051).
+            </p>
+          )}
         </div>
       )}
 
-      {type === "ssl" && (
+      {type === "grpc" && (
         <>
           <div className="mb-4">
-            <Label htmlFor="m-reminder" className="text-[13px]">
-              Reminder days <span className="text-muted-foreground">(optional)</span>
+            <Label htmlFor="m-grpc-service" className="text-[13px]">
+              Service name{" "}
+              <span className="text-muted-foreground">(optional)</span>
             </Label>
             <Input
-              id="m-reminder"
-              type="number"
-              min={1}
-              max={365}
-              value={expiryReminderDays}
-              onChange={(e) => setExpiryReminderDays(e.target.value)}
-              placeholder="30"
+              id="m-grpc-service"
+              data-testid="grpc-service-input"
+              value={grpcService}
+              onChange={(e) => setGrpcService(e.target.value)}
+              placeholder="my.package.Service"
+              maxLength={200}
               className="mt-1.5 font-mono text-[13px]"
             />
             <p className="mt-1.5 text-[12px] text-muted-foreground">
-              Warn when the certificate expires within this many days (still monitored as up).
+              Empty checks overall server health (the protocol&apos;s empty
+              service name).
             </p>
           </div>
-
-          <div className="mb-4 flex items-center gap-2">
+          <div className="mb-4 flex items-start gap-2">
             <Checkbox
-              id="m-ignore-tls"
-              checked={ignoreTlsErrors}
-              onCheckedChange={(v) => setIgnoreTlsErrors(v === true)}
+              id="m-grpc-tls"
+              className="mt-0.5"
+              checked={grpcTls}
+              onCheckedChange={(v) => setGrpcTls(v === true)}
             />
-            <Label htmlFor="m-ignore-tls" className="text-[13px] font-normal">
-              Ignore TLS errors{" "}
-              <span className="text-muted-foreground">
-                (accept self-signed certificates — internal TLS)
-              </span>
-            </Label>
+            <div>
+              <Label
+              htmlFor="m-grpc-tls"
+              className="block text-[13px] font-normal"
+            >
+                Use TLS{" "}
+                <span className="text-muted-foreground">
+                  (disable for plaintext h2c services)
+                </span>
+              </Label>
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Enable for TLS gRPC endpoints (usually port 443); leave off for
+                internal plaintext services.
+              </p>
+            </div>
           </div>
         </>
+      )}
+
+      {type === "whois" && (
+        <div className="mb-4">
+          <Label htmlFor="m-whois-server" className="text-[13px]">
+            WHOIS server{" "}
+            <span className="text-muted-foreground">(optional)</span>
+          </Label>
+          <Input
+            id="m-whois-server"
+            data-testid="whois-server-input"
+            value={whoisServer}
+            onChange={(e) => setWhoisServer(e.target.value)}
+            placeholder="auto (IANA referral)"
+            maxLength={253}
+            className="mt-1.5 font-mono text-[13px]"
+          />
+          <p className="mt-1.5 text-[12px] text-muted-foreground">
+            Leave empty to resolve the registry server from IANA. Override for
+            TLDs or internal WHOIS servers (queried on port 43).
+          </p>
+        </div>
+      )}
+
+      {type === "smtp" && (
+        <div className="mb-4 flex items-start gap-2">
+          <Checkbox
+            id="m-smtp-starttls"
+            className="mt-0.5"
+            checked={smtpStartTls}
+            onCheckedChange={(v) => setSmtpStartTls(v === true)}
+          />
+          <div>
+            <Label
+              htmlFor="m-smtp-starttls"
+              className="block text-[13px] font-normal"
+            >
+              StartTLS{" "}
+              <span className="text-muted-foreground">
+                (upgrade when advertised)
+              </span>
+            </Label>
+            <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+              Sends STARTTLS after EHLO, requires a successful TLS upgrade and
+              verifies EHLO again. Leave off to check greeting + EHLO only.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {(type === "ssl" || type === "whois") && (
+        <div className="mb-4">
+          <Label htmlFor="m-reminder" className="text-[13px]">
+            Reminder days{" "}
+            <span className="text-muted-foreground">(optional)</span>
+          </Label>
+          <Input
+            id="m-reminder"
+            type="number"
+            min={1}
+            max={365}
+            value={expiryReminderDays}
+            onChange={(e) => setExpiryReminderDays(e.target.value)}
+            placeholder="30"
+            className="mt-1.5 w-32 font-mono text-[13px]"
+          />
+          <p className="mt-1.5 text-[12px] text-muted-foreground">
+            {type === "ssl"
+              ? "Warn when the certificate expires within this many days (still monitored as up)."
+              : "Warn when the domain expires within this many days (still monitored as up). Expired domains are marked down."}
+          </p>
+        </div>
+      )}
+
+      {(type === "ssl" || type === "websocket" || type === "grpc" || type === "smtp") && (
+        <div className="mb-4 flex items-start gap-2">
+          <Checkbox
+            id="m-ignore-tls"
+            className="mt-0.5"
+            checked={ignoreTlsErrors}
+            disabled={tlsToggleDisabled}
+            onCheckedChange={(v) => setIgnoreTlsErrors(v === true)}
+          />
+          <div>
+            <Label
+              htmlFor="m-ignore-tls"
+              className={`block text-[13px] font-normal ${tlsToggleDisabled ? "text-muted-foreground" : ""}`}
+            >
+              Ignore TLS errors{" "}
+              <span className="text-muted-foreground">
+                (accept self-signed / invalid certificates)
+              </span>
+            </Label>
+            {type === "grpc" && !grpcTls && (
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Enable Use TLS to configure certificate verification.
+              </p>
+            )}
+            {type === "smtp" && !smtpStartTls && (
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Enable StartTLS to configure certificate verification.
+              </p>
+            )}
+            {type === "websocket" && (
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Applies to wss:// connections.
+              </p>
+            )}
+          </div>
+        </div>
       )}
 
       {type === "dns" && (
@@ -476,14 +709,21 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
               data-testid="dns-expected-input"
               value={dnsExpectedValue}
               onChange={(e) => setDnsExpectedValue(e.target.value)}
-              placeholder={dnsRecordType === "MX" ? "10 mail.example.com" : dnsRecordType === "TXT" ? "v=spf1 -all" : "e.g. 93.184.216.34"}
+              placeholder={
+                dnsRecordType === "MX"
+                  ? "10 mail.example.com"
+                  : dnsRecordType === "TXT"
+                    ? "v=spf1 -all"
+                    : "e.g. 93.184.216.34"
+              }
               className="mt-1.5 font-mono text-[13px]"
             />
             <p className="mt-1.5 text-[12px] text-muted-foreground">
               {dnsRecordType === "MX" || dnsRecordType === "TXT"
                 ? "Up while at least one record contains this value (case-insensitive)."
-                : "Up while at least one record equals this value (case-insensitive)."}
-              {" "}Empty = any healthy answer counts as up; resolved values are shown on the checks list.
+                : "Up while at least one record equals this value (case-insensitive)."}{" "}
+              Empty = any healthy answer counts as up; resolved values are shown
+              on the checks list.
             </p>
           </div>
         </>
@@ -493,7 +733,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-4">
           <Label htmlFor="m-keyword" className="text-[13px]">
             Keyword{" "}
-            <span className="text-muted-foreground">(optional, case sensitive)</span>
+            <span className="text-muted-foreground">
+              (optional, case sensitive)
+            </span>
           </Label>
           <Input
             id="m-keyword"
@@ -517,6 +759,22 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
             />
             Invert match (fail when the keyword IS present)
           </label>
+        </div>
+      )}
+
+      {type === "websocket" && (
+        <div className="mb-4">
+          <Label className="text-[13px]">
+            Request headers{" "}
+            <span className="text-muted-foreground">(optional, max 15)</span>
+          </Label>
+          <p className="mt-1 text-[12px] text-muted-foreground">
+            Sent on the WebSocket upgrade request. Handshake headers
+            (Connection, Upgrade, Sec-WebSocket-*) are managed automatically.
+          </p>
+          <div className="mt-2">
+            <HeadersEditor rows={httpHeaders} onChange={setHttpHeaders} />
+          </div>
         </div>
       )}
 
@@ -581,62 +839,8 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
 
               <div>
                 <Label>Headers (max 15)</Label>
-                <div className="mt-1.5 space-y-1.5">
-                  {httpHeaders.map((row, idx) => (
-                    <div key={idx} className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
-                      <Input
-                        value={row.name}
-                        placeholder="Header-Name"
-                        aria-label={`Header name ${idx + 1}`}
-                        maxLength={64}
-                        className="w-full font-mono sm:w-44"
-                        onChange={(e) =>
-                          setHttpHeaders(
-                            httpHeaders.map((r, i) =>
-                              i === idx ? { ...r, name: e.target.value } : r,
-                            ),
-                          )
-                        }
-                      />
-                      <Input
-                        value={row.value}
-                        placeholder="value"
-                        aria-label={`Header value ${idx + 1}`}
-                        maxLength={512}
-                        className="w-full flex-1 font-mono"
-                        onChange={(e) =>
-                          setHttpHeaders(
-                            httpHeaders.map((r, i) =>
-                              i === idx ? { ...r, value: e.target.value } : r,
-                            ),
-                          )
-                        }
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="self-end sm:self-auto"
-                        aria-label={`Remove header ${idx + 1}`}
-                        onClick={() =>
-                          setHttpHeaders(httpHeaders.filter((_, i) => i !== idx))
-                        }
-                      >
-                        ✕
-                      </Button>
-                    </div>
-                  ))}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={httpHeaders.length >= 15}
-                    onClick={() =>
-                      setHttpHeaders([...httpHeaders, { name: "", value: "" }])
-                    }
-                  >
-                    + Add header
-                  </Button>
+                <div className="mt-1.5">
+                  <HeadersEditor rows={httpHeaders} onChange={setHttpHeaders} />
                 </div>
               </div>
 
@@ -653,9 +857,8 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                 />
                 <p className="mt-1 text-xs text-muted-foreground">
                   Not allowed for GET/HEAD. Content-Type defaults to
-                  application/json when the body parses as JSON, else
-                  text/plain; charset=utf-8 — set a Content-Type header to
-                  override.
+                  application/json when the body parses as JSON, else text/plain;
+                  charset=utf-8 — set a Content-Type header to override.
                 </p>
               </div>
 
@@ -666,7 +869,7 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                   value={httpExpectedStatus}
                   placeholder="2xx"
                   maxLength={200}
-                  className="mt-1.5 w-56"
+                  className="mt-1.5 w-56 font-mono text-[13px]"
                   onChange={(e) => setHttpExpectedStatus(e.target.value)}
                 />
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -696,18 +899,22 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           />
           <p className="mt-1 text-[11.5px] text-muted-foreground">
             Extra tolerance beyond the interval before the monitor is marked
-            down ({interval}s interval + {graceSeconds ? `${graceSeconds}s` : `${interval}s default`} grace).
+            down ({interval}s interval +{" "}
+            {graceSeconds ? `${graceSeconds}s` : `${interval}s default`} grace).
           </p>
         </div>
       )}
 
       <div className="mb-4 flex gap-3">
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <Label htmlFor="m-interval" className="text-[13px]">
             Interval
           </Label>
           <Select value={interval} onValueChange={setIntervalSec}>
-            <SelectTrigger id="m-interval" className="mt-1.5 w-full font-mono text-[13px]">
+            <SelectTrigger
+              id="m-interval"
+              className="mt-1.5 w-full font-mono text-[13px]"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -720,12 +927,15 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
           </Select>
         </div>
         {type !== "push" && (
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
             <Label htmlFor="m-timeout" className="text-[13px]">
               Timeout
             </Label>
             <Select value={timeout_} onValueChange={setTimeoutSec}>
-              <SelectTrigger id="m-timeout" className="mt-1.5 w-full font-mono text-[13px]">
+              <SelectTrigger
+                id="m-timeout"
+                className="mt-1.5 w-full font-mono text-[13px]"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -927,10 +1137,14 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
                 <DropdownMenuCheckboxItem
                   key={channel.id}
                   checked={channelIds.includes(channel.id)}
-                  onCheckedChange={(checked) => toggleChannel(channel.id, checked === true)}
+                  onCheckedChange={(checked) =>
+                    toggleChannel(channel.id, checked === true)
+                  }
                   onSelect={(e) => e.preventDefault()}
                 >
-                  <span className="text-muted-foreground mr-2 text-[11px] uppercase">{channel.type}</span>
+                  <span className="mr-2 text-[11px] uppercase text-muted-foreground">
+                    {channel.type}
+                  </span>
                   {channel.name}
                 </DropdownMenuCheckboxItem>
               ))
@@ -943,7 +1157,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-4">
           <Label htmlFor="m-notify-email" className="text-[13px]">
             Legacy notification e-mail{" "}
-            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+            <span className="text-muted-foreground">
+              (per-monitor, still delivered)
+            </span>
           </Label>
           <Input
             id="m-notify-email"
@@ -964,7 +1180,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-4">
           <Label htmlFor="m-slack-webhook" className="text-[13px]">
             Legacy Slack webhook URL{" "}
-            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+            <span className="text-muted-foreground">
+              (per-monitor, still delivered)
+            </span>
           </Label>
           <Input
             id="m-slack-webhook"
@@ -985,7 +1203,9 @@ export default function MonitorForm({ monitor }: { monitor?: Monitor }) {
         <div className="mb-6">
           <Label htmlFor="m-telegram-chat" className="text-[13px]">
             Legacy Telegram chat ID{" "}
-            <span className="text-muted-foreground">(per-monitor, still delivered)</span>
+            <span className="text-muted-foreground">
+              (per-monitor, still delivered)
+            </span>
           </Label>
           <Input
             id="m-telegram-chat"

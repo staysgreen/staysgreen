@@ -19,6 +19,7 @@ import PushMonitorPanel from "@/components/push-monitor-panel";
 import ResponseTimePanel from "@/components/response-time-panel";
 import { SnoozeBanner } from "@/components/snooze-control";
 import { describeReminderPolicy } from "@/lib/alert-policy";
+import { monitorTargetLabel, monitorTypeLabel } from "@/lib/monitor-form";
 import {
   StatusBadge,
   MicroLabel,
@@ -214,15 +215,34 @@ async function MonitorDetailContent({
               reminderDays={monitor.expiryReminderDays}
             />
           )}
+          {monitor.type === "whois" && (
+            <SslBadge
+              sslExpiresAt={monitor.domainExpiresAt}
+              reminderDays={monitor.expiryReminderDays}
+              subject="domain"
+            />
+          )}
         </div>
         <MonitorActions monitor={monitor} />
       </div>
       <p className="mb-8 break-words font-mono text-[12.5px] text-muted-foreground">
-        {monitor.type === "push"
-          ? "heartbeat (target reports in)"
-          : monitor.type === "tcp"
-            ? `${monitor.target}:${monitor.port ?? "?"}`
-            : monitor.target}{" "}
+        <span className="font-sans">
+          {monitor.type === "push"
+            ? "Heartbeat (target reports in)"
+            : monitor.type === "tcp"
+              ? "TCP"
+              : monitor.type === "grpc"
+                ? "gRPC health"
+                : monitor.type === "websocket"
+                  ? "WebSocket"
+                  : monitor.type === "whois"
+                    ? "WHOIS domain expiry"
+                    : monitor.type === "smtp"
+                      ? "SMTP handshake"
+                      : monitorTypeLabel(monitor.type)}
+        </span>{" "}
+        ·{" "}
+        {monitor.type === "push" ? "push" : monitorTargetLabel(monitor)}{" "}
         · every {monitor.intervalSeconds}s
         {monitor.type !== "push" ? ` · timeout ${monitor.timeoutSeconds}s` : ""}
         · down after {monitor.failureThreshold} consecutive failure{monitor.failureThreshold === 1 ? "" : "s"}
@@ -242,6 +262,29 @@ async function MonitorDetailContent({
           : ""}
         {monitor.type === "dns" && monitor.dnsRecordType
           ? ` · ${monitor.dnsRecordType} record${monitor.dnsExpectedValue ? ` · expected "${monitor.dnsExpectedValue}"` : ""}`
+          : ""}
+        {monitor.type === "grpc"
+          ? ` · ${monitor.grpcTls ? "TLS" : "plaintext h2c"}${
+              monitor.grpcService ? ` · service ${monitor.grpcService}` : " · overall health"
+            }${monitor.grpcTls && monitor.ignoreTlsErrors ? " · ignore TLS errors" : ""}`
+          : ""}
+        {monitor.type === "websocket" &&
+        monitor.httpHeaders &&
+        Object.keys(monitor.httpHeaders).length > 0
+          ? ` · ${Object.keys(monitor.httpHeaders).length} header${Object.keys(monitor.httpHeaders).length === 1 ? "" : "s"}`
+          : ""}
+        {monitor.type === "websocket" && monitor.ignoreTlsErrors
+          ? " · ignore TLS errors"
+          : ""}
+        {monitor.type === "whois"
+          ? ` · ${monitor.whoisServer ? `server ${monitor.whoisServer}` : "server via IANA"} · reminder ${
+              monitor.expiryReminderDays != null ? `within ${monitor.expiryReminderDays}d` : "off"
+            }`
+          : ""}
+        {monitor.type === "smtp"
+          ? ` · ${monitor.smtpStartTls ? "STARTTLS" : "EHLO only"}${
+              monitor.smtpStartTls && monitor.ignoreTlsErrors ? " · ignore TLS errors" : ""
+            }`
           : ""}
         {monitor.type === "http" && monitor.httpMethod && monitor.httpMethod !== "GET"
           ? ` · ${monitor.httpMethod}`

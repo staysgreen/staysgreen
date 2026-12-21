@@ -7,7 +7,7 @@
 
 **Self-hosted uptime monitoring and public status pages.**
 
-HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · status pages
+HTTP, TCP, ping, DNS, SSL, gRPC, WebSocket, WHOIS, SMTP and heartbeat monitors · incidents · alerts · status pages
 
 [Website](https://staysgreen.com) · [Self-hosting guide](docs/self-hosting.md) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.json) · [Architecture](ARCHITECTURE.md)
 
@@ -36,6 +36,10 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
   assertions (JSON path, response headers, body regex, body size) and redirect
   following — see [docs/http-checks.md](docs/http-checks.md)
 - TCP port, ICMP ping, DNS record and SSL-certificate expiry checks
+- gRPC health checks (`grpc.health.v1.Health/Check`, optional service name and
+  TLS), WebSocket opening-handshake checks (`ws://`/`wss://`, custom headers),
+  WHOIS domain-expiry checks (reminder window, stored expiry) and SMTP
+  handshake checks (220 greeting, EHLO, optional STARTTLS)
 - Push / heartbeat monitors (dead-man's switch) for cron jobs and background
   workers
 - Per-monitor intervals, timeouts, failure thresholds and grace periods

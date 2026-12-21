@@ -1124,3 +1124,287 @@ describe("alert reminder + snooze validation", () => {
     expect(snoozeMonitorSchema.safeParse({}).success).toBe(false);
   });
 });
+
+describe("createMonitorSchema — gRPC, WebSocket, WHOIS and SMTP monitors", () => {
+  it("accepts a gRPC monitor with host, port, service and TLS options", () => {
+    const parsed = createMonitorSchema.parse({
+      name: "health",
+      type: "grpc",
+      target: "grpc.example.com",
+      port: 443,
+      grpcService: "  my.package.Health  ",
+      grpcTls: true,
+      ignoreTlsErrors: true,
+    });
+    expect(parsed).toMatchObject({
+      type: "grpc",
+      target: "grpc.example.com",
+      port: 443,
+      grpcService: "my.package.Health",
+      grpcTls: true,
+      ignoreTlsErrors: true,
+    });
+    const defaults = createMonitorSchema.parse({
+      name: "plain",
+      type: "grpc",
+      target: "127.0.0.1",
+      port: 50051,
+    });
+    expect(defaults.grpcService).toBeNull();
+    expect(defaults.grpcTls).toBe(false);
+  });
+
+  it("validates gRPC port/target and rejects grpc fields on other types", () => {
+    expect(
+      createMonitorSchema.safeParse({ name: "g", type: "grpc", target: "grpc.example.com" }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "g",
+        type: "grpc",
+        target: "https://grpc.example.com",
+        port: 443,
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "g",
+        type: "grpc",
+        target: "grpc.example.com",
+        port: 443,
+        grpcService: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "http",
+        type: "http",
+        target: "https://example.com",
+        grpcService: "svc",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "http",
+        type: "http",
+        target: "https://example.com",
+        grpcTls: true,
+      }).success,
+    ).toBe(false);
+    // explicit false defaults are harmless on other types
+    expect(
+      createMonitorSchema.safeParse({
+        name: "http",
+        type: "http",
+        target: "https://example.com",
+        grpcTls: false,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts WebSocket ws:// and wss:// URLs with headers", () => {
+    const ws = createMonitorSchema.parse({
+      name: "socket",
+      type: "websocket",
+      target: "ws://example.com:8080/socket?x=1",
+      httpHeaders: { Authorization: "Bearer secret", "X-Trace": "1" },
+      ignoreTlsErrors: true,
+    });
+    expect(ws.target).toBe("ws://example.com:8080/socket?x=1");
+    expect(ws.httpHeaders).toEqual({ Authorization: "Bearer secret", "X-Trace": "1" });
+    expect(ws.ignoreTlsErrors).toBe(true);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "secure",
+        type: "websocket",
+        target: "wss://example.com/live",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects non-ws schemes and http-only fields on websocket monitors", () => {
+    for (const target of ["http://example.com", "https://example.com", "ws://", "not a url"]) {
+      expect(
+        createMonitorSchema.safeParse({ name: "ws", type: "websocket", target }).success,
+      ).toBe(false);
+    }
+    expect(
+      createMonitorSchema.safeParse({
+        name: "ws",
+        type: "websocket",
+        target: "ws://example.com",
+        httpMethod: "POST",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "ws",
+        type: "websocket",
+        target: "ws://example.com",
+        keyword: "ok",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "ws",
+        type: "websocket",
+        target: "ws://example.com",
+        httpBody: "x",
+      }).success,
+    ).toBe(false);
+    // httpHeaders remains http/websocket-only
+    expect(
+      createMonitorSchema.safeParse({
+        name: "tcp",
+        type: "tcp",
+        target: "db.internal",
+        port: 5432,
+        httpHeaders: { "X-A": "1" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts WHOIS monitors with domain, server override and reminder days", () => {
+    const parsed = createMonitorSchema.parse({
+      name: "domain",
+      type: "whois",
+      target: "example.com",
+      whoisServer: "whois.verisign-grs.com",
+      expiryReminderDays: 45,
+      port: 43,
+    });
+    expect(parsed).toMatchObject({
+      type: "whois",
+      target: "example.com",
+      whoisServer: "whois.verisign-grs.com",
+      expiryReminderDays: 45,
+      port: 43,
+    });
+    const defaults = createMonitorSchema.parse({
+      name: "domain",
+      type: "whois",
+      target: "example.co.uk",
+    });
+    expect(defaults.whoisServer).toBeNull();
+    expect(defaults.expiryReminderDays).toBeUndefined();
+  });
+
+  it("validates WHOIS targets/servers and rejects whois fields on other types", () => {
+    for (const target of ["localhost", "https://example.com", "example.com/path", "bad host"]) {
+      expect(
+        createMonitorSchema.safeParse({ name: "w", type: "whois", target }).success,
+      ).toBe(false);
+    }
+    expect(
+      createMonitorSchema.safeParse({
+        name: "w",
+        type: "whois",
+        target: "example.com",
+        whoisServer: "https://whois.example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "w",
+        type: "whois",
+        target: "example.com",
+        whoisServer: "bad host",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "dns",
+        type: "dns",
+        target: "example.com",
+        dnsRecordType: "A",
+        whoisServer: "whois.example.com",
+      }).success,
+    ).toBe(false);
+    // Kept permissive for backwards compatibility: expiryReminderDays on other
+    // types is accepted and ignored (workspace-config exports round-trip).
+    expect(
+      createMonitorSchema.safeParse({
+        name: "http",
+        type: "http",
+        target: "https://example.com",
+        expiryReminderDays: 30,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts SMTP monitors with default or explicit port and STARTTLS", () => {
+    const defaults = createMonitorSchema.parse({
+      name: "mail",
+      type: "smtp",
+      target: "smtp.example.com",
+    });
+    expect(defaults.port).toBeUndefined();
+    expect(defaults.smtpStartTls).toBe(false);
+    const explicit = createMonitorSchema.parse({
+      name: "mail",
+      type: "smtp",
+      target: "127.0.0.1",
+      port: 2525,
+      smtpStartTls: true,
+      ignoreTlsErrors: true,
+    });
+    expect(explicit.port).toBe(2525);
+    expect(explicit.smtpStartTls).toBe(true);
+  });
+
+  it("validates SMTP targets and rejects smtp fields on other types", () => {
+    expect(
+      createMonitorSchema.safeParse({
+        name: "mail",
+        type: "smtp",
+        target: "smtp.example.com:25",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "mail",
+        type: "smtp",
+        target: "https://smtp.example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "mail",
+        type: "smtp",
+        target: "smtp.example.com",
+        port: 70000,
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "tcp",
+        type: "tcp",
+        target: "db.internal",
+        port: 5432,
+        smtpStartTls: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      createMonitorSchema.safeParse({
+        name: "mail",
+        type: "smtp",
+        target: "smtp.example.com",
+        grpcService: "svc",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts new monitor type fields in update patches", () => {
+    expect(updateMonitorSchema.safeParse({ grpcService: "svc" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ grpcService: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ grpcTls: true }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ grpcTls: null }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ whoisServer: "whois.example.com" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ whoisServer: null }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ whoisServer: "bad host" }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ smtpStartTls: true }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ smtpStartTls: null }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ httpHeaders: { "X-Test": "1" } }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ httpHeaders: null }).success).toBe(true);
+  });
+});

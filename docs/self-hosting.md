@@ -920,3 +920,23 @@ SYSTEM_HEALTH_CHECK_INTERVAL_SECONDS=30
   exposed through the authenticated system endpoints.
 - **Heartbeat storage:** one row per worker id is upserted in place; rows not
   seen for 7 days are pruned by the worker's daily housekeeping.
+
+## 16. New check types and outbound ports
+
+The gRPC, WebSocket, WHOIS and SMTP monitor types need no additional
+environment variables or optional services; they run in the worker using
+Node.js built-ins. Make sure the worker can make outbound TCP connections to
+the targets you monitor:
+
+- **gRPC:** the target host + port (TLS or plaintext h2c). Enable **Use TLS**
+  for TLS endpoints; **Ignore TLS errors** accepts self-signed internal certs.
+- **WebSocket:** `ws://` or `wss://` target; custom headers are sent on the
+  upgrade request. `wss://` honours the monitor's **Ignore TLS errors** flag.
+- **WHOIS:** outbound TCP 43 to the explicit WHOIS server, or to
+  `whois.iana.org` and the referred registry server when no server is set.
+  Expiry within the reminder window is shown as a warning; expired domains
+  are marked down.
+- **SMTP:** outbound TCP to the target port (default 25). Optional **StartTLS**
+  upgrades the connection when advertised and verifies the certificate unless
+  **Ignore TLS errors** is set. This checks the SMTP banner/EHLO handshake
+  only, not mail delivery or authentication.

@@ -43,6 +43,11 @@ export interface CheckOutcome {
    * without querying checks.
    */
   sslExpiresAt?: Date | null;
+  /**
+   * Latest known domain registration expiry (whois checks only). Mirrored onto
+   * `monitors.domain_expires_at` for the UI badge, same pattern as ssl.
+   */
+  domainExpiresAt?: Date | null;
 }
 
 export type Db = Database["db"];
@@ -241,6 +246,7 @@ function mapMonitorRow(r: Record<string, unknown>): Monitor {
     expiryReminderDays: r.expiry_reminder_days != null ? Number(r.expiry_reminder_days) : null,
     ignoreTlsErrors: r.ignore_tls_errors === true,
     sslExpiresAt: r.ssl_expires_at ? new Date(r.ssl_expires_at as string) : null,
+    domainExpiresAt: r.domain_expires_at ? new Date(r.domain_expires_at as string) : null,
     keyword: (r.keyword as string | null) ?? null,
     invertKeyword: (r.invert_keyword as boolean | null) ?? false,
     pushToken: (r.push_token as string | null) ?? null,
@@ -248,6 +254,10 @@ function mapMonitorRow(r: Record<string, unknown>): Monitor {
     graceSeconds: r.grace_seconds != null ? Number(r.grace_seconds) : null,
     dnsRecordType: (r.dns_record_type as string | null) ?? null,
     dnsExpectedValue: (r.dns_expected_value as string | null) ?? null,
+    grpcService: (r.grpc_service as string | null) ?? null,
+    grpcTls: r.grpc_tls === true,
+    whoisServer: (r.whois_server as string | null) ?? null,
+    smtpStartTls: r.smtp_start_tls === true,
     // jsonb comes back as a parsed object; defensive cast (validation keeps it
     // a flat string→string map)
     httpMethod: (r.http_method as string | null) ?? null,
@@ -467,6 +477,15 @@ export async function setMonitorSslExpiry(
   expiresAt: Date | null,
 ): Promise<void> {
   await db.update(monitors).set({ sslExpiresAt: expiresAt }).where(eq(monitors.id, monitorId));
+}
+
+/** Mirrors the latest known domain expiry onto the monitor row (whois only). */
+export async function setMonitorDomainExpiry(
+  db: Db,
+  monitorId: string,
+  expiresAt: Date | null,
+): Promise<void> {
+  await db.update(monitors).set({ domainExpiresAt: expiresAt }).where(eq(monitors.id, monitorId));
 }
 
 export async function listActiveMonitors(db: Db) {
