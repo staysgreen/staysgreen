@@ -86,6 +86,9 @@ HTTP, TCP, ping, DNS, SSL and heartbeat monitors · incidents · alerts · statu
 - E-mail invites, GitHub OAuth login, revocable sessions
 - Password reset and e-mail verification flows (generic responses, single-use hashed tokens, all-session revocation)
 - Optional TOTP two-factor authentication with a locally rendered QR code, single-use recovery codes and a short-lived login challenge
+- Workspace configuration export/import (versioned JSON, secret redaction with
+  explicit opt-in, dry-run preview, transactional conflict-aware apply) under
+  Settings → Import & export
 - Audit log, workspace lifecycle and ownership transfer
 - MCP server for AI agents (opt-in): scoped personal access tokens and OAuth 2.1, ~50 tools, resources and prompts, per-call audit
 - Database-driven scheduler (no Redis/BullMQ required for checks)

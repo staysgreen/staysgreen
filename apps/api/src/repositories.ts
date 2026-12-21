@@ -105,7 +105,93 @@ import {
   type WorkerHeartbeatRecord,
 } from "@staysgreen/db";
 import type { createMonitorSchema, updateMonitorSchema } from "./validation";
+import type { WorkspaceConfigApplyPlan } from "./config-transfer";
 import type { NotificationDeliveryRecordInput } from "@staysgreen/notifications";
+
+/** Input subset shared by the regular create route and workspace-config import. */
+interface MonitorInsertInput {
+  name: string;
+  type: Monitor["type"];
+  target?: string;
+  port?: number | null;
+  intervalSeconds: number;
+  timeoutSeconds: number;
+  failureThreshold: number;
+  responseTimeThresholdMs?: number | null;
+  responseTimeThresholdConsecutive?: number;
+  notifyEmail?: string | null;
+  slackWebhookUrl?: string | null;
+  telegramChatId?: string | null;
+  expiryReminderDays?: number | null;
+  ignoreTlsErrors?: boolean | null;
+  graceSeconds?: number | null;
+  keyword?: string | null;
+  invertKeyword?: boolean | null;
+  dnsRecordType?: string | null;
+  dnsExpectedValue?: string | null;
+  httpMethod?: string | null;
+  httpHeaders?: Record<string, string> | null;
+  httpBody?: string | null;
+  httpExpectedStatus?: string | null;
+  alertReminderMinutes?: number | null;
+  maxReminders?: number;
+  escalationChannelId?: string | null;
+}
+
+/**
+ * Shared insert-value mapping for monitors (create route + config import).
+ * Keeps the type-specific column invariants in one place.
+ */
+function monitorInsertValues(
+  workspaceId: string,
+  createdBy: string | null,
+  body: MonitorInsertInput,
+  options: {
+    status?: Monitor["status"];
+    pushToken?: string | null;
+    escalationChannelId?: string | null;
+  } = {},
+) {
+  return {
+    userId: createdBy,
+    workspaceId,
+    name: body.name,
+    type: body.type,
+    // push monitors have no target; the row keeps a fixed placeholder
+    target: body.type === "push" ? "push" : (body.target ?? ""),
+    port: body.port ?? null,
+    intervalSeconds: body.intervalSeconds,
+    timeoutSeconds: body.timeoutSeconds,
+    failureThreshold: body.failureThreshold,
+    responseTimeThresholdMs: body.responseTimeThresholdMs ?? null,
+    responseTimeThresholdConsecutive: body.responseTimeThresholdConsecutive ?? 3,
+    ...(options.status ? { status: options.status } : {}),
+    notifyEmail: body.notifyEmail ?? null,
+    slackWebhookUrl: body.slackWebhookUrl ?? null,
+    telegramChatId: body.telegramChatId ?? null,
+    expiryReminderDays: body.expiryReminderDays ?? null,
+    ignoreTlsErrors: body.ignoreTlsErrors ?? false,
+    keyword: body.keyword ?? null,
+    invertKeyword: body.invertKeyword ?? false,
+    // push-only: token generated on create unless an import restores one
+    pushToken: body.type === "push" ? (options.pushToken ?? crypto.randomUUID()) : null,
+    graceSeconds: body.type === "push" ? (body.graceSeconds ?? null) : null,
+    dnsRecordType: body.dnsRecordType ?? null,
+    dnsExpectedValue: body.dnsExpectedValue ?? null,
+    // http-only advanced request fields; non-http rows stay null and
+    // httpMethod defaults to an explicit "GET" (schema default is null)
+    httpMethod: body.type === "http" ? (body.httpMethod ?? "GET") : null,
+    httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
+    httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
+    httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
+    alertReminderMinutes: body.alertReminderMinutes ?? null,
+    maxReminders: body.maxReminders ?? 3,
+    escalationChannelId:
+      options.escalationChannelId !== undefined
+        ? options.escalationChannelId
+        : (body.escalationChannelId ?? null),
+  };
+}
 
 export type Repos = ReturnType<typeof createRepositories>;
 
@@ -676,41 +762,7 @@ export function createRepositories(db: Database["db"]) {
     ): Promise<Monitor> {
       const rows = await db
         .insert(monitors)
-        .values({
-          userId: createdBy,
-          workspaceId,
-          name: body.name,
-          type: body.type,
-          // push monitors have no target; the row keeps a fixed placeholder
-          target: body.type === "push" ? "push" : body.target!,
-          port: body.port ?? null,
-          intervalSeconds: body.intervalSeconds,
-          timeoutSeconds: body.timeoutSeconds,
-          failureThreshold: body.failureThreshold,
-          responseTimeThresholdMs: body.responseTimeThresholdMs ?? null,
-          responseTimeThresholdConsecutive: body.responseTimeThresholdConsecutive ?? 3,
-          notifyEmail: body.notifyEmail ?? null,
-          slackWebhookUrl: body.slackWebhookUrl ?? null,
-          telegramChatId: body.telegramChatId ?? null,
-          expiryReminderDays: body.expiryReminderDays ?? null,
-          ignoreTlsErrors: body.ignoreTlsErrors ?? false,
-          keyword: body.keyword ?? null,
-          invertKeyword: body.invertKeyword ?? false,
-          // push-only: token generated on create (rotatable via regenerate-token)
-          pushToken: body.type === "push" ? crypto.randomUUID() : null,
-          graceSeconds: body.type === "push" ? (body.graceSeconds ?? null) : null,
-          dnsRecordType: body.dnsRecordType ?? null,
-          dnsExpectedValue: body.dnsExpectedValue ?? null,
-          // http-only advanced request fields; non-http rows stay null and
-          // httpMethod defaults to an explicit "GET" (schema default is null)
-          httpMethod: body.type === "http" ? (body.httpMethod ?? "GET") : null,
-          httpHeaders: body.type === "http" ? (body.httpHeaders ?? null) : null,
-          httpBody: body.type === "http" ? (body.httpBody ?? null) : null,
-          httpExpectedStatus: body.type === "http" ? (body.httpExpectedStatus ?? null) : null,
-          alertReminderMinutes: body.alertReminderMinutes ?? null,
-          maxReminders: body.maxReminders ?? 3,
-          escalationChannelId: body.escalationChannelId ?? null,
-        })
+        .values(monitorInsertValues(workspaceId, createdBy, body))
         .returning();
       return rows[0]!;
     },
@@ -1977,6 +2029,156 @@ export function createRepositories(db: Database["db"]) {
     async insertMcpToolCall(values: NewMcpToolCall): Promise<McpToolCall | null> {
       const rows = await db.insert(mcpToolCalls).values(values).returning();
       return rows[0] ?? null;
+    },
+
+    // ---- workspace configuration import ----
+
+    /**
+     * Applies a validated workspace-config import plan in one transaction:
+     * workspace settings, new/matched channels, new/matched monitors, channel
+     * links, status pages (branding + groups + ordered components) and
+     * maintenance windows. Keys in the plan are resolved to existing or newly
+     * inserted row ids inside this transaction — caller-supplied ids are never
+     * trusted. Existing rows matched by name/slug are only updated by the
+     * planner when its conflict policy decided so (status pages, windows).
+     */
+    async applyWorkspaceConfigImport(
+      plan: WorkspaceConfigApplyPlan,
+      workspaceId: string,
+      createdBy: string | null,
+    ): Promise<void> {
+      await db.transaction(async (tx) => {
+        if (plan.settingsPatch && Object.keys(plan.settingsPatch).length > 0) {
+          await tx.update(workspaces).set(plan.settingsPatch).where(eq(workspaces.id, workspaceId));
+        }
+
+        // Channels first: a new monitor may reference one as its escalation
+        // channel (FK), and links resolve both sides below.
+        const channelIdByKey = new Map<string, string>();
+        for (const entry of plan.channels) {
+          if (entry.existingId) {
+            channelIdByKey.set(entry.key, entry.existingId);
+            continue;
+          }
+          if (!entry.values) continue;
+          const rows = await tx
+            .insert(notificationChannels)
+            .values({ workspaceId, ...entry.values })
+            .returning({ id: notificationChannels.id });
+          channelIdByKey.set(entry.key, rows[0]!.id);
+        }
+
+        const monitorIdByKey = new Map<string, string>();
+        for (const entry of plan.monitors) {
+          if (entry.existingId) {
+            monitorIdByKey.set(entry.key, entry.existingId);
+            continue;
+          }
+          if (!entry.values) continue;
+          const escalationChannelId = entry.escalationChannelKey
+            ? (channelIdByKey.get(entry.escalationChannelKey) ?? null)
+            : null;
+          const rows = await tx
+            .insert(monitors)
+            .values(
+              monitorInsertValues(workspaceId, createdBy, entry.values, {
+                status: entry.paused ? "paused" : "pending",
+                pushToken: entry.pushToken,
+                escalationChannelId,
+              }),
+            )
+            .returning({ id: monitors.id });
+          monitorIdByKey.set(entry.key, rows[0]!.id);
+        }
+
+        if (plan.monitorChannels.length > 0) {
+          const links = plan.monitorChannels.map((link) => ({
+            monitorId: monitorIdByKey.get(link.monitorKey)!,
+            channelId: channelIdByKey.get(link.channelKey)!,
+          }));
+          await tx.insert(monitorNotificationChannels).values(links).onConflictDoNothing();
+        }
+
+        for (const page of plan.statusPages) {
+          const branding = {
+            name: page.values.name,
+            logoUrl: page.values.logoUrl,
+            accentColor: page.values.accentColor,
+            backgroundColor: page.values.backgroundColor,
+            announcement: page.values.announcement,
+            showUpcomingMaintenance: page.values.showUpcomingMaintenance,
+          };
+          let pageId = page.existingId;
+          if (pageId) {
+            await tx
+              .update(statusPages)
+              .set(branding)
+              .where(and(eq(statusPages.id, pageId), eq(statusPages.workspaceId, workspaceId)));
+            // Replace the component layout atomically (join rows first so the
+            // group FK's ON DELETE SET NULL can't leave dangling references).
+            await tx.delete(statusPageMonitors).where(eq(statusPageMonitors.statusPageId, pageId));
+            await tx.delete(statusPageGroups).where(eq(statusPageGroups.statusPageId, pageId));
+          } else {
+            const rows = await tx
+              .insert(statusPages)
+              .values({ workspaceId, userId: createdBy, slug: page.slug, ...branding })
+              .returning({ id: statusPages.id });
+            pageId = rows[0]!.id;
+          }
+
+          const groupIdByKey = new Map<string, string>();
+          for (const group of page.groups) {
+            const rows = await tx
+              .insert(statusPageGroups)
+              .values({ statusPageId: pageId, name: group.name, position: group.position })
+              .returning({ id: statusPageGroups.id });
+            groupIdByKey.set(group.key, rows[0]!.id);
+          }
+          if (page.monitors.length > 0) {
+            await tx.insert(statusPageMonitors).values(
+              page.monitors.map((assignment) => ({
+                statusPageId: pageId,
+                monitorId: monitorIdByKey.get(assignment.monitorKey)!,
+                groupId: assignment.groupKey ? groupIdByKey.get(assignment.groupKey)! : null,
+                position: assignment.position,
+              })),
+            );
+          }
+        }
+
+        for (const window of plan.maintenanceWindows) {
+          const monitorIds =
+            window.monitorKeys === null
+              ? null
+              : window.monitorKeys.map((key) => monitorIdByKey.get(key)!);
+          if (window.existingId) {
+            await tx
+              .update(maintenanceWindows)
+              .set({
+                name: window.name,
+                startsAt: window.startsAt,
+                endsAt: window.endsAt,
+                recurrence: window.recurrence,
+                monitorIds,
+              })
+              .where(
+                and(
+                  eq(maintenanceWindows.id, window.existingId),
+                  eq(maintenanceWindows.workspaceId, workspaceId),
+                ),
+              );
+          } else {
+            await tx.insert(maintenanceWindows).values({
+              workspaceId,
+              name: window.name,
+              startsAt: window.startsAt,
+              endsAt: window.endsAt,
+              recurrence: window.recurrence,
+              monitorIds,
+            });
+          }
+        }
+      });
     },
   };
 }

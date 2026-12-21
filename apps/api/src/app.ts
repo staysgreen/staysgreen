@@ -100,6 +100,7 @@ import {
   type BadgeUptime,
 } from "./badge";
 import { createWorkspaceRoutes } from "./workspace-routes";
+import { createWorkspaceConfigRoutes } from "./workspace-config-routes";
 import type { RetentionPolicy } from "./retention-policy";
 import type { McpConfig } from "./mcp/config";
 import type { AppExtensions } from "./mcp/extension";
@@ -1152,6 +1153,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       retentionPolicy: deps.retentionPolicy ?? null,
       retentionDefaultDays: deps.retentionDefaultDays ?? 14,
     }),
+  );
+  app.route(
+    "/v1/workspace-config",
+    createWorkspaceConfigRoutes(repos, { retentionPolicy: deps.retentionPolicy ?? null }),
   );
 
   app.post("/v1/invites/accept", async (c) => {

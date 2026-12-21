@@ -22,6 +22,7 @@ export function ConfirmAction({
   title,
   description,
   confirmLabel = "Confirm",
+  destructive = true,
   onConfirm,
   open: controlledOpen,
   onOpenChange,
@@ -30,6 +31,8 @@ export function ConfirmAction({
   title: string;
   description: string;
   confirmLabel?: string;
+  /** Use the primary button variant for non-destructive confirmations. */
+  destructive?: boolean;
   onConfirm: () => void | Promise<void>;
   /** Optional controlled open state (e.g. opened from the command palette). */
   open?: boolean;
@@ -61,7 +64,7 @@ export function ConfirmAction({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
+            variant={destructive ? "destructive" : "default"}
             disabled={busy}
             onClick={() => void confirm()}
           >

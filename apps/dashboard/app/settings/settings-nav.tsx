@@ -3,7 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { Activity, BellRing, Bot, History, KeyRound, Send, Settings2, Users } from "lucide-react";
+import {
+  Activity,
+  ArrowDownUp,
+  BellRing,
+  Bot,
+  History,
+  KeyRound,
+  Send,
+  Settings2,
+  Users,
+} from "lucide-react";
 import { cn } from "@staysgreen/ui";
 
 const NAV_ITEMS = [
@@ -13,6 +23,7 @@ const NAV_ITEMS = [
   { href: "/settings/channels", label: "Notification channels", icon: BellRing },
   { href: "/settings/api-tokens", label: "API tokens", icon: KeyRound },
   { href: "/settings/deliveries", label: "Deliveries", icon: Send },
+  { href: "/settings/data", label: "Import & export", icon: ArrowDownUp },
   { href: "/settings/activity", label: "Activity", icon: History },
   { href: "/settings/mcp", label: "MCP & AI access", icon: Bot },
 ] as const;
@@ -40,6 +51,7 @@ export function SettingsNav({
   const items = NAV_ITEMS.filter(
     (item) =>
       (item.href !== "/settings/activity" || canManage) &&
+      (item.href !== "/settings/data" || canManage) &&
       (item.href !== "/settings/health" || canManage) &&
       (item.href !== "/settings/mcp" || mcpEnabled),
   );

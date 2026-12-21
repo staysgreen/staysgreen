@@ -279,6 +279,59 @@ self-host-friendly deployment.
   600 req/min/IP for public reads/confirm/unsubscribe/domain lookups), shared
   across all API replicas; 429 responses include `Retry-After`.
 
+### Workspace configuration export/import
+
+Workspace portability extends beyond individual monitors: admins can download
+and restore a versioned JSON document covering the workspace's configuration.
+
+- **Endpoints (admin+ only):**
+  `GET /v1/workspace-config/export?includeSecrets=true|false` and
+  `POST /v1/workspace-config/import?dryRun=true`. The dashboard exposes both
+  under **Settings → Import & export** for owners/admins.
+- **Format v1:** workspace settings (retention override, digest day/enabled),
+  monitors (including response-time degradation thresholds and alert
+  reminder/escalation policy; without status/history/snooze state),
+  notification channels of every type (Slack, Telegram, e-mail, webhook,
+  Discord, ntfy, Gotify, Teams, PagerDuty), monitor↔channel assignments,
+  status pages (branding, announcement, upcoming-maintenance toggle, component
+  groups, monitor ordering and group assignments) and maintenance windows.
+  Escalation channels are exported as document channel keys and remapped on
+  import. The exported workspace name is informational — the importer never
+  renames the target workspace. Status-page custom domains, members/invites,
+  sessions, audit logs, subscribers, API tokens, account-security/TOTP state,
+  notification deliveries, worker/system health, alert snooze state, in-app
+  notifications and all runtime data (checks, incidents, rollups) are
+  deliberately excluded. There are no workspace-scoped templates or per-group
+  overrides in the schema, so none are exported.
+- **Stable keys, never client IDs:** the exporter assigns deterministic
+  per-document keys (`monitor-1`, `channel-1`, `group-1`, …) and all
+  cross-references point at those keys. The importer validates every reference,
+  never accepts database IDs from the document, and resolves keys to existing
+  or newly inserted rows inside one transaction. Deterministic matching:
+  monitors and channels by name (channels of another type are a conflict
+  error), status pages by slug (same workspace → updated if different, foreign
+  workspace → error), maintenance windows by name (updated when schedule/scope
+  differs). Existing monitor/channel links are kept; missing links are added
+  without removing others.
+- **Secrets:** default exports redact channel webhook URLs/secrets/tokens
+  (Slack/Discord/Teams webhook URLs, webhook signing secret, ntfy/Gotify
+  tokens, PagerDuty routing key), monitor push tokens, legacy Slack webhook
+  URLs, sensitive HTTP header values and HTTP request bodies, and mark what
+  was redacted. A redacted channel whose required config is a secret fails
+  validation with a per-field message until the secret is supplied or the
+  file is re-exported with `?includeSecrets=true`; optional redacted secrets
+  and monitor fields import with warnings. Sensitive HTTP headers are dropped
+  individually (non-sensitive headers are kept). The opt-in is admin-gated,
+  logged and written to the audit trail (`workspace.config_exported` /
+  `workspace.config_imported`). Imported push tokens are only restored when
+  they are not already owned by another monitor; otherwise a fresh token is
+  generated with a warning.
+- **Validation and apply:** strict Zod schema, 2 MiB body limit, count caps,
+  dry-run preview returning counts/warnings/errors without writing, and a
+  transactional apply that respects a locked deployment retention policy (the
+  retention change is skipped with a warning). Existing per-monitor
+  export/import (`/v1/monitors/export|import`) remains unchanged.
+
 ### Workspaces and access control
 
 Everything is scoped to a workspace, not a user. Middleware resolves the

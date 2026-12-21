@@ -204,111 +204,105 @@ export const maxRemindersSchema = z.number().int().min(MAX_REMINDERS_MIN).max(MA
 /** Workspace-scoped notification channel id (validated for ownership in routes). */
 const escalationChannelIdSchema = z.guid().nullable();
 
-export const createMonitorSchema = z
-  .object({
-    name: z.string().min(1).max(100),
-    type: z.enum(["http", "tcp", "ping", "ssl", "dns", "push"]).default("http"),
-    // push monitors have no target: the target reports in itself (optional
-    // field is rejected for the active types by the refine below)
-    target: targetSchema.optional(),
-    port: z.number().int().min(1).max(65535).nullable().optional(),
-    intervalSeconds: z.number().int().min(10).max(86400).default(60),
-    timeoutSeconds: z.number().int().min(1).max(60).default(30),
-    failureThreshold: z.number().int().min(1).max(10).default(1),
-    responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
-    responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema
-      .default(RESPONSE_TIME_THRESHOLD_CONSECUTIVE_DEFAULT),
-    notifyEmail: z.string().email().max(255).nullable().optional(),
-    slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
-    telegramChatId: telegramChatIdSchema.nullable().optional(),
-    // ssl-only options (other types ignore them)
-    expiryReminderDays: z.number().int().min(1).max(365).nullable().optional(),
-    ignoreTlsErrors: z.boolean().nullable().optional(),
-    // push-only: extra tolerance on top of intervalSeconds; null = interval
-    graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
-    ...createKeywordSchema,
-    // relational notification channels (workspace-scoped); validated for
-    // ownership in the route (channel_not_owned → 403)
-    notificationChannelIds: z.array(z.guid()).max(20).optional(),
-    // alert reminders + escalation channel (ownership validated in the route)
-    alertReminderMinutes: alertReminderMinutesSchema.nullish().default(null),
-    maxReminders: maxRemindersSchema.default(DEFAULT_MAX_REMINDERS),
-    escalationChannelId: escalationChannelIdSchema.nullish().default(null),
-    ...createDnsSchema,
-    ...createHttpSchema,
-  })
-  .refine((m) => m.type !== "tcp" || m.port != null, {
-    message: "tcp monitors require a port",
-    path: ["port"],
-  })
-  .refine((m) => m.type === "push" || (m.target != null && m.target.length > 0), {
-    message: "target is required for http/tcp/ping/ssl monitors",
-    path: ["target"],
-  })
-  .refine(
-    (m) => m.type !== "http" || isValidHttpUrl(m.target ?? ""),
-    { message: "http monitors require a valid URL", path: ["target"] },
-  )
-  .refine(
-    (m) => m.type !== "ssl" || isValidHostname(m.target ?? ""),
-    { message: "ssl monitors require a hostname (e.g. example.com)", path: ["target"] },
-  )
-  .refine(
-    (m) => m.type !== "dns" || isValidHostname(m.target ?? ""),
-    { message: "dns monitors require a hostname (e.g. example.com)", path: ["target"] },
-  )
-  .refine((m) => m.type !== "dns" || m.dnsRecordType != null, {
-    message: "dns monitors require a record type",
-    path: ["dnsRecordType"],
-  })
-  .refine(
-    (m) => m.type === "dns" || (m.dnsRecordType == null && m.dnsExpectedValue == null),
-    {
-      message: "dns fields are only valid for dns monitors",
-      path: ["dnsRecordType"],
-    },
-  )
-  .refine((m) => m.type === "http" || (m.keyword == null && !m.invertKeyword), {
-    message: "keyword fields are only valid for http monitors",
-    path: ["keyword"],
-  })
-  .refine(
-    (m) =>
-      m.type === "http" ||
-      (m.httpMethod == null && m.httpHeaders == null && m.httpBody == null && m.httpExpectedStatus == null),
-    {
-      message: "http fields are only valid for http monitors",
-      path: ["httpMethod"],
-    },
-  )
-  .refine(
-    (m) =>
-      m.type !== "http" || m.httpBody == null || !["GET", "HEAD"].includes(m.httpMethod ?? "GET"),
-    {
-      message: "a request body is not allowed for GET/HEAD requests",
-      path: ["httpBody"],
-    },
-  )
-  .refine((m) => m.type === "push" || m.graceSeconds == null, {
-    message: "graceSeconds is only valid for push monitors",
-    path: ["graceSeconds"],
-  })
-  .refine(
-    (m) =>
-      m.type === "http" ||
-      (m.httpMethod == null && m.httpHeaders == null && m.httpBody == null && m.httpExpectedStatus == null),
-    {
-      message: "http fields are only valid for http monitors",
-      path: ["httpMethod"],
-    },
-  )
-  .refine(
-    (m) => (m.httpMethod !== "GET" && m.httpMethod !== "HEAD") || m.httpBody == null,
-    {
-      message: "a request body is not allowed for GET/HEAD requests",
-      path: ["httpBody"],
-    },
-  );
+const monitorCoreShape = {
+  name: z.string().min(1).max(100),
+  type: z.enum(["http", "tcp", "ping", "ssl", "dns", "push"]).default("http"),
+  // push monitors have no target: the target reports in itself (optional
+  // field is rejected for the active types by the refine below)
+  target: targetSchema.optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  intervalSeconds: z.number().int().min(10).max(86400).default(60),
+  timeoutSeconds: z.number().int().min(1).max(60).default(30),
+  failureThreshold: z.number().int().min(1).max(10).default(1),
+  responseTimeThresholdMs: responseTimeThresholdMsSchema.nullable().optional(),
+  responseTimeThresholdConsecutive: responseTimeThresholdConsecutiveSchema.default(
+    RESPONSE_TIME_THRESHOLD_CONSECUTIVE_DEFAULT,
+  ),
+  notifyEmail: z.string().email().max(255).nullable().optional(),
+  slackWebhookUrl: slackWebhookUrlSchema.nullable().optional(),
+  telegramChatId: telegramChatIdSchema.nullable().optional(),
+  // ssl-only options (other types ignore them)
+  expiryReminderDays: z.number().int().min(1).max(365).nullable().optional(),
+  ignoreTlsErrors: z.boolean().nullable().optional(),
+  // push-only: extra tolerance on top of intervalSeconds; null = interval
+  graceSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+  ...createKeywordSchema,
+  ...createDnsSchema,
+  ...createHttpSchema,
+  // alert reminders + escalation policy (channel ownership/reference is
+  // validated by the route; config import remaps escalationChannelKey)
+  alertReminderMinutes: alertReminderMinutesSchema.nullish().default(null),
+  maxReminders: maxRemindersSchema.default(DEFAULT_MAX_REMINDERS),
+};
+
+const monitorCoreObject = z.object(monitorCoreShape);
+export type MonitorConfigFields = z.infer<typeof monitorCoreObject>;
+
+/**
+ * Shared validation rules for monitor creation and workspace-config import.
+ * Registered with `superRefine` so both schemas enforce identical rules
+ * (including issue paths) instead of drifting apart.
+ */
+function refineMonitorConfig(m: MonitorConfigFields, ctx: z.RefinementCtx): void {
+  const add = (message: string, path: string[]) => ctx.addIssue({ code: "custom", message, path });
+  if (m.type === "tcp" && m.port == null) {
+    add("tcp monitors require a port", ["port"]);
+  }
+  if (m.type !== "push" && (m.target == null || m.target.length === 0)) {
+    add("target is required for http/tcp/ping/ssl monitors", ["target"]);
+  }
+  if (m.type === "http" && !isValidHttpUrl(m.target ?? "")) {
+    add("http monitors require a valid URL", ["target"]);
+  }
+  if (m.type === "ssl" && !isValidHostname(m.target ?? "")) {
+    add("ssl monitors require a hostname (e.g. example.com)", ["target"]);
+  }
+  if (m.type === "dns" && !isValidHostname(m.target ?? "")) {
+    add("dns monitors require a hostname (e.g. example.com)", ["target"]);
+  }
+  if (m.type === "dns" && m.dnsRecordType == null) {
+    add("dns monitors require a record type", ["dnsRecordType"]);
+  }
+  if (m.type !== "dns" && (m.dnsRecordType != null || m.dnsExpectedValue != null)) {
+    add("dns fields are only valid for dns monitors", ["dnsRecordType"]);
+  }
+  if (m.type !== "http" && (m.keyword != null || m.invertKeyword)) {
+    add("keyword fields are only valid for http monitors", ["keyword"]);
+  }
+  const hasHttpFields =
+    m.httpMethod != null ||
+    m.httpHeaders != null ||
+    m.httpBody != null ||
+    m.httpExpectedStatus != null;
+  if (m.type !== "http" && hasHttpFields) {
+    add("http fields are only valid for http monitors", ["httpMethod"]);
+  }
+  if (
+    m.type === "http" &&
+    m.httpBody != null &&
+    ["GET", "HEAD"].includes(m.httpMethod ?? "GET")
+  ) {
+    add("a request body is not allowed for GET/HEAD requests", ["httpBody"]);
+  }
+  if (m.type !== "push" && m.graceSeconds != null) {
+    add("graceSeconds is only valid for push monitors", ["graceSeconds"]);
+  }
+}
+
+/**
+ * Core monitor fields + shared refinements. Used directly by workspace-config
+ * import (which extends it with its own key/paused/secret fields) and
+ * extended with ID-based links for the regular create route.
+ */
+export const monitorCoreSchema = monitorCoreObject.superRefine(refineMonitorConfig);
+
+export const createMonitorSchema = monitorCoreSchema.extend({
+  // relational notification channels (workspace-scoped); validated for
+  // ownership in the route (channel_not_owned → 403)
+  notificationChannelIds: z.array(z.guid()).max(20).optional(),
+  // alert escalation channel (workspace-scoped; ownership validated in the route)
+  escalationChannelId: escalationChannelIdSchema.nullish().default(null),
+});
 
 export const updateMonitorSchema = z
   .object({
@@ -664,10 +658,17 @@ function hasValue(value: unknown): boolean {
   return true;
 }
 
-function validateChannelTypeConfig(
+/**
+ * Per-type config validation shared by create/update and workspace-config
+ * import. Import passes `redactedFields` so fields intentionally redacted on
+ * export get an actionable message instead of a generic "required" error.
+ */
+export function validateNotificationChannelConfig(
   channel: { type: NotificationChannelType } & Partial<Record<ChannelConfigField, unknown>>,
   ctx: z.RefinementCtx,
+  options: { redactedFields?: readonly string[] } = {},
 ): void {
+  const redacted = new Set(options.redactedFields ?? []);
   const required = REQUIRED_FIELDS[channel.type];
   const allowed = ALLOWED_FIELDS[channel.type];
   for (const field of ALL_CHANNEL_CONFIG_FIELDS) {
@@ -677,7 +678,9 @@ function validateChannelTypeConfig(
         ctx.addIssue({
           code: "custom",
           path: [field],
-          message: REQUIRED_MESSAGES[field] ?? `${channel.type} channels require ${field}`,
+          message: redacted.has(field)
+            ? `${field} was redacted on export; re-export with includeSecrets or supply the value manually`
+            : (REQUIRED_MESSAGES[field] ?? `${channel.type} channels require ${field}`),
         });
       }
     } else if (present) {
@@ -694,34 +697,35 @@ function validateChannelTypeConfig(
 const redactedSentinelSchema = z.literal("[redacted]");
 const withRedacted = <T extends z.ZodType>(schema: T) => z.union([schema, redactedSentinelSchema]);
 
-export const createNotificationChannelSchema = z
-  .object({
-    name: z.string().min(1).max(100),
-    type: z.enum(notificationChannelTypes),
-    slackWebhookUrl: slackWebhookUrlSchema.nullish(),
-    telegramChatId: telegramChatIdSchema.nullish(),
-    emailTo: channelEmailSchema.nullish(),
-    webhookUrl: channelWebhookUrlSchema.nullish(),
-    webhookSecret: channelWebhookSecretSchema.nullish(),
-    discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
-    ntfyServerUrl: channelServerUrlSchema.nullish(),
-    ntfyTopic: ntfyTopicSchema.nullish(),
-    ntfyToken: ntfyTokenSchema.nullish(),
-    ntfyPriority: ntfyPrioritySchema.nullish(),
-    ntfyTags: ntfyTagsSchema.nullish(),
-    gotifyServerUrl: channelServerUrlSchema.nullish(),
-    gotifyAppToken: gotifyAppTokenSchema.nullish(),
-    gotifyPriority: gotifyPrioritySchema.nullish(),
-    teamsWebhookUrl: teamsWebhookUrlSchema.nullish(),
-    pagerdutyRoutingKey: pagerdutyRoutingKeySchema.nullish(),
-    notifyOn: notifyOnSchema.optional().default("all"),
-  })
-  .superRefine((channel, ctx) => {
-    // Per-type config: required fields matching `type` must be present and
-    // every field belonging to another type must be absent (explicit columns,
-    // one source of truth).
-    validateChannelTypeConfig(channel, ctx);
-  });
+/** Shared field shape for creating and importing notification channels. */
+export const notificationChannelConfigShape = {
+  name: z.string().min(1).max(100),
+  type: z.enum(notificationChannelTypes),
+  slackWebhookUrl: slackWebhookUrlSchema.nullish(),
+  telegramChatId: telegramChatIdSchema.nullish(),
+  emailTo: channelEmailSchema.nullish(),
+  webhookUrl: channelWebhookUrlSchema.nullish(),
+  webhookSecret: channelWebhookSecretSchema.nullish(),
+  discordWebhookUrl: channelDiscordWebhookUrlSchema.nullish(),
+  ntfyServerUrl: channelServerUrlSchema.nullish(),
+  ntfyTopic: ntfyTopicSchema.nullish(),
+  ntfyToken: ntfyTokenSchema.nullish(),
+  ntfyPriority: ntfyPrioritySchema.nullish(),
+  ntfyTags: ntfyTagsSchema.nullish(),
+  gotifyServerUrl: channelServerUrlSchema.nullish(),
+  gotifyAppToken: gotifyAppTokenSchema.nullish(),
+  gotifyPriority: gotifyPrioritySchema.nullish(),
+  teamsWebhookUrl: teamsWebhookUrlSchema.nullish(),
+  pagerdutyRoutingKey: pagerdutyRoutingKeySchema.nullish(),
+  notifyOn: notifyOnSchema.optional().default("all"),
+};
+
+const notificationChannelConfigObject = z.object(notificationChannelConfigShape);
+export type NotificationChannelConfigFields = z.infer<typeof notificationChannelConfigObject>;
+
+export const createNotificationChannelSchema = notificationChannelConfigObject.superRefine(
+  (channel, ctx) => validateNotificationChannelConfig(channel, ctx),
+);
 
 /**
  * PATCH: every field optional; the route merges with the stored channel and
